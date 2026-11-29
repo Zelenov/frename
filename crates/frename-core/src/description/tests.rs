@@ -721,3 +721,30 @@ fn a_file_with_no_length_is_left_alone() {
     assert_eq!(std::fs::read_to_string(path(&clip)).expect("kept"), broken);
     let _ = std::fs::remove_dir_all(clip.parent().expect("dir"));
 }
+
+/// #686: since clipscribe 0.21 most AI moments are beats, points in time without an end; each
+/// becomes a zero-length AI marker in the AI colour.
+#[test]
+fn an_ai_point_moment_becomes_a_zero_length_ai_marker() {
+    let file = DescribeFile::parse(
+        r#"{
+  "version": 1,
+  "duration_s": 30.0,
+  "frame": {"width": 1920, "height": 1080, "fps": 25.0},
+  "lang": "en",
+  "moments": [
+    {"id": "p2r6kc", "by": "ai", "start_s": 4.5, "title": "Ticket desk",
+     "description": "The guide buys tickets."}
+  ],
+  "pauses": [{"start_s": 8.0, "end_s": 11.5}]
+}"#,
+    )
+    .expect("a valid file");
+    let markers = ai_markers(&file, Path::new("clip.mov"));
+    assert_eq!(markers.len(), 1);
+    let beat = &markers[0];
+    assert_eq!((beat.start_ms, beat.duration_ms), (4_500, 0));
+    assert_eq!(beat.name, "Ticket desk");
+    assert!(beat.ai);
+    assert_eq!(beat.color, AI_MARKER_COLOR);
+}

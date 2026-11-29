@@ -1,7 +1,7 @@
 # 0.310
 ## Changed
-- Describe with AI now marks a clip's stories and their beats. Each range marker is a story: a stretch that tells a story on its own and could be posted as a short video by itself. Stories may overlap, a fast montage is one story, and a clip that is one story gets no range marker (its summary says it). Point markers are the beats: one per scene, subject or shot of a montage, at most 20 a clip, each on the frame that makes the best screenshot.
-- A clip's description file (`clip.describe.json`) now also lists its pauses: stretches with no speech and nothing new on screen, which you can cut out to make a story tighter. They are found only for clips with subtitles. Showing them on the timeline comes later (#680).
+- Describe with AI, with Moments set to Only what stands out (the default), now marks a clip's stories and their beats. Each range marker is a story: a stretch that tells a story on its own and could be posted as a short video by itself. Stories may overlap, and a fast montage is one story. A clip that is one story gets no range marker, nor does a story that is the suggested In and Out: the summary or the In/Out says it. Point markers are the beats, at most 20 a clip: one per scene, subject or shot of a montage, each on the frame that makes the best screenshot. With markers kept in the comment, the beats are point lines of the AI block.
+- A clip's description file (`clip.describe.json`) now also lists its pauses: stretches with no speech and nothing new on screen, which you can cut out to make a story tighter. They are found only for clips with subtitles. frename doesn't show them yet.
 
 # 0.309
 ## Changed
