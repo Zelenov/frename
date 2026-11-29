@@ -1,9 +1,9 @@
-# PR screenshot for clipscribe 0.20: a Describe with AI run (`--batch`) where every clip fails
+# PR screenshot for #683: a Describe with AI run (`--batch`) where every clip fails
 # with one of the new reasons: a blank clip, sexual content, the AI refused, the provider's safety
 # system blocked it. Nothing is sent. Not a README image.
 source = "../../tests/folder"
 open = "MVI_0401.mp4"
-window = [1440, 720]
+window = [1440, 800]
 panels = [640, 360]
 batch_action = "Describe with AI"
 describe_declined = true

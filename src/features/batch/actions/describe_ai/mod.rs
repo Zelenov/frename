@@ -971,14 +971,8 @@ pub fn run_clip(
         Err(e @ describe::Error::InstructionsTooLong { .. }) => {
             return ItemResult::failed(failure_reason(&e, path));
         }
-        // Nothing seen and nothing said: not sent, nothing billed.
-        Err(e @ describe::Error::Blank) => return ItemResult::failed(failure_reason(&e, path)),
-        // Declined for what it shows; an answer that declined it was still billed.
-        Err(e @ describe::Error::Declined { .. }) => {
-            return ItemResult {
-                usage: e.billed(),
-                ..ItemResult::failed(failure_reason(&e, path))
-            };
+        Err(e @ (describe::Error::Blank | describe::Error::Declined { .. })) => {
+            return not_described(&e, path);
         }
     };
     progress.set(0.98, fl!("batch-ai-progress-saving"));
@@ -1288,6 +1282,16 @@ impl Request {
     }
 }
 
+/// A clip clipscribe would not describe: blank (every frame one flat colour and no subtitles:
+/// nothing was sent or billed) or declined for what it shows (an answer that declined it was
+/// still billed, and that counts toward the run's cost).
+fn not_described(error: &describe::Error, path: &Path) -> ItemResult {
+    ItemResult {
+        usage: error.billed(),
+        ..ItemResult::failed(failure_reason(error, path))
+    }
+}
+
 /// Why a request about the clip at `path` failed, as the batch report and the marker notice
 /// say it: the AI's own reason (a rejected key, no credit left, the network…), or the clip's.
 /// A cancelled request has no reason to show: its callers handle it before asking.
@@ -1311,10 +1315,8 @@ pub fn failure_reason(error: &describe::Error, path: &Path) -> String {
         describe::Error::Declined { why, .. } => match why {
             describe::Declined::Sexual => fl!("batch-ai-fail-sexual"),
             describe::Declined::Refused => fl!("batch-ai-fail-refused"),
-            describe::Declined::Blocked(message) => {
-                log::warn!("ai: {} blocked by the provider: {message}", path.display());
-                fl!("batch-ai-fail-blocked")
-            }
+            // clipscribe logs the provider's own words.
+            describe::Declined::Blocked(_) => fl!("batch-ai-fail-blocked"),
         },
     }
 }
@@ -1373,6 +1375,11 @@ mod tests {
                 fl!("batch-ai-fail-bad-answer"),
                 None,
             ),
+            (
+                AiError::Blocked("content filtering policy".into()),
+                fl!("batch-ai-fail-blocked"),
+                None,
+            ),
         ];
         for (error, reason, stop) in cases {
             let result = ai_failed(error.clone(), clipscribe::Provider::Anthropic);
@@ -1401,6 +1408,42 @@ mod tests {
                 max = 500
             )
         );
+    }
+
+    /// #683: a blank clip and each way clipscribe declines one fail with their own reason; a
+    /// declined answer's usage counts toward the run's cost, a blank or blocked clip bills nothing.
+    #[test]
+    fn a_blank_or_declined_clip_fails_with_its_own_reason_and_what_it_cost() {
+        let usage = AiUsage {
+            input_tokens: 1200,
+            output_tokens: 30,
+        };
+        let declined = |why| describe::Error::Declined { why, usage };
+        let cases = [
+            (describe::Error::Blank, fl!("batch-ai-fail-blank"), None),
+            (
+                declined(describe::Declined::Sexual),
+                fl!("batch-ai-fail-sexual"),
+                Some(usage),
+            ),
+            (
+                declined(describe::Declined::Refused),
+                fl!("batch-ai-fail-refused"),
+                Some(usage),
+            ),
+            (
+                declined(describe::Declined::Blocked("safety system".into())),
+                fl!("batch-ai-fail-blocked"),
+                None,
+            ),
+        ];
+        for (error, reason, billed) in cases {
+            let result = not_described(&error, Path::new("clip.mp4"));
+            assert_eq!(result.status, ItemStatus::Failed, "{error:?}");
+            assert_eq!(result.reason.as_deref(), Some(reason.as_str()), "{error:?}");
+            assert_eq!(result.usage, billed, "{error:?}");
+            assert!(result.stop_job.is_none(), "{error:?}");
+        }
     }
 
     /// A description kept in the cache is used again for nothing, and a clip over the cap is

@@ -120,7 +120,7 @@ pub struct DemoScenario {
     #[serde(default)]
     pub describe_files_kept: bool,
     /// With `batch_action` "Describe with AI": the job on the checked files ends at once with
-    /// each clip failed for a reason clipscribe 0.20 gives (blank, sexual content, refused,
+    /// each clip failed for one of the reasons of #683 (blank, sexual content, refused,
     /// blocked by the provider), in that order; nothing is sent.
     #[serde(default)]
     pub describe_declined: bool,

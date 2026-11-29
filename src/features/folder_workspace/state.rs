@@ -496,54 +496,22 @@ impl FolderWorkspace {
                 Task::none()
             }
             Message::ShowDescribeFilesKept => {
-                let files: Vec<FileId> = self.directory.as_ref().map_or_else(Vec::new, |dir| {
-                    dir.all_files()
-                        .filter(|f| self.batch.is_checked(f.id()))
-                        .map(|f| f.id())
-                        .collect()
-                });
-                if !self.batch.start(files) {
-                    // The clip lengths are still being read: try again shortly.
-                    return Task::future(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        Message::ShowDescribeFilesKept
-                    });
-                }
                 let kept = batch::ItemResult {
                     note: Some(fl!("batch-ai-describe-file-kept")),
                     ..batch::ItemResult::new(batch::ItemStatus::Done, None)
                 };
-                while let Some((id, _, _)) = self.batch.begin_next() {
-                    self.batch.finish(id, &kept);
-                }
-                Task::none()
+                self.finish_demo_job(Message::ShowDescribeFilesKept, |_| kept.clone())
             }
             Message::ShowDescribeDeclined => {
-                let files: Vec<FileId> = self.directory.as_ref().map_or_else(Vec::new, |dir| {
-                    dir.all_files()
-                        .filter(|f| self.batch.is_checked(f.id()))
-                        .map(|f| f.id())
-                        .collect()
-                });
-                if !self.batch.start(files) {
-                    // The clip lengths are still being read: try again shortly.
-                    return Task::future(async move {
-                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                        Message::ShowDescribeDeclined
-                    });
-                }
                 let reasons = [
                     fl!("batch-ai-fail-blank"),
                     fl!("batch-ai-fail-sexual"),
                     fl!("batch-ai-fail-refused"),
                     fl!("batch-ai-fail-blocked"),
                 ];
-                let mut next = reasons.iter().cycle();
-                while let Some((id, _, _)) = self.batch.begin_next() {
-                    let reason = next.next().cloned().unwrap_or_default();
-                    self.batch.finish(id, &batch::ItemResult::failed(reason));
-                }
-                Task::none()
+                self.finish_demo_job(Message::ShowDescribeDeclined, |i| {
+                    batch::ItemResult::failed(reasons[i % reasons.len()].clone())
+                })
             }
             Message::ShowSubtitleStage(stage) => {
                 let files: Vec<FileId> = self.directory.as_ref().map_or_else(Vec::new, |dir| {
@@ -1021,6 +989,34 @@ impl FolderWorkspace {
     }
 
     /// Emulate the key into the filter and focus the search bar (Iced cannot replay the event to the widget).
+    /// Demo: start the batch job on the checked files and end it at once, the `i`-th file
+    /// with `result(i)`; nothing is sent. While the clip lengths are still being read, `retry`
+    /// comes back shortly.
+    fn finish_demo_job(
+        &mut self,
+        retry: Message,
+        result: impl Fn(usize) -> batch::ItemResult,
+    ) -> Task<Message> {
+        let files: Vec<FileId> = self.directory.as_ref().map_or_else(Vec::new, |dir| {
+            dir.all_files()
+                .filter(|f| self.batch.is_checked(f.id()))
+                .map(|f| f.id())
+                .collect()
+        });
+        if !self.batch.start(files) {
+            return Task::future(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                retry
+            });
+        }
+        let mut i = 0;
+        while let Some((id, _, _)) = self.batch.begin_next() {
+            self.batch.finish(id, &result(i));
+            i += 1;
+        }
+        Task::none()
+    }
+
     fn focus_search_bar_and_key(&mut self, key: GlobalSearchKey) -> Task<Message> {
         let current = self.file_workspace.tag_list().filter_query().to_string();
         let new_value = match key {
