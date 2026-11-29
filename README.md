@@ -23,6 +23,8 @@ next to the clip. A new description keeps the markers you named or changed yours
 
 You use your own key for Claude, ChatGPT or Gemini, and Settings has a button that opens the
 page where you get one. With Claude Haiku, 1,000 clips of one minute each cost about $10.
+Clips with sexual content, adult content included, are not described, and the AI may still
+bill the request it declined.
 
 ## Mark key moments and the part to keep
 

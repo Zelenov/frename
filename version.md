@@ -1,3 +1,7 @@
+# 0.309
+## Changed
+- Describe with AI, for a batch or for a marker, now says why a clip was not described when it is blank (one flat color and no subtitles: nothing is sent, nothing is billed), when it shows sexual content (any, adult content included: it is never described), when the AI declines it, or when the AI provider's safety system blocks it. That clip is marked not done and the run goes on with the others. A clip the AI looked at and declined is still billed, and counts toward the run's cost.
+
 # 0.308
 ## Changed
 - The window has one bar at the top instead of two, so the video, the list and the tags get more room: the folder's name, the Single file / Batch switch and Settings are in frename's own title bar. Drag its empty part to move the window, double-click to maximize, right-click for the window menu; on Windows 11, Win+Z opens the snap layouts.

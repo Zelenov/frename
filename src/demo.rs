@@ -250,6 +250,15 @@ fn steps(scenario: &DemoScenario, batch: bool, ai: bool) -> Vec<folder_workspace
     if scenario.describing_unnamed {
         steps.push(folder_workspace::Message::ShowDescribingUnnamed);
     }
+    if scenario.marker_declined {
+        // A long note, so it is still there when the shot is taken.
+        steps.push(folder_workspace::Message::MediaViewer(
+            media_viewer::Message::Video(video::Message::ShowLongNotice(fl!(
+                "markers-ai-failed",
+                reason = fl!("batch-ai-fail-refused")
+            ))),
+        ));
+    }
     // Demo only: an edit made as typing does it, which the recovery journal picks up on its next
     // tick (the shot is taken after `SETTLE`).
     for c in scenario
@@ -336,6 +345,9 @@ fn steps(scenario: &DemoScenario, batch: bool, ai: bool) -> Vec<folder_workspace
     }
     if scenario.describe_files_kept && batch {
         steps.push(folder_workspace::Message::ShowDescribeFilesKept);
+    }
+    if scenario.describe_declined && batch {
+        steps.push(folder_workspace::Message::ShowDescribeDeclined);
     }
     if let Some(stage) = scenario.subtitles_stage.clone().filter(|_| batch) {
         steps.push(folder_workspace::Message::ShowSubtitleStage(stage));
