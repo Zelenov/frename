@@ -119,6 +119,11 @@ pub struct DemoScenario {
     /// (#388); nothing is sent.
     #[serde(default)]
     pub describe_files_kept: bool,
+    /// With `batch_action` "Describe with AI": the job on the checked files ends at once with
+    /// each clip failed for a reason clipscribe 0.20 gives (blank, sexual content, refused,
+    /// blocked by the provider), in that order; nothing is sent.
+    #[serde(default)]
+    pub describe_declined: bool,
     /// Files to Ctrl+click in order, by name, after the seek: builds a multi-selection the way
     /// a click does (issue #60), turning batch mode on. Independent of `--batch`.
     #[serde(default)]

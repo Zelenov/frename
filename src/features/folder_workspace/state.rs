@@ -518,6 +518,33 @@ impl FolderWorkspace {
                 }
                 Task::none()
             }
+            Message::ShowDescribeDeclined => {
+                let files: Vec<FileId> = self.directory.as_ref().map_or_else(Vec::new, |dir| {
+                    dir.all_files()
+                        .filter(|f| self.batch.is_checked(f.id()))
+                        .map(|f| f.id())
+                        .collect()
+                });
+                if !self.batch.start(files) {
+                    // The clip lengths are still being read: try again shortly.
+                    return Task::future(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                        Message::ShowDescribeDeclined
+                    });
+                }
+                let reasons = [
+                    fl!("batch-ai-fail-blank"),
+                    fl!("batch-ai-fail-sexual"),
+                    fl!("batch-ai-fail-refused"),
+                    fl!("batch-ai-fail-blocked"),
+                ];
+                let mut next = reasons.iter().cycle();
+                while let Some((id, _, _)) = self.batch.begin_next() {
+                    let reason = next.next().cloned().unwrap_or_default();
+                    self.batch.finish(id, &batch::ItemResult::failed(reason));
+                }
+                Task::none()
+            }
             Message::ShowSubtitleStage(stage) => {
                 let files: Vec<FileId> = self.directory.as_ref().map_or_else(Vec::new, |dir| {
                     dir.all_files()

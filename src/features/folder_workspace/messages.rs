@@ -95,6 +95,9 @@ pub enum Message {
     /// Demo (a scenario's `describe_files_kept`): the batch job on the checked files ends with
     /// each clip done but its description file kept as it was; nothing is sent.
     ShowDescribeFilesKept,
+    /// Demo (a scenario's `describe_declined`): the batch job on the checked files ends with
+    /// each clip failed as blank, sexual, refused or blocked, in turn; nothing is sent.
+    ShowDescribeDeclined,
     /// Demo (a scenario's `press_held`): press Open folder once the job runs, so the note that
     /// says why it is held shows.
     ShowHeldPress,
