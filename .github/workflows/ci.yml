@@ -21,6 +21,10 @@ jobs:
   linux:
     name: ci-linux
     runs-on: ubuntu-24.04
+    # Line tables only: backtraces keep file and line, while target/ (and its cache) is much
+    # smaller and linking is faster.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
 
@@ -53,11 +57,13 @@ jobs:
             libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-libav xvfb imagemagick mesa-vulkan-drivers
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Format
         run: cargo fmt --all -- --check
@@ -141,9 +147,13 @@ jobs:
             libgstreamer-plugins-bad1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
             gstreamer1.0-libav patchelf file imagemagick xvfb mesa-vulkan-drivers
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Same key as release.yml's release build: both build the same release binaries.
+          shared-key: release-linux
 
       - name: Build release binary
         run: cargo build --release --locked
@@ -198,14 +208,20 @@ jobs:
   windows:
     name: ci-windows
     runs-on: windows-2022
+    # Line tables only: backtraces keep file and line, while target/ (and its cache) is much
+    # smaller and linking is faster.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: clippy
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The official package, pinned; the installer (~500 MB) is cached, not the install.
       - uses: actions/cache@v5
@@ -238,9 +254,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Same key as release.yml's release build: both build the same release binaries.
+          shared-key: release-windows
 
       # The official package, pinned; the installer (~500 MB) is cached, not the install.
       - uses: actions/cache@v5
