@@ -1,6 +1,6 @@
 # 0.309
 ## Changed
-- Describe with AI now says why a clip was not described when it is blank (one flat color and no subtitles: nothing is sent, nothing is billed), when it shows sexual content, when the AI declines it, or when the AI provider's safety system blocks it. That clip is marked not done and the run goes on with the others. A clip the AI looked at and declined is still billed, and counts toward the run's cost.
+- Describe with AI, for a batch or for a marker, now says why a clip was not described when it is blank (one flat color and no subtitles: nothing is sent, nothing is billed), when it shows sexual content (any, adult content included: it is never described), when the AI declines it, or when the AI provider's safety system blocks it. That clip is marked not done and the run goes on with the others. A clip the AI looked at and declined is still billed, and counts toward the run's cost.
 
 # 0.308
 ## Changed

@@ -1,0 +1,12 @@
+# PR screenshot for #683: a marker's Describe with AI on a clip the AI declined; the note over the
+# picture says why. Nothing is sent. Not a README image.
+source = "../../tests/folder"
+open = "MVI_0401.mp4"
+seek = 2.0
+window = [1920, 720]
+panels = [1320, 300]
+marker_declined = true
+
+[[files]]
+from = "file_example_MP4_480_1_5MG.mp4"
+name = "MVI_0401.mp4"

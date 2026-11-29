@@ -988,7 +988,6 @@ impl FolderWorkspace {
         }
     }
 
-    /// Emulate the key into the filter and focus the search bar (Iced cannot replay the event to the widget).
     /// Demo: start the batch job on the checked files and end it at once, the `i`-th file
     /// with `result(i)`; nothing is sent. While the clip lengths are still being read, `retry`
     /// comes back shortly.
@@ -1017,6 +1016,7 @@ impl FolderWorkspace {
         Task::none()
     }
 
+    /// Emulate the key into the filter and focus the search bar (Iced cannot replay the event to the widget).
     fn focus_search_bar_and_key(&mut self, key: GlobalSearchKey) -> Task<Message> {
         let current = self.file_workspace.tag_list().filter_query().to_string();
         let new_value = match key {

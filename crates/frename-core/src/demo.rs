@@ -77,6 +77,10 @@ pub struct DemoScenario {
     /// first few being described, the others waiting), without sending a request.
     #[serde(default)]
     pub describing_unnamed: bool,
+    /// Show the note a marker's "Describe with AI" leaves when the AI declined the clip (#683),
+    /// without sending a request.
+    #[serde(default)]
+    pub marker_declined: bool,
     /// Show "Describe N unnamed" asking whether to send, with the price (for more unnamed markers
     /// than it sends without asking), without sending a request.
     #[serde(default)]
@@ -593,6 +597,16 @@ name = "pick.a.mp4"
         let text = MINIMAL.replace("[[files]]", "describing_unnamed = true\n[[files]]");
         assert!(DemoScenario::parse(&text).unwrap().describing_unnamed);
         assert!(!DemoScenario::parse(MINIMAL).unwrap().describing_unnamed);
+    }
+
+    #[test]
+    fn a_scenario_can_show_a_declined_clip() {
+        let batch = MINIMAL.replace("[[files]]", "describe_declined = true\n[[files]]");
+        assert!(DemoScenario::parse(&batch).unwrap().describe_declined);
+        let marker = MINIMAL.replace("[[files]]", "marker_declined = true\n[[files]]");
+        assert!(DemoScenario::parse(&marker).unwrap().marker_declined);
+        let plain = DemoScenario::parse(MINIMAL).unwrap();
+        assert!(!plain.describe_declined && !plain.marker_declined);
     }
 
     #[test]
