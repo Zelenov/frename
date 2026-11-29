@@ -1,3 +1,7 @@
+# 0.308
+## Changed
+- The window has one bar at the top instead of two, so the video, the list and the tags get more room: the folder's name, the Single file / Batch switch and Settings are in frename's own title bar. Drag its empty part to move the window, double-click to maximize, right-click for the window menu; on Windows 11, Win+Z opens the snap layouts.
+
 # 0.307
 ## Fixed
 - With markers kept in the comment, a white marker of your own on a described clip (an AI marker you renamed, moved, resized or described, or one you made white) now stays yours after the clip is saved and opened again. Before, it came back as the AI's, and the next Describe with AI run dropped it, with your text.
