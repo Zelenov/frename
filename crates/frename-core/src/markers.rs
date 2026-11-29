@@ -502,8 +502,8 @@ pub fn parse_marker_line(line: &str) -> Option<MarkerLine> {
     })
 }
 
-/// Read a segment line of a comment's AI block (`0:00–0:14 Street.`, as
-/// [`crate::ai::block::format_block`] writes it): the whole text is the name. `None` for a line
+/// Read a story or beat line of a comment's AI block (`0:00–0:14 Street.` or `0:04 Gate.`, as
+/// [`crate::ai::block::format_block`] writes them): the whole text is the name. `None` for a line
 /// that does not start with a time, such as the block's `AI: ` summary line.
 pub fn parse_ai_line(line: &str) -> Option<MarkerLine> {
     let caps = ai_line_re().captures(line)?;

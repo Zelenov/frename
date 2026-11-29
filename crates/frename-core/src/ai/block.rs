@@ -6,8 +6,12 @@
 //!
 //! AI: A guide leads two tourists through a spice market.
 //! 0:00–0:14 Walking through the market entrance, crowd, handheld.
+//! 0:04 The guide waves at a stall.
 //! 0:14–0:41 Close-ups of spice sacks; the guide explains prices.
 //! ```
+//!
+//! Its lines are the stories (`0:00–0:14 text`) and their beats, at one time each (`0:04 text`,
+//! #686), in time order.
 //!
 //! A block starts with a line beginning `AI: ` at the start of the comment or after a blank
 //! line, and runs to the end of the comment. When several lines qualify, the last one starts
@@ -139,36 +143,59 @@ pub fn replace_block(comment: &str, block: &str) -> String {
 }
 
 /// Write `description` as a block: `AI: ` and the summary, then one line per segment (a
-/// story, `0:00–0:14 text`) and per marker (a beat at one time, `0:04 text`, #686), in time
-/// order. Line breaks and runs of white space in the model's text become single spaces, so the
+/// story, `0:00–0:14 text`) and per marker (a beat at one time, `0:04 text`, #686), in the order
+/// [`crate::markers::sort_markers`] reads them back (start, then length). A beat sharing its
+/// second with another beat keeps its milliseconds (`0:04.200`), so the two read back as two
+/// markers. Line breaks and runs of white space in the model's text become single spaces, so the
 /// summary stays on the first line.
 pub fn format_block(description: &Description) -> String {
     let mut block = format!("{START}{}", one_line(&description.summary));
-    let mut lines: Vec<(f64, String)> = description
+    // A line's text is the description, or the title when there is none.
+    let text = |title: &str, description: &str| {
+        one_line(if description.trim().is_empty() {
+            title
+        } else {
+            description
+        })
+    };
+    // Whole seconds, as `format_time` shows them and the line reads back.
+    let second = |seconds: f64| seconds.max(0.0) as u64;
+    // (start ms, length ms, line), each as the line reads back.
+    let mut lines: Vec<(u64, u64, String)> = description
         .segments
         .iter()
         .map(|segment| {
+            let (start, end) = (second(segment.start_s), second(segment.end_s));
             let line = format!(
                 "{}–{} {}",
                 format_time(segment.start_s),
                 format_time(segment.end_s),
-                one_line(&segment.description)
+                text(&segment.title, &segment.description)
             );
-            (segment.start_s, line)
+            (start * 1000, end.saturating_sub(start) * 1000, line)
         })
-        .chain(description.markers.iter().map(|marker| {
-            let text = if marker.description.trim().is_empty() {
-                &marker.title
-            } else {
-                &marker.description
-            };
-            let line = format!("{} {}", format_time(marker.time_s), one_line(text));
-            (marker.time_s, line)
-        }))
         .collect();
-    // Stable: a story stays before a beat at the same time.
-    lines.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for (_, line) in lines {
+    for marker in &description.markers {
+        let shares_second = description
+            .markers
+            .iter()
+            .filter(|other| second(other.time_s) == second(marker.time_s))
+            .count()
+            > 1;
+        let start_ms = if shares_second {
+            (marker.time_s.max(0.0) * 1000.0).round() as u64
+        } else {
+            second(marker.time_s) * 1000
+        };
+        let line = format!(
+            "{} {}",
+            crate::markers::format_marker_time(start_ms),
+            text(&marker.title, &marker.description)
+        );
+        lines.push((start_ms, 0, line));
+    }
+    lines.sort_by_key(|(start_ms, length_ms, _)| (*start_ms, *length_ms));
+    for (.., line) in lines {
         block.push('\n');
         block.push_str(&line);
     }
@@ -346,8 +373,8 @@ pub fn segment_lines(description: &Description) -> Vec<crate::MarkerLine> {
                 .map(|marker| line(ms(marker.time_s), 0, &marker.title, &marker.description)),
         )
         .collect();
-    // Stable: a story stays before a beat at the same time.
-    lines.sort_by_key(|line| line.start_ms);
+    // The order `crate::markers::sort_markers` keeps: start, then length.
+    lines.sort_by_key(|line| (line.start_ms, line.duration_ms));
     lines
 }
 
@@ -451,6 +478,36 @@ mod tests {
             .map(|m| (m.start_ms, m.duration_ms))
             .collect();
         assert_eq!(spans, [(0, 14_000), (4_000, 0), (20_000, 0)]);
+        // Two beats in one second (a fast montage) keep their milliseconds, so both read back
+        // and survive the comment being written again.
+        let montage = Description {
+            segments: vec![],
+            markers: vec![
+                clipscribe::Marker {
+                    time_s: 4.2,
+                    title: "Shot A".to_string(),
+                    description: "Shot A.".to_string(),
+                },
+                clipscribe::Marker {
+                    time_s: 4.7,
+                    title: "Shot B".to_string(),
+                    description: "Shot B.".to_string(),
+                },
+            ],
+            ..description()
+        };
+        let block = format_block(&montage);
+        assert_eq!(
+            block,
+            "AI: A guide leads tourists.\n0:04.200 Shot A.\n0:04.700 Shot B."
+        );
+        let (text, read_back) = crate::markers::markers_from_comment(&block);
+        assert_eq!(read_back.len(), 2, "{read_back:?}");
+        assert_eq!(
+            crate::markers::markers_into_comment(&text, &read_back),
+            block,
+            "written again unchanged"
+        );
         // A clip that is one story has no segments but keeps its beats.
         let one_story = Description {
             segments: vec![],

@@ -434,8 +434,13 @@ Actions:
 
 ### Describe with AI
 
-**Describe with AI** writes what happens in each checked video, and when: a one-line summary and
-time-ranged segments, even for clips with no speech. frename sends up to 60 frames per clip, picked
+**Describe with AI** writes what happens in each checked video, and when: a one-line summary,
+the clip's stories and their beats, even for clips with no speech. A story is a stretch that tells
+a story on its own and could be posted as a short video by itself; stories may overlap, and a fast
+montage is one story. A clip that is one story gets none, and neither does a story that is the
+suggested In and Out: the summary or the In and Out says it. The beats are points in time, at most
+20 a clip: one per scene, subject or shot of a montage, each on the frame that makes the best
+screenshot. frename sends up to 60 frames per clip, picked
 where the picture changes the most (in a clip with subtitles, also where the speech pauses and where lines start), and the subtitles the clip shows, if it has any, to Claude (Haiku 4.5 unless you pick Sonnet
 or Opus in Settings) or to ChatGPT (GPT-4.1 mini or GPT-4.1, if you pick one there), and puts the answer at the end of the comment, below your own text, which is
 never changed. Before you run it, the panel shows how many videos will be sent, the price (with
@@ -448,17 +453,19 @@ comment; a new run replaces only that part and never touches the text above it. 
 `.comment.txt` get the whole comment.
 
 While markers are kept inside the video (Settings → Saving → Markers and ranges, the default), the
-segments become white "AI" markers Premiere Pro shows on the clip, and the comment keeps only the
-summary. Each marker's name is a short title of a few words, and its comment says what happens.
+stories become white "AI" range markers Premiere Pro shows on the clip, the beats white point
+markers, and the comment keeps only the summary. Each marker's name is a short title of a few words, and its comment says what happens.
 A new run replaces the AI markers you left as they were. A marker you renamed, moved, resized,
 recolored or described is yours from then on, and a new run keeps it, even when it is still
-white. With markers kept in the comment, or a format that cannot hold markers, the segments are
-lines of the description. A segment marker you rename, move, resize, recolor or describe
+white. With markers kept in the comment, or a format that cannot hold markers, the stories and beats
+are lines of the description, in time order: a story as `0:00–0:14 text`, a beat as `0:04 text`. A segment marker you rename, move, resize, recolor or describe
 becomes a line of your own above the description, and a new run keeps it.
 
 Every run also saves the description in a file next to the video, with the video's name:
 `MVI_0410.describe.json` next to `MVI_0410.mp4`. It holds the summary, the suggested In and Out,
-the markers with their titles and descriptions, and the tags the AI found. A new run adds to the
+the markers with their titles and descriptions, the tags the AI found and, for a clip with
+subtitles, its pauses: stretches with no speech and nothing new on screen, which you can cut out to
+make a story tighter (frename doesn't show them yet). A new run adds to the
 file and keeps what you made or changed. While markers are kept inside the video, your later
 changes to the markers and to the In and Out points go into the file too, and `Ctrl+Z` takes them
 back there as well. The file goes with the
@@ -578,8 +585,8 @@ pages:
   GNOME Keyring on Linux), the model (Claude Haiku 4.5, Sonnet 5 or Opus 5, GPT-4.1 mini or
   GPT-4.1, Gemini 3.1 Flash-Lite or Gemini 3.5 Flash, with their prices once their key is saved),
   the language of the descriptions, and
-  **Moments**: segments only for what stands out (the default, and the only choice that suggests
-  an In and Out) or segments covering the whole clip, and whether it also suggests tags from the
+  **Moments**: Only what stands out, the clip's stories and their beats (the default, and the
+  only choice that suggests an In and Out), or Cover the whole clip, segments one after another, and whether it also suggests tags from the
   folder's tags (on by default).
 - **Subtitles:** your Soniox API key (kept the same way), the languages spoken in your footage, and
   whether a subtitle is a short line or a whole sentence.
