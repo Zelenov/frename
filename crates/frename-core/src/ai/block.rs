@@ -338,6 +338,7 @@ mod tests {
             }],
             main: None,
             lang: None,
+            ..Default::default()
         }
     }
 
@@ -371,6 +372,7 @@ mod tests {
             segments: vec![],
             main: None,
             lang: None,
+            ..Default::default()
         };
         assert_eq!(format_block(&no_segments), "AI: A guide leads tourists.");
         assert_eq!(

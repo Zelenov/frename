@@ -1,3 +1,8 @@
+# 0.310
+## Changed
+- Describe with AI now marks a clip's stories and their beats. Each range marker is a story: a stretch that tells a story on its own and could be posted as a short video by itself. Stories may overlap, a fast montage is one story, and a clip that is one story gets no range marker (its summary says it). Point markers are the beats: one per scene, subject or shot of a montage, at most 20 a clip, each on the frame that makes the best screenshot.
+- A clip's description file (`clip.describe.json`) now also lists its pauses: stretches with no speech and nothing new on screen, which you can cut out to make a story tighter. They are found only for clips with subtitles. Showing them on the timeline comes later (#680).
+
 # 0.309
 ## Changed
 - Describe with AI, for a batch or for a marker, now says why a clip was not described when it is blank (one flat color and no subtitles: nothing is sent, nothing is billed), when it shows sexual content (any, adult content included: it is never described), when the AI declines it, or when the AI provider's safety system blocks it. That clip is marked not done and the run goes on with the others. A clip the AI looked at and declined is still billed, and counts toward the run's cost.
