@@ -971,6 +971,15 @@ pub fn run_clip(
         Err(e @ describe::Error::InstructionsTooLong { .. }) => {
             return ItemResult::failed(failure_reason(&e, path));
         }
+        // Nothing seen and nothing said: not sent, nothing billed.
+        Err(e @ describe::Error::Blank) => return ItemResult::failed(failure_reason(&e, path)),
+        // Declined for what it shows; an answer that declined it was still billed.
+        Err(e @ describe::Error::Declined { .. }) => {
+            return ItemResult {
+                usage: e.billed(),
+                ..ItemResult::failed(failure_reason(&e, path))
+            };
+        }
     };
     progress.set(0.98, fl!("batch-ai-progress-saving"));
     // The description file first, next to the clip before a save may rename it (it travels
@@ -1222,6 +1231,7 @@ fn ai_reason(error: &AiError) -> String {
         AiError::BadAnswer(_) => fl!("batch-ai-fail-bad-answer"),
         AiError::Cancelled => fl!("batch-ai-fail-cancelled"),
         AiError::LimitReached(message) | AiError::Rejected(message) => message.clone(),
+        AiError::Blocked(_) => fl!("batch-ai-fail-blocked"),
     }
 }
 
@@ -1297,6 +1307,15 @@ pub fn failure_reason(error: &describe::Error, path: &Path) -> String {
             chars = chars,
             max = max
         ),
+        describe::Error::Blank => fl!("batch-ai-fail-blank"),
+        describe::Error::Declined { why, .. } => match why {
+            describe::Declined::Sexual => fl!("batch-ai-fail-sexual"),
+            describe::Declined::Refused => fl!("batch-ai-fail-refused"),
+            describe::Declined::Blocked(message) => {
+                log::warn!("ai: {} blocked by the provider: {message}", path.display());
+                fl!("batch-ai-fail-blocked")
+            }
+        },
     }
 }
 
