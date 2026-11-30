@@ -144,6 +144,21 @@ pub fn drag_preview<'a, M: 'a>(
     )
 }
 
+/// A file name on one line in mono, cut with "…" at the width it gets (`fit_mono`), the whole
+/// name always as its tooltip; `LINE_BODY` tall and clipped, like
+/// [`fitted_secondary`] (#698).
+pub fn fitted_mono<'a, M: 'a>(name: String) -> Element<'a, M> {
+    container(iced::widget::responsive(move |size| {
+        let shown = text::mono(text::fit_mono(&name, size.width).into_owned())
+            .wrapping(iced::widget::text::Wrapping::None);
+        tip_text(shown, name.clone(), Position::Top)
+    }))
+    .width(Length::Fill)
+    .height(LINE_BODY)
+    .clip(true)
+    .into()
+}
+
 /// Secondary text on one line, cut with "…" at the width it gets rather than wrapped, the whole
 /// text as its tooltip for when it is cut; `LINE_BODY` tall and clipped (§13.9, #391, #476).
 pub fn fitted_secondary<'a, M: 'a>(line: String) -> Element<'a, M> {
