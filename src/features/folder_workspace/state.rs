@@ -6032,6 +6032,11 @@ mod tests {
             header_laid_out(&mut workspace, 32.0).units() > 0,
             "row 9, new header"
         );
+
+        // A folder opening shows a spinner in the rows' place: its taller area is not the rows'.
+        workspace.loading = true;
+        let _ = workspace.update(Message::Folder(folder::Message::ListHeight(20.0 * h)));
+        assert_eq!(workspace.folder_viewport_height, Some(10.0 * h - 32.0));
     }
 
     /// Turning batch mode on checks the open file, and only it.
