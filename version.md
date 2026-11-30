@@ -1,6 +1,6 @@
 # 0.312
 ## Fixed
-- In batch mode, moving to the next or previous file with the keys no longer stops with the file half under All and Invert at the bottom of the list. When the line of checked files wraps to a second line (a narrow list, or a search that hides checked files), the list also scrolls to show the open file again.
+- In batch mode, moving to the next or previous file with the keys no longer stops with the file half under All and Invert at the bottom of the list. When the count of checked files moves to a second line (a narrow list, a longer language, or a search that hides checked files), the list also scrolls to show the open file again.
 
 # 0.311
 ## Fixed

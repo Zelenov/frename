@@ -12,9 +12,6 @@ pub use messages::Message;
 /// Scrollable ID for the folder file list (shared between view and workspace for scroll-to-selected).
 pub const FOLDER_LIST_SCROLLABLE_ID: &str = "folder-file-list";
 
-/// Container ID of batch mode's header under the list (measured by [`header_reveal`]).
-pub const FOLDER_BATCH_HEADER_ID: &str = "folder-batch-header";
-
 /// Fixed height of one file row (pixels): the name, and a line for its comment under it.
 /// Applied in view and used to compute scroll position.
 pub const FOLDER_ROW_HEIGHT: f32 = crate::ui::tokens::FILE_ROW_HEIGHT;
