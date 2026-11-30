@@ -671,6 +671,7 @@ impl FolderWorkspace {
             Message::RunOnOpenClip(action) => self.run_on_open_clip(action),
             Message::SuggestTagsOnOpenClip => self.suggest_tags_on_open_clip(),
             Message::ScrollFolderListToSelected => self.scroll_folder_list_to_selected(),
+            Message::FolderBatchHeaderLaidOut(layout) => self.reveal_under_batch_header(layout),
             Message::FolderListScrollAdjusted(y) => {
                 self.folder_scroll_y = Some(y);
                 Task::none()
@@ -3144,11 +3145,19 @@ impl FolderWorkspace {
     ) -> Task<Message> {
         // Batch mode does not edit the open file, so its rename editor goes.
         self.inline_rename = None;
+        let was_active = self.batch.is_active();
         for msg in msgs {
             self.batch.update(msg);
         }
+        // Batch mode turned on, by any way in (the switch, Ctrl/Shift+click, a finished job): the
+        // header now under the rows may cover the open file; measure it once laid out (#682).
+        let reveal = if !was_active && self.batch.is_active() {
+            folder::header_reveal::measure().map(Message::FolderBatchHeaderLaidOut)
+        } else {
+            Task::none()
+        };
         self.share_folder_tags();
-        Task::batch([self.describe_ai_reads(), self.subtitle_reads()])
+        Task::batch([self.describe_ai_reads(), self.subtitle_reads(), reveal])
     }
 
     /// The arrow keys of the list step over the clip the job works on: `None` when the next clip
@@ -4027,27 +4036,49 @@ impl FolderWorkspace {
         ])
     }
 
-    fn scroll_folder_list_to_selected(&self) -> Task<Message> {
-        let Some(dir) = self.directory.as_ref() else {
-            return Task::none();
-        };
-        let Some(index) = dir.selected_index() else {
-            return Task::none();
-        };
+    /// Where the file list must scroll to show the open file whole, or `None` when it shows.
+    fn folder_scroll_target(&self) -> Option<f32> {
+        let index = self.directory.as_ref()?.selected_index()?;
         let row_top = (index as f32) * folder::FOLDER_ROW_HEIGHT;
         let row_bottom = row_top + folder::FOLDER_ROW_HEIGHT;
 
         let current = self.folder_scroll_y.unwrap_or(0.0);
         let vh = self.folder_viewport_height.unwrap_or(f32::MAX);
 
-        let target_y = if row_top < current {
-            row_top
+        if row_top < current {
+            Some(row_top)
         } else if row_bottom > current + vh {
-            (row_bottom - vh).max(0.0)
+            Some((row_bottom - vh).max(0.0))
         } else {
-            return Task::none();
-        };
+            None
+        }
+    }
 
+    fn scroll_folder_list_to_selected(&self) -> Task<Message> {
+        match self.folder_scroll_target() {
+            Some(target_y) => self.scroll_folder_list_to(target_y),
+            None => Task::none(),
+        }
+    }
+
+    /// The batch header under the list is laid out: show the open file again if the header
+    /// covers it and it showed whole before; the rows stay where they are otherwise (#682).
+    fn reveal_under_batch_header(
+        &self,
+        layout: Option<folder::header_reveal::Layout>,
+    ) -> Task<Message> {
+        let index = self.directory.as_ref().and_then(|d| d.selected_index());
+        let target = index.zip(layout).and_then(|(index, layout)| {
+            let row_top = index as f32 * folder::FOLDER_ROW_HEIGHT;
+            folder::header_reveal::target(row_top, folder::FOLDER_ROW_HEIGHT, layout)
+        });
+        match target {
+            Some(target_y) => self.scroll_folder_list_to(target_y),
+            None => Task::none(),
+        }
+    }
+
+    fn scroll_folder_list_to(&self, target_y: f32) -> Task<Message> {
         let offset = iced::widget::scrollable::AbsoluteOffset {
             x: None,
             y: Some(target_y),
@@ -5885,6 +5916,36 @@ mod tests {
         let _ = workspace.update(Message::Batch(batch::Message::SetActive(true)));
         let _ = workspace.update(Message::Batch(batch::Message::CheckAll(ids)));
         workspace
+    }
+
+    /// #682: once batch mode's header is laid out under the list, the list scrolls only when the
+    /// header covers the open file, and just enough to show it.
+    #[test]
+    fn the_batch_header_scrolls_the_list_only_when_it_covers_the_open_file() {
+        let h = folder::FOLDER_ROW_HEIGHT;
+        // Ten rows showed; the header takes 32 px of them.
+        let layout = folder::header_reveal::Layout {
+            offset: 0.0,
+            viewport: 10.0 * h - 32.0,
+            header: 32.0,
+        };
+        for (index, scrolls) in [(9, true), (4, false), (12, false)] {
+            let test_dir = TestDirectory::new(20);
+            let mut workspace = test_workspace();
+            let _ = workspace.update(Message::FolderLoaded {
+                directory: test_dir.directory(),
+                target_file: Some(test_dir.target_file()),
+            });
+            flush_file_opened(&mut workspace);
+            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(index)));
+            flush_file_opened(&mut workspace);
+            let _ = workspace.update(Message::Folder(folder::Message::SetBatchMode(true)));
+
+            let task = workspace.update(Message::FolderBatchHeaderLaidOut(Some(layout)));
+            assert_eq!(task.units() > 0, scrolls, "row {index}");
+            let none = workspace.update(Message::FolderBatchHeaderLaidOut(None));
+            assert_eq!(none.units(), 0, "row {index}: nothing laid out");
+        }
     }
 
     /// Turning batch mode on checks the open file, and only it.

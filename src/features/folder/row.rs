@@ -249,7 +249,7 @@ fn check_cell<'a>(
             tooltip::tip_text(mark, tip, Position::Left)
         }
         None => {
-            let check = form::checkbox("", batch.is_checked(id));
+            let check = form::check_box(batch.is_checked(id));
             let check = if locked {
                 check
             } else {

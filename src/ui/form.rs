@@ -40,6 +40,14 @@ pub fn checkbox<'a, M>(label: impl IntoFragment<'a>, checked: bool) -> Checkbox<
         .style(style::checkbox)
 }
 
+/// A checkbox without a label: just the box, [`CHECK_SIZE`] wide. A label of `""` would still
+/// add the label's gap after the box and push it off centre in a column (#682).
+pub fn check_box<'a, M>(checked: bool) -> Checkbox<'a, M> {
+    iced_checkbox(checked)
+        .size(CHECK_SIZE)
+        .style(style::checkbox)
+}
+
 /// A checkbox with one line under it, level with its label.
 pub fn checkbox_with_hint<'a, M: 'a>(
     checkbox: impl Into<Element<'a, M>>,

@@ -53,8 +53,8 @@ const STRIP_PADDING: Padding = Padding {
     right: SPACE_S,
 };
 
-/// Render the file list: the lock line while a job runs, the search bar, the batch header in
-/// batch mode, and the rows (or what is missing).
+/// Render the file list: the lock line while a job runs, the search bar, the rows (or what is
+/// missing), and the batch header under them in batch mode.
 pub fn view<'a>(props: ListProps<'a, '_>) -> Element<'a, Message> {
     let body = match props.directory {
         _ if props.loading => opening(props.spinner_frame),
@@ -69,20 +69,22 @@ pub fn view<'a>(props: ListProps<'a, '_>) -> Element<'a, Message> {
     if let Some(dir) = props.directory.filter(|_| !props.loading) {
         top = top.push(search(dir, props.filter_menu_open));
         top = top.push(searching_comments(dir));
-        // The batch header joins the top column rather than the outer one, so the list keeps
-        // its place in the widget tree and with it its scroll position when batch mode turns
-        // on or off.
-        if let Some(batch) = props.batch {
-            top = top.push(batch_header(dir, batch, locked_by.is_some(), props.width));
-        }
     }
+    // The batch header goes under the rows, over the toolbar: the rows above it keep their place
+    // on screen when batch mode turns on or off (#682). It comes last in the column, so the list
+    // keeps its place in the widget tree and with it its scroll position.
+    let header = props
+        .directory
+        .filter(|_| !props.loading)
+        .zip(props.batch)
+        .map(|(dir, batch)| batch_header(dir, batch, locked_by.is_some(), props.width));
     // The filter menu floats over the rows. The layers are always there (a space when the menu
     // is closed), so the list keeps its place in the widget tree and its scroll position.
     let menu: Element<'a, Message> = match props.directory {
         Some(dir) if props.filter_menu_open && !props.loading => filter::menu(dir),
         _ => space().into(),
     };
-    container(column![top, stack![body, menu]])
+    container(column![top, stack![body, menu]].push(header))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::panel)
@@ -262,7 +264,8 @@ fn batch_header<'a>(
         tooltip::tip_text(
             count_text,
             fl!("folder-checked-hidden-tip", hidden = hidden),
-            Position::Bottom,
+            // The header is under the rows: the tip opens over them, not over the toolbar.
+            Position::Top,
         )
     };
     // Flush right in the room left; the tip opens over the words only.
@@ -295,6 +298,7 @@ fn batch_header<'a>(
             .into()
     };
     container(content)
+        .id(iced::widget::Id::new(super::FOLDER_BATCH_HEADER_ID))
         .padding(STRIP_PADDING)
         .width(Length::Fill)
         .into()
