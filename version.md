@@ -1,6 +1,6 @@
 # 0.311
 ## Fixed
-- Turning batch mode on or off no longer makes the file list jump: All, Invert and the count of checked files are now under the list, above the toolbar, so the files stay where they were. If they would cover the open file, the list scrolls just enough to show it. The All checkbox now lines up with the files' checkboxes.
+- Turning batch mode on or off no longer makes the file list jump: All, Invert and the count of checked files are now under the list, above the toolbar, so the files stay where they were. If these would cover the open file, the list scrolls just enough to show it. The All checkbox now lines up with the files' checkboxes.
 
 # 0.310
 ## Changed

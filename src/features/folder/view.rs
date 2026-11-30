@@ -264,7 +264,8 @@ fn batch_header<'a>(
         tooltip::tip_text(
             count_text,
             fl!("folder-checked-hidden-tip", hidden = hidden),
-            Position::Bottom,
+            // The header is under the rows: the tip opens over them, not over the toolbar.
+            Position::Top,
         )
     };
     // Flush right in the room left; the tip opens over the words only.
