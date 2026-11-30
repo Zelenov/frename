@@ -3,7 +3,7 @@
 //! figures, what it cost, the files not done, and Run again / Close.
 
 use frename_core::FileId;
-use iced::widget::{column, container, mouse_area, progress_bar, row, Column};
+use iced::widget::{column, container, mouse_area, progress_bar, responsive, row, Column};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::features::folder_workspace::Directory;
@@ -86,6 +86,21 @@ fn heading<'a>(action: Action, state_word: String) -> Element<'a, Message> {
 }
 
 /// The name of the file `id` in `directory`.
+/// A clip's name on one line, as wide as the room it is given: a long one is cut with
+/// `fit_mono` so it ends in "…" instead of being sliced mid-letter (ui-dev, #698).
+fn one_line_name<'a, M: 'a>(name: String) -> Element<'a, M> {
+    let fitted = responsive(move |size| {
+        text::mono(text::fit_mono(&name, size.width).into_owned())
+            .wrapping(iced::widget::text::Wrapping::None)
+            .into()
+    });
+    // `responsive` fills what it is given: one line high, as the text was.
+    container(fitted)
+        .width(Length::Fill)
+        .height(LINE_BODY)
+        .into()
+}
+
 fn file_name(directory: Option<&Directory>, id: FileId) -> String {
     directory
         .and_then(|d| d.file_by_id(id))
@@ -151,7 +166,7 @@ pub fn indicator<'a, M: Clone + 'a>(
     )
     .girth(PROGRESS_HEIGHT)
     .style(style::progress);
-    let name = container(text::mono(name).wrapping(iced::widget::text::Wrapping::None)).clip(true);
+    let name = one_line_name(name);
     let strip = container(column![head, bar, name].spacing(SPACE_XS))
         .padding([SPACE_S, SPACE_S])
         .width(iced::Length::Fill)
@@ -221,10 +236,8 @@ fn running<'a>(
     .girth(PROGRESS_HEIGHT)
     .style(style::progress);
     let current = state.current().map(|id| file_name(directory, id));
-    // A long name is cut at the page's edge instead of running past it.
-    let name = current.map(|name| {
-        container(text::mono(name).wrapping(iced::widget::text::Wrapping::None)).clip(true)
-    });
+    // A long name is cut at the page's edge, or where the step starts, ending in "…" (#698).
+    let name = current.map(one_line_name);
     let step = (!step.is_empty()).then(|| text::secondary(step));
     // On a narrow page the step goes under the name, where it can wrap (#552). Beside it, the
     // name takes what the step leaves (a `Fill` child is laid out last), so a long name is cut
@@ -232,11 +245,7 @@ fn running<'a>(
     let current: Element<'a, Message> = if narrow {
         Column::new().push(name).push(step).spacing(SPACE_XS).into()
     } else {
-        row![]
-            .push(name.map(|name| name.width(iced::Length::Fill)))
-            .push(step)
-            .spacing(SPACE_S)
-            .into()
+        row![].push(name).push(step).spacing(SPACE_S).into()
     };
     let body = column![
         heading(action, fl!("batch-job-running")),
@@ -271,11 +280,7 @@ fn waiting_runs<'a>(
     }
     let count = waiting.len();
     let rows = Column::with_children(waiting.into_iter().map(|(action, clip)| {
-        let name = container(
-            text::mono(file_name(directory, clip)).wrapping(iced::widget::text::Wrapping::None),
-        )
-        .clip(true)
-        .width(iced::Length::Fill);
+        let name = one_line_name(file_name(directory, clip));
         let label = text::secondary(action.label());
         let remove = button::secondary(fl!("batch-waiting-remove"))
             .on_press(Message::Withdraw(action, clip));

@@ -1,3 +1,7 @@
+# 0.313
+## Fixed
+- In a batch job, a long clip name next to what the job is doing now ends in "…" instead of being cut in the middle of a letter. The same goes for the strip over the file list and the list of runs that wait.
+
 # 0.311
 ## Fixed
 - Turning batch mode on or off no longer makes the file list jump: All, Invert and the count of checked files are now under the list, above the toolbar, so the files stay where they were. If these would cover the open file, the list scrolls just enough to show it. The All checkbox now lines up with the files' checkboxes.
