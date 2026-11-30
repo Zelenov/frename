@@ -145,8 +145,11 @@ pub enum Message {
     ScrollFolderListToSelected,
     /// Internal: update cached folder list scroll Y after programmatic scroll.
     FolderListScrollAdjusted(f32),
-    /// Batch mode turned on and its header under the list is laid out (`None`: not shown).
-    FolderBatchHeaderLaidOut(Option<crate::features::folder::header_reveal::Layout>),
+    /// The file list as laid out now (`None`: no rows shown), and what to do with it.
+    FolderListLaidOut(
+        Option<crate::features::folder::header_reveal::Layout>,
+        FolderListCheck,
+    ),
     /// Fullscreen went on or off: put the marker list and the subtitle list back at the offsets
     /// they had (the view built them anew).
     RestoreListScrolls { markers_y: f32, cues_y: f32 },
@@ -242,4 +245,13 @@ pub enum Message {
     /// The keyboard modifiers held right now (Ctrl/Shift), or none once the window loses focus.
     /// A mouse click carries no modifiers in iced, so a file-row click reads this instead.
     ModifiersChanged(iced::keyboard::Modifiers),
+}
+
+/// Why the file list was measured ([`Message::FolderListLaidOut`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderListCheck {
+    /// Scroll the open file into view, if it is not.
+    ShowSelected,
+    /// Batch mode's header may have come or grown: show the open file again if it covers it.
+    HeaderGrew,
 }

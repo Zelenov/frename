@@ -1,7 +1,9 @@
 //! Batch mode's header sits under the rows and takes room from the list (#682). The rows keep
 //! their place; only an open file that showed whole and is now under the header is scrolled
 //! back into view. The header's height is only known after layout (it can wrap to two lines),
-//! so the workspace measures it with [`measure`] once batch mode is on, then asks [`target`].
+//! so the workspace measures the list with [`measure`] once batch mode is on or the header may
+//! have grown, then asks [`target`]. A scroll to the open file measures first too, so it never
+//! goes by a viewport height from before the header came, went or grew (#694).
 
 use iced::advanced::widget::operation::{Outcome, Scrollable};
 use iced::advanced::widget::{Id, Operation};
@@ -9,19 +11,20 @@ use iced::{Rectangle, Task, Vector};
 
 use super::{FOLDER_BATCH_HEADER_ID, FOLDER_LIST_SCROLLABLE_ID};
 
-/// The file list as laid out with the batch header under it.
+/// The file list as laid out, with the batch header under it or not.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
     /// The list's scroll offset.
     pub offset: f32,
     /// The height of the rows' viewport, the header's room taken.
     pub viewport: f32,
-    /// The header's height: the room the viewport had more without it.
+    /// The header's height (0 without it). For [`target`]: the room the header took from the
+    /// viewport since the open file last showed whole.
     pub header: f32,
 }
 
-/// Measure the list and the batch header as they are laid out now; `None` when either is not
-/// shown (no folder, a folder still opening, batch mode off again).
+/// Measure the list and the batch header as they are laid out now; `None` when no list of rows
+/// is shown (no folder, a folder still opening, an empty or fully filtered folder).
 pub fn measure() -> Task<Option<Layout>> {
     #[derive(Default)]
     struct Measure {
@@ -54,15 +57,11 @@ pub fn measure() -> Task<Option<Layout>> {
         }
 
         fn finish(&self) -> Outcome<Option<Layout>> {
-            Outcome::Some(
-                self.list
-                    .zip(self.header)
-                    .map(|((offset, viewport), header)| Layout {
-                        offset,
-                        viewport,
-                        header,
-                    }),
-            )
+            Outcome::Some(self.list.map(|(offset, viewport)| Layout {
+                offset,
+                viewport,
+                header: self.header.unwrap_or(0.0),
+            }))
         }
     }
 

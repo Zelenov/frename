@@ -1,3 +1,7 @@
+# 0.312
+## Fixed
+- In batch mode, moving to the next or previous file with the keys no longer stops with the file half under All and Invert at the bottom of the list. When the line of checked files wraps to a second line (a narrow list, or a search that hides checked files), the list also scrolls to show the open file again.
+
 # 0.311
 ## Fixed
 - Turning batch mode on or off no longer makes the file list jump: All, Invert and the count of checked files are now under the list, above the toolbar, so the files stay where they were. If these would cover the open file, the list scrolls just enough to show it. The All checkbox now lines up with the files' checkboxes.
