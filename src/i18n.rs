@@ -985,7 +985,7 @@ mod tests {
     }
 
     /// String literals in UI code that may hold Latin words, each with why it is not UI text.
-    const NOT_UI_TEXT: [(&str, &str); 114] = [
+    const NOT_UI_TEXT: [(&str, &str); 113] = [
         ("txt", "file extension of a save dialog's file type"),
         ("frename", "app name, the title of the first-start import question"),
         ("https://raw.githubusercontent.com/Zelenov/frename", "address"),
@@ -1103,10 +1103,6 @@ mod tests {
         ("Move comments", "English-only log id, see Action::log_id"),
         (
             "In/out points: comment <-> video",
-            "English-only log id, see Action::log_id",
-        ),
-        (
-            "Move in/out points out of file names",
             "English-only log id, see Action::log_id",
         ),
         (
