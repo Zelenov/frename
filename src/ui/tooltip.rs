@@ -145,7 +145,7 @@ pub fn drag_preview<'a, M: 'a>(
 }
 
 /// A file name on one line in mono, cut with "…" at the width it gets (`fit_mono`), the whole
-/// name as its tooltip for when it is cut; `LINE_BODY` tall and clipped, like
+/// name always as its tooltip; `LINE_BODY` tall and clipped, like
 /// [`fitted_secondary`] (#698).
 pub fn fitted_mono<'a, M: 'a>(name: String) -> Element<'a, M> {
     container(iced::widget::responsive(move |size| {

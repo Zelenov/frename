@@ -221,12 +221,11 @@ fn running<'a>(
     .girth(PROGRESS_HEIGHT)
     .style(style::progress);
     let current = state.current().map(|id| file_name(directory, id));
-    // A long name is cut at the page's edge, or where the step starts, ending in "…" (#698).
     let name = current.map(tooltip::fitted_mono);
     let step = (!step.is_empty()).then(|| text::secondary(step));
     // On a narrow page the step goes under the name, where it can wrap (#552). Beside it, the
     // name takes what the step leaves (a `Fill` child is laid out last), so a long name is cut
-    // instead of squeezing the step (#562).
+    // instead of squeezing the step (#562), ending in "…" (#698).
     let current: Element<'a, Message> = if narrow {
         Column::new().push(name).push(step).spacing(SPACE_XS).into()
     } else {

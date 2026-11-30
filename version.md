@@ -1,6 +1,6 @@
 # 0.313
 ## Fixed
-- In a batch job, a long clip name next to what the job is doing now ends in "…" instead of being cut in the middle of a letter. The same goes for the strip over the file list and the list of runs that wait.
+- In a batch job, a long clip name ends in "…" instead of being cut in the middle of a letter: on the running job's page, in the list of runs that wait, and in the strip above the toolbar of the file list. Point at the name to see all of it.
 
 # 0.312
 ## Fixed
