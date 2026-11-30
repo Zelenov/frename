@@ -1769,8 +1769,9 @@ Both buttons, and the lock, are undoable (#139); a press that changes nothing pu
 #### 13.6.2 File list in batch mode
 - Header under the rows, over the toolbar (where the job strip shows while batch mode is off),
   at least 32 px, so the rows keep
-  their place on screen when batch mode turns on or off; when it would cover the open file (which
-  showed whole before), the list scrolls just enough to show it (#682). Checkbox "All" (the same box as the rows', at the
+  their place on screen when batch mode turns on or off; when it covers the open file (which
+  showed whole before), the list scrolls just enough to show it, measured once the header is
+  laid out (#682). While a job runs, the lock line over the search still moves the rows. Checkbox "All" (the same box as the rows', at the
   same x), a ghost button "Invert", a flexible space, and "12 checked" in `secondary`; when
   some checked files are hidden by the search or a filter, "12 checked · 3 hidden" with the
   tooltip "3 checked files are hidden by the search or a filter; the action runs on them too".

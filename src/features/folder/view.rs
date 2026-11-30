@@ -298,6 +298,7 @@ fn batch_header<'a>(
             .into()
     };
     container(content)
+        .id(iced::widget::Id::new(super::FOLDER_BATCH_HEADER_ID))
         .padding(STRIP_PADDING)
         .width(Length::Fill)
         .into()
