@@ -145,8 +145,6 @@ pub enum Message {
     ScrollFolderListToSelected,
     /// Internal: update cached folder list scroll Y after programmatic scroll.
     FolderListScrollAdjusted(f32),
-    /// Batch mode turned on and its header under the list is laid out (`None`: not shown).
-    FolderBatchHeaderLaidOut(Option<crate::features::folder::header_reveal::Layout>),
     /// Fullscreen went on or off: put the marker list and the subtitle list back at the offsets
     /// they had (the view built them anew).
     RestoreListScrolls { markers_y: f32, cues_y: f32 },

@@ -172,6 +172,9 @@ pub struct FolderWorkspace {
     /// Last reported folder list scroll offset and viewport height (for scroll-into-view).
     folder_scroll_y: Option<f32>,
     folder_viewport_height: Option<f32>,
+    /// The batch header's last reported height (0 without it): a taller one may cover the open
+    /// file (#694).
+    folder_header_height: f32,
     /// Internally copied tag names (for paste onto another file).
     copied_tags: Option<Vec<String>>,
     /// Undo/redo history for all undoable actions.
@@ -375,6 +378,7 @@ impl FolderWorkspace {
             tag_list_viewport_height: None,
             folder_scroll_y: None,
             folder_viewport_height: None,
+            folder_header_height: 0.0,
             copied_tags: None,
             history: WorkspaceHistory::new(HISTORY_DEPTH),
             comment_session: None,
@@ -671,7 +675,6 @@ impl FolderWorkspace {
             Message::RunOnOpenClip(action) => self.run_on_open_clip(action),
             Message::SuggestTagsOnOpenClip => self.suggest_tags_on_open_clip(),
             Message::ScrollFolderListToSelected => self.scroll_folder_list_to_selected(),
-            Message::FolderBatchHeaderLaidOut(layout) => self.reveal_under_batch_header(layout),
             Message::FolderListScrollAdjusted(y) => {
                 self.folder_scroll_y = Some(y);
                 Task::none()
@@ -2748,6 +2751,15 @@ impl FolderWorkspace {
                 self.folder_viewport_height = Some(viewport_height);
                 Task::none()
             }
+            // While a folder opens the list shows a spinner, not the rows: keep the rows' height.
+            folder::Message::ListHeight(_) if self.loading || self.directory.is_none() => {
+                Task::none()
+            }
+            folder::Message::ListHeight(height) => {
+                self.folder_viewport_height = Some(height);
+                Task::none()
+            }
+            folder::Message::BatchHeaderHeight(height) => self.batch_header_laid_out(height),
             folder::Message::ScrollToSelected => Task::done(Message::ScrollFolderListToSelected),
             folder::Message::OpenFolder => Task::done(Message::OpenFolderPicker),
             folder::Message::OpenFile => Task::done(Message::OpenFilePicker),
@@ -3145,19 +3157,16 @@ impl FolderWorkspace {
     ) -> Task<Message> {
         // Batch mode does not edit the open file, so its rename editor goes.
         self.inline_rename = None;
-        let was_active = self.batch.is_active();
         for msg in msgs {
             self.batch.update(msg);
         }
-        // Batch mode turned on, by any way in (the switch, Ctrl/Shift+click, a finished job): the
-        // header now under the rows may cover the open file; measure it once laid out (#682).
-        let reveal = if !was_active && self.batch.is_active() {
-            folder::header_reveal::measure().map(Message::FolderBatchHeaderLaidOut)
-        } else {
-            Task::none()
-        };
+        if !self.batch.is_active() {
+            // Batch mode is off and its header is gone: the next header counts as grown by its
+            // whole height, however batch mode comes back on (#694).
+            self.folder_header_height = 0.0;
+        }
         self.share_folder_tags();
-        Task::batch([self.describe_ai_reads(), self.subtitle_reads(), reveal])
+        Task::batch([self.describe_ai_reads(), self.subtitle_reads()])
     }
 
     /// The arrow keys of the list step over the clip the job works on: `None` when the next clip
@@ -4061,17 +4070,27 @@ impl FolderWorkspace {
         }
     }
 
-    /// The batch header under the list is laid out: show the open file again if the header
-    /// covers it and it showed whole before; the rows stay where they are otherwise (#682).
-    fn reveal_under_batch_header(
-        &self,
-        layout: Option<folder::header_reveal::Layout>,
-    ) -> Task<Message> {
+    /// The batch header under the list was laid out `height` high: if it came or grew over the
+    /// open file, which showed whole before, show it again; the rows stay where they are
+    /// otherwise (#682, #694). The list's own height came in its report just before.
+    fn batch_header_laid_out(&mut self, height: f32) -> Task<Message> {
+        let grew = height - self.folder_header_height;
+        self.folder_header_height = height;
+        if !self.batch.is_active() || grew <= 0.0 {
+            return Task::none();
+        }
         let index = self.directory.as_ref().and_then(|d| d.selected_index());
-        let target = index.zip(layout).and_then(|(index, layout)| {
-            let row_top = index as f32 * folder::FOLDER_ROW_HEIGHT;
-            folder::header_reveal::target(row_top, folder::FOLDER_ROW_HEIGHT, layout)
-        });
+        let target = index
+            .zip(self.folder_viewport_height)
+            .and_then(|(index, viewport)| {
+                folder::header_reveal::target(
+                    index as f32 * folder::FOLDER_ROW_HEIGHT,
+                    folder::FOLDER_ROW_HEIGHT,
+                    self.folder_scroll_y.unwrap_or(0.0),
+                    viewport,
+                    grew,
+                )
+            });
         match target {
             Some(target_y) => self.scroll_folder_list_to(target_y),
             None => Task::none(),
@@ -5918,34 +5937,106 @@ mod tests {
         workspace
     }
 
+    /// A workspace with a folder of 20 files, ten rows showing, `open` the open file.
+    fn list_of_twenty(open: usize) -> (TestDirectory, FolderWorkspace) {
+        let test_dir = TestDirectory::new(20);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(open)));
+        flush_file_opened(&mut workspace);
+        let _ = workspace.update(Message::Folder(folder::Message::Scrolled {
+            scroll_y: 0.0,
+            viewport_height: 10.0 * folder::FOLDER_ROW_HEIGHT,
+        }));
+        (test_dir, workspace)
+    }
+
+    /// What the view reports when the batch header is laid out `header` high under the rows:
+    /// the rows' area first (it comes first in the tree), then the header.
+    fn header_laid_out(workspace: &mut FolderWorkspace, header: f32) -> iced::Task<Message> {
+        let h = folder::FOLDER_ROW_HEIGHT;
+        let _ = workspace.update(Message::Folder(folder::Message::ListHeight(
+            10.0 * h - header,
+        )));
+        workspace.update(Message::Folder(folder::Message::BatchHeaderHeight(header)))
+    }
+
     /// #682: once batch mode's header is laid out under the list, the list scrolls only when the
     /// header covers the open file, and just enough to show it.
     #[test]
     fn the_batch_header_scrolls_the_list_only_when_it_covers_the_open_file() {
-        let h = folder::FOLDER_ROW_HEIGHT;
-        // Ten rows showed; the header takes 32 px of them.
-        let layout = folder::header_reveal::Layout {
-            offset: 0.0,
-            viewport: 10.0 * h - 32.0,
-            header: 32.0,
-        };
         for (index, scrolls) in [(9, true), (4, false), (12, false)] {
-            let test_dir = TestDirectory::new(20);
-            let mut workspace = test_workspace();
-            let _ = workspace.update(Message::FolderLoaded {
-                directory: test_dir.directory(),
-                target_file: Some(test_dir.target_file()),
-            });
-            flush_file_opened(&mut workspace);
-            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(index)));
-            flush_file_opened(&mut workspace);
+            let (_dir, mut workspace) = list_of_twenty(index);
             let _ = workspace.update(Message::Folder(folder::Message::SetBatchMode(true)));
-
-            let task = workspace.update(Message::FolderBatchHeaderLaidOut(Some(layout)));
+            let task = header_laid_out(&mut workspace, 32.0);
             assert_eq!(task.units() > 0, scrolls, "row {index}");
-            let none = workspace.update(Message::FolderBatchHeaderLaidOut(None));
-            assert_eq!(none.units(), 0, "row {index}: nothing laid out");
+            // Laid out again at the same height: nothing more.
+            let task = header_laid_out(&mut workspace, 32.0);
+            assert_eq!(task.units(), 0, "row {index}: the header did not grow");
         }
+    }
+
+    /// #694: the list's height comes from the layout, so Down in batch mode stops with the open
+    /// file above the header; a header that wraps onto a second line over the open file shows
+    /// it again; batch mode off and on again reveals as the first time.
+    #[test]
+    fn scrolls_to_the_open_file_know_the_rows_height_under_the_batch_header() {
+        let h = folder::FOLDER_ROW_HEIGHT;
+        let (_dir, mut workspace) = list_of_twenty(8);
+        let _ = workspace.update(Message::Folder(folder::Message::SetBatchMode(true)));
+        assert_eq!(
+            header_laid_out(&mut workspace, 32.0).units(),
+            0,
+            "row 8 shows"
+        );
+
+        // Down to row 9: the last row before the header, so its lower 32 px are under it.
+        let _ = workspace.update(Message::Folder(folder::Message::NextFile));
+        flush_file_opened(&mut workspace);
+        assert_eq!(
+            workspace.directory().and_then(|d| d.selected_index()),
+            Some(9)
+        );
+        assert_eq!(workspace.folder_scroll_target(), Some(32.0));
+        let _ = workspace.update(Message::FolderListScrollAdjusted(32.0));
+
+        // The count wraps: the header grows by 20 px over row 9, which showed whole.
+        assert!(
+            header_laid_out(&mut workspace, 52.0).units() > 0,
+            "row 9 is covered"
+        );
+        // The editor scrolls back so row 9 is cut; a header of the same height moves nothing.
+        let _ = workspace.update(Message::Folder(folder::Message::Scrolled {
+            scroll_y: 32.0,
+            viewport_height: 10.0 * h - 52.0,
+        }));
+        assert_eq!(
+            header_laid_out(&mut workspace, 52.0).units(),
+            0,
+            "did not grow"
+        );
+
+        // Off and on again: the new header grows from nothing.
+        let _ = workspace.update(Message::Folder(folder::Message::SetBatchMode(false)));
+        let _ = workspace.update(Message::Folder(folder::Message::Scrolled {
+            scroll_y: 0.0,
+            viewport_height: 10.0 * h,
+        }));
+        let _ = workspace.update(Message::Folder(folder::Message::ListHeight(10.0 * h)));
+        let _ = workspace.update(Message::Folder(folder::Message::SetBatchMode(true)));
+        assert!(
+            header_laid_out(&mut workspace, 32.0).units() > 0,
+            "row 9, new header"
+        );
+
+        // A folder opening shows a spinner in the rows' place: its taller area is not the rows'.
+        workspace.loading = true;
+        let _ = workspace.update(Message::Folder(folder::Message::ListHeight(20.0 * h)));
+        assert_eq!(workspace.folder_viewport_height, Some(10.0 * h - 32.0));
     }
 
     /// Turning batch mode on checks the open file, and only it.
