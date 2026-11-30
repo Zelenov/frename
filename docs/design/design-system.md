@@ -1767,8 +1767,10 @@ Both buttons, and the lock, are undoable (#139); a press that changes nothing pu
   bottom of the panel (§9.2).
 
 #### 13.6.2 File list in batch mode
-- Header under the search field, at least 32 px: checkbox "All" (lined up with the row
-  checkboxes), a ghost button "Invert", a flexible space, and "12 checked" in `secondary`; when
+- Header under the rows, over the job strip and the toolbar, at least 32 px, so the rows keep
+  their place on screen when batch mode turns on or off; when it would cover the open file, the
+  list scrolls just enough to show it (#682). Checkbox "All" (the same box as the rows', at the
+  same x), a ghost button "Invert", a flexible space, and "12 checked" in `secondary`; when
   some checked files are hidden by the search or a filter, "12 checked · 3 hidden" with the
   tooltip "3 checked files are hidden by the search or a filter; the action runs on them too".
   When All, Invert and the count do not fit on one line (a narrow list, a long language), the

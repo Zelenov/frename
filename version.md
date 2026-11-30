@@ -1,3 +1,7 @@
+# 0.311
+## Fixed
+- Turning batch mode on or off no longer makes the file list jump: All, Invert and the count of checked files are now under the list, above the toolbar, so the files stay where they were. If they would cover the open file, the list scrolls just enough to show it. The All checkbox now lines up with the files' checkboxes.
+
 # 0.310
 ## Changed
 - Describe with AI, with Moments set to Only what stands out (the default), now marks a clip's stories and their beats. Each range marker is a story: a stretch that tells a story on its own and could be posted as a short video by itself. Stories may overlap, and a fast montage is one story. A clip that is one story gets no range marker, nor does a story that is the suggested In and Out: the summary or the In/Out says it. Point markers are the beats, at most 20 a clip: one per scene, subject or shot of a montage, each on the frame that makes the best screenshot. With markers kept in the comment, the beats are point lines of the AI block.
