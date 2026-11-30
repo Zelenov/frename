@@ -1,3 +1,7 @@
+# 0.314
+## Fixed
+- The note in the bar under the video (for example "Busy: Describe with AI") now ends in "…" when it does not fit, instead of being cut in the middle of a letter. Point at it to see all of it.
+
 # 0.312
 ## Fixed
 - In batch mode, moving to the next or previous file with the arrow keys no longer stops with the file half under All and Invert at the bottom of the list. When the count of checked files moves to a second line (a narrow list, a longer language, or a search that hides checked files) and now covers the open file, the list scrolls just enough to show it.
