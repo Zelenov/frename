@@ -1,3 +1,7 @@
+# 0.313
+## Fixed
+- In a batch job, a long clip name ends in "…" instead of being cut in the middle of a letter: on the running job's page, in the list of runs that wait, and in the strip above the toolbar of the file list. Point at the name to see all of it.
+
 # 0.312
 ## Fixed
 - In batch mode, moving to the next or previous file with the arrow keys no longer stops with the file half under All and Invert at the bottom of the list. When the count of checked files moves to a second line (a narrow list, a longer language, or a search that hides checked files) and now covers the open file, the list scrolls just enough to show it.

@@ -10,7 +10,7 @@ use crate::features::folder_workspace::Directory;
 use crate::ui::icons::spinner;
 use crate::ui::layout::{self, NoticeKind};
 use crate::ui::tokens::*;
-use crate::ui::{button, scroll, style, text};
+use crate::ui::{button, scroll, style, text, tooltip};
 
 use super::actions::{describe_ai::duration_text, spend_line};
 use super::page;
@@ -151,7 +151,7 @@ pub fn indicator<'a, M: Clone + 'a>(
     )
     .girth(PROGRESS_HEIGHT)
     .style(style::progress);
-    let name = container(text::mono(name).wrapping(iced::widget::text::Wrapping::None)).clip(true);
+    let name = tooltip::fitted_mono(name);
     let strip = container(column![head, bar, name].spacing(SPACE_XS))
         .padding([SPACE_S, SPACE_S])
         .width(iced::Length::Fill)
@@ -221,22 +221,15 @@ fn running<'a>(
     .girth(PROGRESS_HEIGHT)
     .style(style::progress);
     let current = state.current().map(|id| file_name(directory, id));
-    // A long name is cut at the page's edge instead of running past it.
-    let name = current.map(|name| {
-        container(text::mono(name).wrapping(iced::widget::text::Wrapping::None)).clip(true)
-    });
+    let name = current.map(tooltip::fitted_mono);
     let step = (!step.is_empty()).then(|| text::secondary(step));
     // On a narrow page the step goes under the name, where it can wrap (#552). Beside it, the
     // name takes what the step leaves (a `Fill` child is laid out last), so a long name is cut
-    // instead of squeezing the step (#562).
+    // instead of squeezing the step (#562), ending in "…" (#698).
     let current: Element<'a, Message> = if narrow {
         Column::new().push(name).push(step).spacing(SPACE_XS).into()
     } else {
-        row![]
-            .push(name.map(|name| name.width(iced::Length::Fill)))
-            .push(step)
-            .spacing(SPACE_S)
-            .into()
+        row![].push(name).push(step).spacing(SPACE_S).into()
     };
     let body = column![
         heading(action, fl!("batch-job-running")),
@@ -271,11 +264,7 @@ fn waiting_runs<'a>(
     }
     let count = waiting.len();
     let rows = Column::with_children(waiting.into_iter().map(|(action, clip)| {
-        let name = container(
-            text::mono(file_name(directory, clip)).wrapping(iced::widget::text::Wrapping::None),
-        )
-        .clip(true)
-        .width(iced::Length::Fill);
+        let name = tooltip::fitted_mono(file_name(directory, clip));
         let label = text::secondary(action.label());
         let remove = button::secondary(fl!("batch-waiting-remove"))
             .on_press(Message::Withdraw(action, clip));
