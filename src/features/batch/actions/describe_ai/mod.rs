@@ -1475,6 +1475,7 @@ mod tests {
                 segments: Vec::new(),
                 main: None,
                 lang: None,
+                ..Default::default()
             },
             tags: None,
             usage: clipscribe::AiUsage {
@@ -1509,6 +1510,7 @@ mod tests {
                 }],
                 main: None,
                 lang: Some("en".to_string()),
+                ..Default::default()
             },
             tags: None,
             usage: clipscribe::AiUsage::default(),
