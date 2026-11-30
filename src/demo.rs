@@ -887,6 +887,14 @@ mod tests {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
             let scenario = DemoScenario::parse(&std::fs::read_to_string(&path).unwrap())
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
+            // A scenario that names a batch action shows that action: a name no action has any
+            // more (one removed or renamed) would show another one, with only a warning (#699).
+            if let Some(action) = scenario.batch_action.as_deref() {
+                assert!(
+                    batch::Action::ALL.iter().any(|a| a.log_id() == action),
+                    "{name}: no batch action is named {action:?}"
+                );
+            }
             let source = path.parent().unwrap().join(&scenario.source);
             for file in &scenario.files {
                 assert!(source.join(&file.from).is_file(), "{name}: {}", file.from);
