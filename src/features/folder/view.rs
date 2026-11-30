@@ -86,8 +86,15 @@ pub fn view<'a>(props: ListProps<'a, '_>) -> Element<'a, Message> {
         _ => space().into(),
     };
     // The rows' height, for scrolling the open file into view: the header and the lines over
-    // the list change it without a scroll report (#694).
-    let height = BoundsReporter::new(|bounds| Message::ListHeight(bounds.height)).passive();
+    // the list change it without a scroll report (#694). Only while the rows' area is shown:
+    // the spinner of a folder opening fills the search bar's and the header's room too.
+    let height: Element<'a, Message> = if props.directory.is_some() && !props.loading {
+        BoundsReporter::new(|bounds| Message::ListHeight(bounds.height))
+            .passive()
+            .into()
+    } else {
+        space().into()
+    };
     container(column![top, stack![body, menu, height]].push(header))
         .width(Length::Fill)
         .height(Length::Fill)
@@ -304,7 +311,8 @@ fn batch_header<'a>(
     let header = container(content)
         .padding(STRIP_PADDING)
         .width(Length::Fill);
-    // Its height, on every layout: one line or two, it takes that room from the rows (#694).
+    // Its height whenever it changes (on the next event after layout): one line or two, it
+    // takes that room from the rows (#694).
     stack![
         header,
         BoundsReporter::new(|bounds| Message::BatchHeaderHeight(bounds.height)).passive()

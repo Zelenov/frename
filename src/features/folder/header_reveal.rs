@@ -1,7 +1,7 @@
 //! Batch mode's header sits under the rows and takes room from the list (#682). The rows keep
 //! their place; only an open file that showed whole and is now under the header is scrolled
 //! back into view: when the header comes, and when it grows (its count wraps onto a second
-//! line). The view reports the list's and the header's heights on every layout (#694).
+//! line). The view reports the list's and the header's heights whenever they change (#694).
 
 /// Where to scroll so the open file, whose row spans `row_top..row_top + row_height`, shows
 /// again, in a list scrolled to `offset` whose rows' viewport is `viewport` high, after the

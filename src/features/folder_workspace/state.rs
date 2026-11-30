@@ -2751,6 +2751,10 @@ impl FolderWorkspace {
                 self.folder_viewport_height = Some(viewport_height);
                 Task::none()
             }
+            // While a folder opens the list shows a spinner, not the rows: keep the rows' height.
+            folder::Message::ListHeight(_) if self.loading || self.directory.is_none() => {
+                Task::none()
+            }
             folder::Message::ListHeight(height) => {
                 self.folder_viewport_height = Some(height);
                 Task::none()
@@ -3157,8 +3161,8 @@ impl FolderWorkspace {
             self.batch.update(msg);
         }
         if !self.batch.is_active() {
-            // The header went with batch mode: the next one grows from nothing, by any way in
-            // (the switch, Ctrl/Shift+click, a finished job) (#682).
+            // Batch mode is off and its header is gone: the next header counts as grown by its
+            // whole height, however batch mode comes back on (#694).
             self.folder_header_height = 0.0;
         }
         self.share_folder_tags();
