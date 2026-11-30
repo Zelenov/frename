@@ -327,11 +327,9 @@ fn controls_bar<'a>(
         .notice()
         .filter(|_| fold.notice_in_bar && !state.notice_starts_over())
     {
-        Some(notice) => tooltip::tip_text(
-            text::secondary(notice).wrapping(iced::widget::text::Wrapping::None),
-            notice,
-            Position::Top,
-        ),
+        // Cut with "…" to the slot it gets, not sliced mid-letter, the whole notice on hover
+        // (#697).
+        Some(notice) => tooltip::fitted_secondary(notice.to_string()),
         None => space().into(),
     };
     // A step that waits long turns a spinner at the slot's right edge, beside the dimmed readout;

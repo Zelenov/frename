@@ -1,3 +1,7 @@
+# 0.314
+## Fixed
+- The note in the bar under the video (for example "Busy: Describe with AI") now ends in "…" when it does not fit, instead of being cut in the middle of a letter. Point at it to see all of it.
+
 # 0.313
 ## Fixed
 - In a batch job, a long clip name ends in "…" instead of being cut in the middle of a letter: on the running job's page, in the list of runs that wait, and in the strip above the toolbar of the file list. Point at the name to see all of it.
