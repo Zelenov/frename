@@ -780,8 +780,8 @@ dependencies = [
 
 [[package]]
 name = "clipscribe"
-version = "0.21.1"
-source = "git+https://github.com/Zelenov/clipscribe?rev=5c314710ffc22dad043dcc527d5f769adeac6374#5c314710ffc22dad043dcc527d5f769adeac6374"
+version = "0.21.2"
+source = "git+https://github.com/Zelenov/clipscribe?rev=f742c8696b4a8680314a08776dc7b04fce7cd723#f742c8696b4a8680314a08776dc7b04fce7cd723"
 dependencies = [
  "base64 0.22.1",
  "gstreamer",
