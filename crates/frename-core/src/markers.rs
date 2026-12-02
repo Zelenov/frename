@@ -19,6 +19,11 @@ pub const MARKER_SNAP_MS: u64 = 500;
 /// Premiere marker color without a hue, so they stand apart from the editor's own.
 pub const AI_MARKER_COLOR: MarkerColor = MarkerColor::White;
 
+/// The color of the AI's pause markers (#680): a stretch with no speech and nothing new on
+/// screen, which can be cut out. Its own color, so pauses stand apart on the timeline from the
+/// white stories and beats and from the editor's green.
+pub const PAUSE_MARKER_COLOR: MarkerColor = MarkerColor::Cyan;
+
 /// The namespace of the GUIDs of markers frename makes: a marker's `xmpDM:guid` is the UUID v5
 /// of its short id in it, so the two always go together.
 const MARKER_GUID_NAMESPACE: uuid::Uuid =
@@ -73,6 +78,13 @@ impl Marker {
     /// Whether frename may change or delete it.
     pub fn is_editable(&self) -> bool {
         self.guid.is_some()
+    }
+
+    /// Whether it is a pause an AI run marked and the editor left as it is: an AI marker in
+    /// [`PAUSE_MARKER_COLOR`] (the AI's other markers are white). A new run replaces it, and it
+    /// has no item in the clip's description file (pauses there have no ids).
+    pub fn is_ai_pause(&self) -> bool {
+        self.ai && self.color == PAUSE_MARKER_COLOR
     }
 
     /// Whether it has no name yet and frename may name it: what "Describe all unnamed" sends.
@@ -590,7 +602,8 @@ fn format_ai_line(marker: &Marker) -> String {
 
 /// `comment` (as [`markers_from_comment`] left it) with `markers` written back as lines: the
 /// editor's at the end of the editor's text, in time order; the AI's (see [`Marker::ai`], in
-/// [`AI_MARKER_COLOR`]) as the AI block's segment lines, under its summary. An editor's white
+/// [`AI_MARKER_COLOR`], or a pause in [`PAUSE_MARKER_COLOR`]) as the AI block's segment lines,
+/// under its summary; a comment has no colors, so a pause reads back white. An editor's white
 /// marker (one the editor renamed, moved or made) is an editor's line, so it reads back as the
 /// editor's and a new AI run keeps it (#676). Without a block, the AI's markers are plain lines
 /// too.
@@ -600,7 +613,7 @@ pub fn markers_into_comment(comment: &str, markers: &[Marker]) -> String {
     let block = crate::ai::block::ai_block_range(comment);
     let (ai, mine): (Vec<&Marker>, Vec<&Marker>) = sorted
         .iter()
-        .partition(|m| m.ai && m.color == AI_MARKER_COLOR && block.is_some());
+        .partition(|m| m.ai && (m.color == AI_MARKER_COLOR || m.is_ai_pause()) && block.is_some());
     let (editor, block_text, after) = match &block {
         Some(range) => (
             &comment[..range.start],

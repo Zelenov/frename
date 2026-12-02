@@ -475,6 +475,7 @@ batch-ai-skipped = Übersprungen: { $parts }.
 batch-ai-progress-frame = Bild { $done } von { $total }
 batch-ai-progress-waiting = warte auf { $provider }
 batch-ai-progress-saving = wird gespeichert
+batch-ai-pause-marker = Pause
 batch-ai-progress-retry-rate-limit = neuer Versuch in { $seconds } s (Ratenbegrenzung)
 batch-ai-progress-retry-temporary = neuer Versuch in { $seconds } s (vorübergehender Fehler)
 batch-ai-stop-no-key = Beendet: kein { $provider }-API-Schlüssel. Lege in den Einstellungen einen fest.

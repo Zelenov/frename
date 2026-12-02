@@ -440,6 +440,8 @@ batch-ai-skipped = Skipped: { $parts }.
 batch-ai-progress-frame = frame { $done } of { $total }
 batch-ai-progress-waiting = waiting for { $provider }
 batch-ai-progress-saving = saving
+# The name of a marker over a pause an AI description found: no speech and nothing new on screen (#680).
+batch-ai-pause-marker = Pause
 batch-ai-progress-retry-rate-limit = retrying in { $seconds } s (rate limit)
 batch-ai-progress-retry-temporary = retrying in { $seconds } s (temporary failure)
 batch-ai-stop-no-key = Stopped: no { $provider } API key. Set one in Settings.

@@ -490,6 +490,7 @@ batch-ai-skipped = Прескочено: { $parts }.
 batch-ai-progress-frame = кадар { $done } од { $total }
 batch-ai-progress-waiting = чека се { $provider }
 batch-ai-progress-saving = чување
+batch-ai-pause-marker = Пауза
 batch-ai-progress-retry-rate-limit = нови покушај за { $seconds } с (ограничење учесталости)
 batch-ai-progress-retry-temporary = нови покушај за { $seconds } с (привремена грешка)
 batch-ai-stop-no-key = Заустављено: нема API кључа за { $provider }. Подесите га у подешавањима.

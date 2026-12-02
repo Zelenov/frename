@@ -988,7 +988,11 @@ pub fn run_clip(
         MarkerStorage::Comment => block::format_block(&description),
         MarkerStorage::InVideo => {
             let new_ai = match &written {
-                Ok(file) => frename_core::description::ai_markers(file, &on_disk),
+                Ok(file) => frename_core::description::ai_markers(
+                    file,
+                    &on_disk,
+                    &fl!("batch-ai-pause-marker"),
+                ),
                 Err(_) => block::segment_lines(&description)
                     .iter()
                     .map(frename_core::ai_marker)
@@ -1550,7 +1554,7 @@ mod tests {
             .expect("written");
         assert!(frename_core::description::path(&video).is_file());
         assert!(file.problems().is_empty(), "{:?}", file.problems());
-        let markers = frename_core::description::ai_markers(&file, &video);
+        let markers = frename_core::description::ai_markers(&file, &video, "Pause");
         assert_eq!(markers.len(), 1);
         assert_eq!(
             (markers[0].name.as_str(), markers[0].comment.as_str()),

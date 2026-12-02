@@ -25,7 +25,7 @@ fn file() -> DescribeFile {
 /// The markers frename has for [`FILE`]: the AI's as [`ai_markers`] makes them, and the editor's
 /// red point.
 fn markers(file: &DescribeFile) -> Vec<Marker> {
-    let mut markers = ai_markers(file, Path::new("clip.mov"));
+    let mut markers = ai_markers(file, Path::new("clip.mov"), "Pause");
     let mut lion = Marker::new(30_100);
     lion.id = Some("1qc62f".to_string());
     lion.name = "Lion".to_string();
@@ -45,7 +45,7 @@ fn no_names() -> HashMap<String, String> {
 #[test]
 fn the_ai_items_become_ai_markers_with_their_ids_titles_and_texts() {
     let file = file();
-    let markers = ai_markers(&file, Path::new("clip.mov"));
+    let markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
     let got: Vec<_> = markers
         .iter()
         .map(|m| {
@@ -576,7 +576,7 @@ fn two_parts() -> DescribeFile {
 #[test]
 fn a_part_the_editor_resizes_is_a_moment_and_the_parts_still_cover_the_clip() {
     let mut file = two_parts();
-    let mut markers = ai_markers(&file, Path::new("clip.mov"));
+    let mut markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
     let before = spans(&markers);
     let ai = markers[0].clone();
     // The first part's end dragged from 0:30 to 0:20.
@@ -609,7 +609,7 @@ fn a_part_the_editor_resizes_is_a_moment_and_the_parts_still_cover_the_clip() {
 #[test]
 fn a_part_the_editor_deletes_goes_and_the_parts_still_cover_the_clip() {
     let mut file = two_parts();
-    let markers = ai_markers(&file, Path::new("clip.mov"));
+    let markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
     let before = spans(&markers);
     assert!(apply_markers(
         &mut file,
@@ -633,7 +633,7 @@ fn a_part_the_editor_deletes_goes_and_the_parts_still_cover_the_clip() {
 #[test]
 fn renaming_the_part_that_took_a_deleted_parts_stretch_keeps_it_a_part() {
     let mut file = two_parts();
-    let markers = ai_markers(&file, Path::new("clip.mov"));
+    let markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
     assert!(apply_markers(
         &mut file,
         &markers[1..],
@@ -667,7 +667,7 @@ fn a_part_rounded_to_a_frame_by_the_video_and_renamed_stays_a_part() {
     let mut file = two_parts();
     file.parts.as_mut().expect("parts")[0].end_s = Some(30.017);
     file.parts.as_mut().expect("parts")[1].start_s = 30.017;
-    let mut markers = ai_markers(&file, Path::new("clip.mov"));
+    let mut markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
     // As the video reads them back at 29.97 fps.
     markers[0].duration_ms = 30_030;
     markers[1].start_ms = 30_030;
@@ -740,11 +740,92 @@ fn an_ai_point_moment_becomes_a_zero_length_ai_marker() {
 }"#,
     )
     .expect("a valid file");
-    let markers = ai_markers(&file, Path::new("clip.mov"));
-    assert_eq!(markers.len(), 1);
+    let markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
+    assert_eq!(markers.len(), 2, "the beat and the pause: {markers:?}");
     let beat = &markers[0];
     assert_eq!((beat.start_ms, beat.duration_ms), (4_500, 0));
     assert_eq!(beat.name, "Ticket desk");
     assert!(beat.ai);
     assert_eq!(beat.color, AI_MARKER_COLOR);
+}
+
+/// A file with pauses, one with no length, as clipscribe writes them (#680).
+fn file_with_pauses() -> DescribeFile {
+    let mut file = file();
+    file.pauses = Some(vec![
+        clipscribe::describe_file::Span {
+            start_s: 8.0,
+            end_s: 11.5,
+            extra: Extra::new(),
+        },
+        clipscribe::describe_file::Span {
+            start_s: 20.0,
+            end_s: 20.0,
+            extra: Extra::new(),
+        },
+    ]);
+    file
+}
+
+/// #680: every pause becomes an AI range marker in its own colour, named as the caller says;
+/// one with no length is left out.
+#[test]
+fn every_pause_becomes_an_ai_range_marker_in_the_pause_colour() {
+    let markers = ai_markers(&file_with_pauses(), Path::new("clip.mov"), "Pausa");
+    let pauses: Vec<&Marker> = markers.iter().filter(|m| m.is_ai_pause()).collect();
+    assert_eq!(pauses.len(), 1, "{markers:?}");
+    let pause = pauses[0];
+    assert_eq!((pause.start_ms, pause.duration_ms), (8_000, 3_500));
+    assert_eq!(pause.name, "Pausa");
+    assert!(pause.comment.is_empty());
+    assert!(pause.ai && pause.is_editable());
+    assert_eq!(pause.color, PAUSE_MARKER_COLOR);
+    assert_ne!(PAUSE_MARKER_COLOR, AI_MARKER_COLOR);
+    assert_ne!(
+        PAUSE_MARKER_COLOR,
+        MarkerColor::Green,
+        "not the editor's default"
+    );
+    // The stories and beats keep their colour.
+    assert!(markers
+        .iter()
+        .filter(|m| m.ai && !m.is_ai_pause())
+        .all(|m| m.color == AI_MARKER_COLOR));
+}
+
+/// #680: the AI's pauses are not items of the file, so a save of the markers leaves the file as
+/// it is; a pause the editor renamed is theirs, and a moment of theirs like any other marker.
+#[test]
+fn a_pause_marker_stays_out_of_the_file_until_the_editor_changes_it() {
+    let mut file = file_with_pauses();
+    let markers = markers(&file);
+    assert!(markers.iter().any(Marker::is_ai_pause));
+    let before = spans(&markers);
+    assert!(
+        !apply_markers(&mut file, &markers, &before, &HashMap::new()),
+        "{:?}",
+        file.moments
+    );
+
+    let mut edited = markers.clone();
+    let pause = edited
+        .iter_mut()
+        .find(|m| m.is_ai_pause())
+        .expect("a pause");
+    pause.name = "Cut here".to_string();
+    pause.ai = false;
+    let id = pause.id.clone().expect("id");
+    assert!(apply_markers(&mut file, &edited, &before, &HashMap::new()));
+    let item = file
+        .moments
+        .iter()
+        .flatten()
+        .find(|item| item.id == id)
+        .expect("the editor's pause is a moment");
+    assert_eq!(item.by, By::User);
+    assert_eq!(item.title.as_deref(), Some("Cut here"));
+    assert_eq!((item.start_s, item.end_s), (8.0, Some(11.5)));
+    assert_eq!(item.color.as_deref(), Some("cyan"));
+    // The pauses themselves are measured, never edited.
+    assert_eq!(file.pauses, file_with_pauses().pauses);
 }

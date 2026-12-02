@@ -481,6 +481,7 @@ batch-ai-skipped = Ignorées : { $parts }.
 batch-ai-progress-frame = image { $done } sur { $total }
 batch-ai-progress-waiting = en attente de { $provider }
 batch-ai-progress-saving = enregistrement
+batch-ai-pause-marker = Pause
 batch-ai-progress-retry-rate-limit = nouvel essai dans { $seconds } s (limite de débit)
 batch-ai-progress-retry-temporary = nouvel essai dans { $seconds } s (échec temporaire)
 batch-ai-stop-no-key = Arrêté : pas de clé d’API { $provider }. En définir une dans les paramètres.

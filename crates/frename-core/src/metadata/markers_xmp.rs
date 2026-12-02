@@ -22,10 +22,22 @@ const MARKER_GUID_KEY: &str = "marker_guid";
 const COLOR_KEY_PREFIX: &str = "keywordExtDVAv1_";
 /// The cue point parameter of the marker's short id in the clip's description file (#388).
 const ID_KEY: &str = "frename_id";
-/// The cue point parameter that says an AI run made the marker: `ai`. Gone once the editor
-/// changes it.
+/// The cue point parameter that says an AI run made the marker: `ai`, or `ai-pause` for a pause
+/// (#680). Gone once the editor changes it.
 const BY_KEY: &str = "frename_by";
 const BY_AI: &str = "ai";
+const BY_AI_PAUSE: &str = "ai-pause";
+
+/// The `frename_by` a marker is written with: `None` for the editor's.
+fn by_value(marker: &Marker) -> Option<&'static str> {
+    if marker.is_ai_pause() {
+        Some(BY_AI_PAUSE)
+    } else if marker.ai {
+        Some(BY_AI)
+    } else {
+        None
+    }
+}
 
 /// A track's `frameRate`: `f<num>` or `f<num>s<den>` ticks per second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,8 +220,11 @@ fn read_marker(meta: &XmpMeta, marker: &str, rate: Rate) -> Marker {
     // Described before ids were kept: an AI run wrote its markers white, with no parameter.
     // The AI's while it is still white: a marker recolored elsewhere (in Premiere, which keeps
     // the parameter) is the editor's, as a color always kept a marker from a new run.
-    let ai = color == crate::markers::AI_MARKER_COLOR
-        && (id.is_none() || param(meta, marker, BY_KEY).is_some_and(|by| by.trim() == BY_AI));
+    // A pause is the AI's while it keeps the pause color (#680).
+    let by = param(meta, marker, BY_KEY);
+    let by = by.as_deref().map(str::trim);
+    let ai = (color == crate::markers::AI_MARKER_COLOR && (id.is_none() || by == Some(BY_AI)))
+        || (color == crate::markers::PAUSE_MARKER_COLOR && by == Some(BY_AI_PAUSE));
     Marker {
         guid: guid_of(meta, marker).map(|g| g.trim().to_string()),
         id: id.filter(|id| clipscribe::describe_file::is_short_id(id)),
@@ -357,9 +372,10 @@ fn update_marker(
         set_param(meta, path, ID_KEY, marker.id.as_deref())?;
         changed = true;
     }
-    let stored_ai = param(meta, path, BY_KEY).is_some_and(|by| by.trim() == BY_AI);
-    if marker.id.is_some() && stored_ai != marker.ai {
-        set_param(meta, path, BY_KEY, marker.ai.then_some(BY_AI))?;
+    let stored_by = param(meta, path, BY_KEY);
+    let by = by_value(marker);
+    if marker.id.is_some() && stored_by.as_deref().map(str::trim) != by {
+        set_param(meta, path, BY_KEY, by)?;
         changed = true;
     }
     Ok(changed)
@@ -416,8 +432,8 @@ fn append_marker(
     append_param(meta, &path, MARKER_GUID_KEY, &guid)?;
     if let Some(id) = &marker.id {
         append_param(meta, &path, ID_KEY, id)?;
-        if marker.ai {
-            append_param(meta, &path, BY_KEY, BY_AI)?;
+        if let Some(by) = by_value(marker) {
+            append_param(meta, &path, BY_KEY, by)?;
         }
     }
     set_color(meta, &path, marker.color)
@@ -479,6 +495,61 @@ mod tests {
         let known = HashSet::new();
         assert!(apply_markers(&mut meta, &[marker.clone()], &known).expect("first"));
         assert!(!apply_markers(&mut meta, &[marker], &known).expect("again"));
+    }
+
+    /// #680: an AI pause is written with `frename_by` = `ai-pause` and reads back as the AI's
+    /// pause; once the editor changes it, or a white AI marker is recolored to the pause colour
+    /// in Premiere (which keeps the parameters), it is the editor's.
+    #[test]
+    fn a_pause_reads_back_as_the_ais_until_it_is_changed() {
+        let mut meta = XmpMeta::new().expect("meta");
+        let mut pause = Marker::new(8_000);
+        pause.duration_ms = 3_500;
+        pause.name = "Pause".to_string();
+        pause.color = crate::markers::PAUSE_MARKER_COLOR;
+        pause.ai = true;
+        let mut beat = Marker::new(2_000);
+        beat.name = "Beat".to_string();
+        beat.color = crate::markers::AI_MARKER_COLOR;
+        beat.ai = true;
+        let none = HashSet::new();
+        assert!(apply_markers(&mut meta, &[beat.clone(), pause.clone()], &none).expect("new"));
+        let meta_read = reparse(&meta);
+        let read = markers_of(&meta_read);
+        assert_eq!(read, [beat.clone(), pause.clone()]);
+        assert!(read[1].is_ai_pause() && !read[0].is_ai_pause());
+        let pause_path = marker_path(1, 2);
+        assert_eq!(
+            param(&meta_read, &pause_path, BY_KEY).as_deref(),
+            Some(BY_AI_PAUSE)
+        );
+
+        // Premiere recolors the beat to the pause colour and keeps `frename_by` = `ai`.
+        let mut meta = meta_read;
+        set_color(
+            &mut meta,
+            &marker_path(1, 1),
+            crate::markers::PAUSE_MARKER_COLOR,
+        )
+        .expect("recolor");
+        let read = markers_of(&reparse(&meta));
+        assert!(
+            !read[0].ai,
+            "a recolored beat is the editor's: {:?}",
+            read[0]
+        );
+
+        // The editor renames the pause: it is theirs, written without `frename_by`.
+        let mut edited = read.clone();
+        edited[1].name = "Cut here".to_string();
+        edited[1].ai = false;
+        let known = guids(&read);
+        assert!(apply_markers(&mut meta, &edited, &known).expect("edit"));
+        let meta = reparse(&meta);
+        assert_eq!(param(&meta, &marker_path(1, 2), BY_KEY), None);
+        let read = markers_of(&meta);
+        assert!(!read[1].ai && !read[1].is_ai_pause());
+        assert_eq!(read[1].color, crate::markers::PAUSE_MARKER_COLOR);
     }
 
     /// The research sample: what Premiere writes, `parseType="Resource"` form.
