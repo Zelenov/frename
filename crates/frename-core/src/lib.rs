@@ -47,7 +47,7 @@ pub use markers::{
     markers_text, markers_text_path, markers_to_comment, merge_duplicate_markers,
     native_line_breaks, parse_ai_line, parse_marker_line, replace_ai_markers, sort_markers,
     write_markers_text, CommentToMarkers, Marker, MarkerColor, MarkerLine, AI_MARKER_COLOR,
-    MARKER_SNAP_MS,
+    MARKER_SNAP_MS, PAUSE_MARKER_COLOR,
 };
 pub use metadata::{
     active_commented_tag, cache::modified_ms, clean_commented_tag, commented_tag,

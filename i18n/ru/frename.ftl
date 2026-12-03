@@ -498,6 +498,7 @@ batch-ai-skipped = Пропущено: { $parts }.
 batch-ai-progress-frame = кадр { $done } из { $total }
 batch-ai-progress-waiting = ожидание ответа { $provider }
 batch-ai-progress-saving = сохранение
+batch-ai-pause-marker = Пауза
 batch-ai-progress-retry-rate-limit = повтор через { $seconds } с (лимит запросов)
 batch-ai-progress-retry-temporary = повтор через { $seconds } с (временный сбой)
 batch-ai-stop-no-key = Остановлено: нет ключа API { $provider }. Укажите его в настройках.

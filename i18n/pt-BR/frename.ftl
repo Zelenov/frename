@@ -487,6 +487,7 @@ batch-ai-skipped = Pulados: { $parts }.
 batch-ai-progress-frame = quadro { $done } de { $total }
 batch-ai-progress-waiting = aguardando { $provider }
 batch-ai-progress-saving = salvando
+batch-ai-pause-marker = Pausa
 batch-ai-progress-retry-rate-limit = nova tentativa em { $seconds } s (limite de requisições)
 batch-ai-progress-retry-temporary = nova tentativa em { $seconds } s (falha temporária)
 batch-ai-stop-no-key = Interrompido: sem chave de API de { $provider }. Defina uma nas Configurações.

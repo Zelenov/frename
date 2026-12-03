@@ -27,7 +27,7 @@ use clipscribe::describe_file::{
     describe_file_path, render_mentions, By, DescribeFile, Extra, InOut, Marker as Item, Person,
 };
 
-use crate::markers::{guid_for_id, Marker, MarkerColor, AI_MARKER_COLOR};
+use crate::markers::{guid_for_id, Marker, MarkerColor, AI_MARKER_COLOR, PAUSE_MARKER_COLOR};
 use crate::metadata::Segment;
 
 /// Where the description file of `video` is: `clip.mp4` → `clip.describe.json`.
@@ -56,8 +56,35 @@ pub fn read(video: &Path) -> Option<DescribeFile> {
 /// The AI items of `file` (its parts and moments with `by: ai`) as the markers an AI run writes
 /// into the video: the item's id and the GUID made from it, the title as the name and the
 /// description as the comment, `@pN` shown as the person's name (the speaker's in the CAPT file
-/// next to `video`, else the person's label), in [`AI_MARKER_COLOR`].
-pub fn ai_markers(file: &DescribeFile, video: &Path) -> Vec<Marker> {
+/// next to `video`, else the person's label), in [`AI_MARKER_COLOR`]; and every pause of `file`
+/// as an AI range marker named `pause_name`, in [`PAUSE_MARKER_COLOR`] (#680). A pause has no
+/// id in the file, so its marker gets a fresh one and stays out of the file
+/// ([`Marker::is_ai_pause`]); a pause with no length is left out.
+pub fn ai_markers(file: &DescribeFile, video: &Path, pause_name: &str) -> Vec<Marker> {
+    let mut markers = item_markers(file, video);
+    markers.extend(pause_markers(file, pause_name));
+    markers
+}
+
+/// The pauses of `file` as AI markers in [`PAUSE_MARKER_COLOR`] named `pause_name`.
+fn pause_markers<'a>(
+    file: &'a DescribeFile,
+    pause_name: &'a str,
+) -> impl Iterator<Item = Marker> + 'a {
+    file.pauses.iter().flatten().filter_map(move |pause| {
+        let start_ms = ms(pause.start_s);
+        let duration_ms = ms(pause.end_s).checked_sub(start_ms).filter(|d| *d > 0)?;
+        let mut marker = Marker::new(start_ms);
+        marker.duration_ms = duration_ms;
+        marker.name = pause_name.to_string();
+        marker.color = PAUSE_MARKER_COLOR;
+        marker.ai = true;
+        Some(marker)
+    })
+}
+
+/// The AI items of `file` as markers (see [`ai_markers`]).
+fn item_markers(file: &DescribeFile, video: &Path) -> Vec<Marker> {
     let names = speaker_names(file, video);
     let people = people(file);
     items(file)
@@ -176,7 +203,8 @@ fn shown(text: Option<&str>, people: &[Person], names: &HashMap<String, String>)
 ///   theirs, and a part they deleted goes; either way its stretch goes to the AI part next to
 ///   it, so the parts still cover the clip (the format's rule);
 /// - a marker the file has no item for is added as a moment;
-/// - a moment whose id is in `before` but has no marker now goes.
+/// - a moment whose id is in `before` but has no marker now goes;
+/// - the AI's pauses ([`Marker::is_ai_pause`]) are not items and are left out.
 ///
 /// `before` is the span each marker had in the video before this write: a part was moved when
 /// its marker's span changed, not when it differs from the file (a part may hold a stretch its
@@ -190,9 +218,12 @@ fn apply_markers(
     names: &HashMap<String, String>,
 ) -> bool {
     let original = file.clone();
+    // The AI's pauses are not items of the file (#680); one the editor changed is theirs, and
+    // an item like any other marker of theirs.
+    let counts = |m: &&Marker| m.is_editable() && !m.is_ai_pause();
     let by_id: HashMap<&str, &Marker> = markers
         .iter()
-        .filter(|m| m.is_editable())
+        .filter(counts)
         .filter_map(|m| Some((m.id.as_deref()?, m)))
         .collect();
     let people = people(file).to_vec();
@@ -245,7 +276,7 @@ fn apply_markers(
     }
     let added: Vec<Item> = markers
         .iter()
-        .filter(|m| m.is_editable())
+        .filter(counts)
         .filter(|m| m.id.as_deref().is_some_and(|id| !in_file.contains(id)))
         .filter_map(|m| new_item(m, duration_s))
         .collect();

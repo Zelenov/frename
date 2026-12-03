@@ -19,6 +19,16 @@ pub const MARKER_SNAP_MS: u64 = 500;
 /// Premiere marker color without a hue, so they stand apart from the editor's own.
 pub const AI_MARKER_COLOR: MarkerColor = MarkerColor::White;
 
+/// Whether an AI marker may have `color`: white for stories and beats, or the pause colour.
+pub(crate) fn is_ai_color(color: MarkerColor) -> bool {
+    color == AI_MARKER_COLOR || color == PAUSE_MARKER_COLOR
+}
+
+/// The color of the AI's pause markers (#680): a stretch with no speech and nothing new on
+/// screen, which can be cut out. Its own color, so pauses stand apart on the timeline from the
+/// white stories and beats and from the editor's green.
+pub const PAUSE_MARKER_COLOR: MarkerColor = MarkerColor::Cyan;
+
 /// The namespace of the GUIDs of markers frename makes: a marker's `xmpDM:guid` is the UUID v5
 /// of its short id in it, so the two always go together.
 const MARKER_GUID_NAMESPACE: uuid::Uuid =
@@ -73,6 +83,13 @@ impl Marker {
     /// Whether frename may change or delete it.
     pub fn is_editable(&self) -> bool {
         self.guid.is_some()
+    }
+
+    /// Whether it is a pause an AI run marked and the editor left as it is: an AI marker in
+    /// [`PAUSE_MARKER_COLOR`] (the AI's other markers are white). A new run replaces it, and it
+    /// has no item in the clip's description file (pauses there have no ids).
+    pub fn is_ai_pause(&self) -> bool {
+        self.ai && self.color == PAUSE_MARKER_COLOR
     }
 
     /// Whether it has no name yet and frename may name it: what "Describe all unnamed" sends.
@@ -590,7 +607,8 @@ fn format_ai_line(marker: &Marker) -> String {
 
 /// `comment` (as [`markers_from_comment`] left it) with `markers` written back as lines: the
 /// editor's at the end of the editor's text, in time order; the AI's (see [`Marker::ai`], in
-/// [`AI_MARKER_COLOR`]) as the AI block's segment lines, under its summary. An editor's white
+/// [`AI_MARKER_COLOR`], or a pause in [`PAUSE_MARKER_COLOR`]) as the AI block's segment lines,
+/// under its summary; a comment has no colors, so a pause reads back white. An editor's white
 /// marker (one the editor renamed, moved or made) is an editor's line, so it reads back as the
 /// editor's and a new AI run keeps it (#676). Without a block, the AI's markers are plain lines
 /// too.
@@ -600,7 +618,7 @@ pub fn markers_into_comment(comment: &str, markers: &[Marker]) -> String {
     let block = crate::ai::block::ai_block_range(comment);
     let (ai, mine): (Vec<&Marker>, Vec<&Marker>) = sorted
         .iter()
-        .partition(|m| m.ai && m.color == AI_MARKER_COLOR && block.is_some());
+        .partition(|m| m.ai && is_ai_color(m.color) && block.is_some());
     let (editor, block_text, after) = match &block {
         Some(range) => (
             &comment[..range.start],
@@ -642,8 +660,22 @@ fn sorted_marker_lines(markers: &[Marker]) -> Vec<String> {
 /// `comment` holds exactly `markers`, each as it is: none was merged into another or lost a part
 /// the line format cannot hold. Only then may the markers leave the video, since after that the
 /// comment is all there is.
+///
+/// An AI pause ([`Marker::is_ai_pause`]) in the comment's AI block is a line with no colour and
+/// reads back white (#680), so it is compared as white there.
 pub fn comment_holds_markers(comment: &str, markers: &[Marker]) -> bool {
-    sorted_marker_lines(markers) == sorted_marker_lines(&markers_from_comment(comment).1)
+    let in_block = crate::ai::block::ai_block_range(comment).is_some();
+    let wanted: Vec<Marker> = markers
+        .iter()
+        .cloned()
+        .map(|mut m| {
+            if in_block && m.is_ai_pause() {
+                m.color = AI_MARKER_COLOR;
+            }
+            m
+        })
+        .collect();
+    sorted_marker_lines(&wanted) == sorted_marker_lines(&markers_from_comment(comment).1)
 }
 
 /// The `saved` comment has exactly the markers of the `written` one, both as read back from a
@@ -1857,6 +1889,32 @@ mod tests {
         assert_eq!(whose, [("Street, my take", false), ("Street again", true)]);
         // Stable: out and back again gives the same comment.
         assert_eq!(markers_into_comment(&text_back, &back), saved);
+    }
+
+    /// #680: markers moved into the comment of a described clip: an AI pause is a line of the
+    /// AI block (it reads back as a white AI marker, which the next run replaces), and the
+    /// comment counts as holding it, so the markers may leave the video.
+    #[test]
+    fn an_ai_pause_moved_into_the_comment_is_held_as_an_ai_line() {
+        let mut pause = marker(8_000, 3_500, "Pause", "");
+        pause.color = PAUSE_MARKER_COLOR;
+        pause.ai = true;
+        let mut beat = marker(2_000, 0, "Lion", "");
+        beat.color = AI_MARKER_COLOR;
+        beat.ai = true;
+        let markers = [beat, pause];
+        let comment = markers_into_comment("AI: Two lions.", &markers);
+        assert_eq!(comment, "AI: Two lions.\n0:02 Lion\n0:08–0:11.500 Pause");
+        assert!(comment_holds_markers(&comment, &markers), "{comment}");
+        let (_, back) = markers_from_comment(&comment);
+        assert!(
+            back.iter().all(|m| m.ai && m.color == AI_MARKER_COLOR),
+            "{back:?}"
+        );
+        // Without an AI block the pause is a plain line in its colour, held as it is.
+        let plain = markers_into_comment("", &markers[1..]);
+        assert_eq!(plain, "0:08–0:11.500 [cyan] — Pause");
+        assert!(comment_holds_markers(&plain, &markers[1..]));
     }
 
     #[test]

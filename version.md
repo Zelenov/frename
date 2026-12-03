@@ -1,3 +1,7 @@
+# 0.315
+## Added
+- Describe with AI marks the pauses it finds (no speech and nothing new on screen, stretches you can cut to make a story tighter) as cyan range markers named "Pause", so in Premiere Pro they stand out from the white stories and beats. A new run replaces them like its other markers; a pause marker you change is yours. Pauses are marked only while markers are kept inside the video (the default).
+
 # 0.314
 ## Fixed
 - The note in the bar under the video (for example "Busy: Describe with AI") now ends in "…" when it does not fit, instead of being cut in the middle of a letter. Point at it to see all of it.

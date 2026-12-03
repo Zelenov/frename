@@ -455,10 +455,12 @@ comment; a new run replaces only that part and never touches the text above it. 
 While markers are kept inside the video (Settings → Saving → Markers and ranges, the default), the
 stories become white "AI" range markers Premiere Pro shows on the clip, the beats white point
 markers, and the comment keeps only the summary. Each marker's name is a short title of a few words, and its comment says what happens.
-A new run replaces the AI markers you left as they were. A marker you renamed, moved, resized,
-recolored or described is yours from then on, and a new run keeps it, even when it is still
-white. With markers kept in the comment, or a format that cannot hold markers, the stories and beats
-are lines of the description, in time order: a story as `0:00–0:14 text`, a beat as `0:04 text`. A segment marker you rename, move, resize, recolor or describe
+The pauses it finds, stretches with no speech and nothing new on screen that you can cut to make a
+story tighter, become cyan range markers named "Pause", so they stand out from the white ones.
+A new run replaces the AI markers you left as they were, pauses too. A marker you renamed, moved,
+resized, recolored or described is yours from then on, and a new run keeps it, even when it is
+still white or cyan. With markers kept in the comment, or a format that cannot hold markers, the stories and beats
+are lines of the description, in time order: a story as `0:00–0:14 text`, a beat as `0:04 text`; pauses are not marked. A segment marker you rename, move, resize, recolor or describe
 becomes a line of your own above the description, and a new run keeps it.
 
 Every run also saves the description in a file next to the video, with the video's name:

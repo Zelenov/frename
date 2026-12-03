@@ -416,6 +416,7 @@ batch-ai-skipped = 건너뜀: { $parts }.
 batch-ai-progress-frame = 프레임 { $done } / { $total }
 batch-ai-progress-waiting = { $provider } 응답 대기 중
 batch-ai-progress-saving = 저장 중
+batch-ai-pause-marker = 공백
 batch-ai-progress-retry-rate-limit = { $seconds }초 후 재시도 (요청 한도)
 batch-ai-progress-retry-temporary = { $seconds }초 후 재시도 (일시적 오류)
 batch-ai-stop-no-key = 중지됨: { $provider } API 키가 없습니다. 설정에서 지정하세요.
