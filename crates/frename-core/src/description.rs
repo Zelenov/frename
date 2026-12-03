@@ -220,11 +220,10 @@ fn apply_markers(
     let original = file.clone();
     // The AI's pauses are not items of the file (#680); one the editor changed is theirs, and
     // an item like any other marker of theirs.
-    let markers: Vec<&Marker> = markers.iter().filter(|m| !m.is_ai_pause()).collect();
+    let counts = |m: &&Marker| m.is_editable() && !m.is_ai_pause();
     let by_id: HashMap<&str, &Marker> = markers
         .iter()
-        .copied()
-        .filter(|m| m.is_editable())
+        .filter(counts)
         .filter_map(|m| Some((m.id.as_deref()?, m)))
         .collect();
     let people = people(file).to_vec();
@@ -277,8 +276,7 @@ fn apply_markers(
     }
     let added: Vec<Item> = markers
         .iter()
-        .copied()
-        .filter(|m| m.is_editable())
+        .filter(counts)
         .filter(|m| m.id.as_deref().is_some_and(|id| !in_file.contains(id)))
         .filter_map(|m| new_item(m, duration_s))
         .collect();

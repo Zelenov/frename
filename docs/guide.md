@@ -460,7 +460,7 @@ story tighter, become cyan range markers named "Pause", so they stand out from t
 A new run replaces the AI markers you left as they were, pauses too. A marker you renamed, moved,
 resized, recolored or described is yours from then on, and a new run keeps it, even when it is
 still white or cyan. With markers kept in the comment, or a format that cannot hold markers, the stories and beats
-are lines of the description, in time order: a story as `0:00–0:14 text`, a beat as `0:04 text`. A segment marker you rename, move, resize, recolor or describe
+are lines of the description, in time order: a story as `0:00–0:14 text`, a beat as `0:04 text`; pauses are not marked. A segment marker you rename, move, resize, recolor or describe
 becomes a line of your own above the description, and a new run keeps it.
 
 Every run also saves the description in a file next to the video, with the video's name:

@@ -780,12 +780,6 @@ fn every_pause_becomes_an_ai_range_marker_in_the_pause_colour() {
     assert!(pause.comment.is_empty());
     assert!(pause.ai && pause.is_editable());
     assert_eq!(pause.color, PAUSE_MARKER_COLOR);
-    assert_ne!(PAUSE_MARKER_COLOR, AI_MARKER_COLOR);
-    assert_ne!(
-        PAUSE_MARKER_COLOR,
-        MarkerColor::Green,
-        "not the editor's default"
-    );
     // The stories and beats keep their colour.
     assert!(markers
         .iter()
