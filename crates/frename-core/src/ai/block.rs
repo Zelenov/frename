@@ -344,16 +344,11 @@ pub fn segment_lines(description: &Description) -> Vec<crate::MarkerLine> {
     // The marker's name is the moment's short title (#388); its description is the comment,
     // unless it only says the title again.
     let line = |start_ms: u64, duration_ms: u64, title: &str, description: &str| {
-        let name = clipscribe::marker_title(title, description);
-        let description = description.trim();
+        let (name, comment) = clipscribe::marker_title_and_description(title, description);
         crate::MarkerLine {
             start_ms,
             duration_ms,
-            comment: if description == name {
-                String::new()
-            } else {
-                description.to_string()
-            },
+            comment: comment.unwrap_or_default(),
             name,
             color: crate::MarkerColor::Green,
         }
