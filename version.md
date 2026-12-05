@@ -1,3 +1,7 @@
+# 0.317
+## Fixed
+- After you rename a speaker in the clip's subtitles, saving the clip again no longer writes the speaker's old name into the AI text of its `.describe.json` in place of the person: the AI's stories and beats keep naming the person, so they show the new name.
+
 # 0.316
 ## Fixed
 - A white AI marker from before AI markers had short titles (a long name, no comment) keeps its short title and full text in the clip's `.describe.json` when the clip is saved again (for example after you change another of its markers); a second save used to make the long sentence its title again, with no description.

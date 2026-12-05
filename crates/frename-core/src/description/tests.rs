@@ -963,3 +963,57 @@ fn an_undone_rename_of_an_old_ai_marker_gives_its_long_text_back() {
     assert_eq!(item.description.as_deref(), Some(long));
     assert!(!save(&mut file, &markers));
 }
+
+/// #717: a speaker renamed in the CAPT file after the run: the AI marker still shows the old
+/// name, and a save keeps the item's `@pN` text.
+#[test]
+fn a_speaker_renamed_after_the_run_keeps_the_ai_texts_mentions() {
+    let mut file = file();
+    file.people = Some(vec![Person {
+        id: "p1".to_string(),
+        by: By::Ai,
+        label: Some("a woman".to_string()),
+        speaker: Some("1".to_string()),
+        faces: Vec::new(),
+        extra: Extra::new(),
+    }]);
+    let moments = file.moments.as_mut().expect("moments");
+    moments[0].title = Some("@p1 opens the front door".to_string());
+    moments[0].description = Some("@p1 opens it and @p1 waves.".to_string());
+    let then = HashMap::from([("1".to_string(), "Anna Maria".to_string())]);
+    let markers = ai_markers_named(&file, &then);
+    let saved = file.clone();
+    let now = HashMap::from([("1".to_string(), "Bob".to_string())]);
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &now));
+    assert_eq!(file, saved);
+
+    // The editor's real change still goes in.
+    let mut markers = markers;
+    let gate = markers
+        .iter_mut()
+        .find(|m| m.id.as_deref() == Some("p2r6kc"))
+        .expect("gate");
+    gate.comment = "Anna Maria closes it.".to_string();
+    assert!(apply_markers(&mut file, &markers, &before, &now));
+    assert_eq!(
+        find(&file, "p2r6kc").description.as_deref(),
+        Some("Anna Maria closes it.")
+    );
+    assert_eq!(
+        find(&file, "p2r6kc").title.as_deref(),
+        Some("@p1 opens the front door")
+    );
+}
+
+/// The markers of [`FILE`] as a run shows them with the speakers' `names` of that time.
+fn ai_markers_named(file: &DescribeFile, names: &HashMap<String, String>) -> Vec<Marker> {
+    let people = people(file);
+    let mut markers = markers(file);
+    for marker in markers.iter_mut().filter(|m| m.ai) {
+        let item = find(file, marker.id.as_deref().expect("an id"));
+        marker.name = shown(item.title.as_deref(), people, names);
+        marker.comment = shown(item.description.as_deref(), people, names);
+    }
+    markers
+}

@@ -338,7 +338,10 @@ fn follow(
         (text(&marker.name), text(&marker.comment))
     };
     let shown_title = shown(item.title.as_deref(), people, names);
-    if shown_title != marker.name && shown_title != title.as_deref().unwrap_or("") {
+    if shown_title != marker.name
+        && shown_title != title.as_deref().unwrap_or("")
+        && !(marker.ai && shows_with_any_names(item.title.as_deref(), people, &marker.name))
+    {
         item.title = title;
     }
     let shown_description = shown(item.description.as_deref(), people, names);
@@ -346,7 +349,9 @@ fn follow(
         // An empty comment shows nothing: the description is then the mapping's (an old
         // marker's long name), never left out because the comment is empty.
         let comment = marker.comment.trim();
-        let still_shown = (!comment.is_empty() && shown_description.trim() == comment)
+        let still_shown = (!comment.is_empty()
+            && (shown_description.trim() == comment
+                || shows_with_any_names(item.description.as_deref(), people, comment)))
             || shown_description == description.as_deref().unwrap_or("");
         if !still_shown {
             item.description = description;
@@ -381,6 +386,31 @@ fn new_item(marker: &Marker, duration_s: f64) -> Option<Item> {
         color: (!marker.ai).then(|| color_name(marker.color)),
         extra: Extra::new(),
     })
+}
+
+/// Whether `marker_text` is `text` with some name at each of its `@pN` places: what an AI
+/// marker shows of its item when the names were other ones (a speaker renamed in the CAPT file
+/// after the run, #717). A text without mentions never matches here.
+fn shows_with_any_names(text: Option<&str>, people: &[Person], marker_text: &str) -> bool {
+    const ANY: &str = "\u{0}";
+    let Some(text) = text else {
+        return false;
+    };
+    let pattern = render_mentions(text, people, |_| Some(ANY.to_string()));
+    let pieces: Vec<&str> = pattern.split(ANY).collect();
+    let [first, middle @ .., last] = pieces.as_slice() else {
+        return false;
+    };
+    let Some(mut rest) = marker_text.strip_prefix(first) else {
+        return false;
+    };
+    for piece in middle {
+        match rest.find(piece) {
+            Some(at) => rest = &rest[at + piece.len()..],
+            None => return false,
+        }
+    }
+    rest.ends_with(last)
 }
 
 /// The title and description of an AI marker's item. An AI item needs a short title: a long
