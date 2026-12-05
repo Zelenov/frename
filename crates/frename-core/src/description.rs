@@ -332,13 +332,17 @@ fn follow(
         item.title = text(&marker.name);
     }
     // An AI marker's comment that only says its title again is no description, as for a new
-    // one ([`new_item`]), so a second save does not bring it back.
+    // one ([`new_item`]), so a second save does not bring it back. A description the marker
+    // still shows as it is (an `@pN` that reads as a name) is never touched.
     let description = if marker.ai {
         clipscribe::marker_title_and_description(&marker.name, &marker.comment).1
     } else {
         text(&marker.comment)
     };
-    if shown(item.description.as_deref(), people, names) != description.as_deref().unwrap_or("") {
+    let shown_description = shown(item.description.as_deref(), people, names);
+    if shown_description.trim() != marker.comment.trim()
+        && shown_description != description.as_deref().unwrap_or("")
+    {
         item.description = description;
     }
     // The AI never sets a colour; the editor's is kept by name.

@@ -877,3 +877,32 @@ fn an_ai_marker_from_before_titles_whose_comment_repeats_its_title_gets_no_descr
     let before = spans(&markers);
     assert!(!apply_markers(&mut file, &markers, &before, &no_names()));
 }
+
+/// Review of #712: an AI description whose `@pN`, shown as a name, reads as its title keeps the
+/// mention: the marker shows it unchanged.
+#[test]
+fn an_ai_description_with_a_mention_that_reads_as_its_title_is_kept() {
+    let mut file = file();
+    file.people = Some(vec![Person {
+        id: "p1".to_string(),
+        by: By::Ai,
+        label: Some("a woman".to_string()),
+        speaker: Some("1".to_string()),
+        faces: Vec::new(),
+        extra: Extra::new(),
+    }]);
+    let moments = file.moments.as_mut().expect("moments");
+    moments[0].title = Some("Ann waves".to_string());
+    moments[0].description = Some("@p1 waves".to_string());
+    let names = HashMap::from([("1".to_string(), "Ann".to_string())]);
+    let mut markers = markers(&file);
+    // As the AI run shows it: the mention as the speaker's name.
+    markers[1].name = "Ann waves".to_string();
+    markers[1].comment = "Ann waves".to_string();
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &names));
+    assert_eq!(
+        find(&file, "p2r6kc").description.as_deref(),
+        Some("@p1 waves")
+    );
+}
