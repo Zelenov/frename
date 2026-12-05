@@ -331,19 +331,20 @@ fn follow(
     if shown(item.title.as_deref(), people, names) != marker.name {
         item.title = text(&marker.name);
     }
-    // An AI marker's comment that only says its title again is no description, as for a new
-    // one ([`new_item`]), so a second save does not bring it back. A description the marker
+    // The editor's comment goes into the file exactly as written (#714). An AI marker's
+    // comment that only says its title again is no description, as for a new one
+    // ([`new_item`]), so a second save does not bring it back; a description the AI marker
     // still shows as it is (an `@pN` that reads as a name) is never touched.
-    let description = if marker.ai {
-        clipscribe::marker_title_and_description(&marker.name, &marker.comment).1
-    } else {
-        text(&marker.comment)
-    };
     let shown_description = shown(item.description.as_deref(), people, names);
-    if shown_description.trim() != marker.comment.trim()
-        && shown_description != description.as_deref().unwrap_or("")
-    {
-        item.description = description;
+    if marker.ai {
+        let description = clipscribe::marker_title_and_description(&marker.name, &marker.comment).1;
+        let still_shown = shown_description.trim() == marker.comment.trim()
+            || shown_description == description.as_deref().unwrap_or("");
+        if !still_shown {
+            item.description = description;
+        }
+    } else if shown_description != marker.comment {
+        item.description = text(&marker.comment);
     }
     // The AI never sets a colour; the editor's is kept by name.
     item.color = (!marker.ai).then(|| color_name(marker.color));
