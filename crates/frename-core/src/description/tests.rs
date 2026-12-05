@@ -823,3 +823,35 @@ fn a_pause_marker_stays_out_of_the_file_until_the_editor_changes_it() {
     // The pauses themselves are measured, never edited.
     assert_eq!(file.pauses, file_with_pauses().pauses);
 }
+
+/// #666: with clipscribe's rules, a part the editor deletes between two parts of theirs leaves
+/// no gap: a new AI part covers it, so the file stays valid.
+#[test]
+fn a_part_deleted_between_two_of_the_editors_parts_leaves_no_gap() {
+    let mut file = two_parts();
+    let parts = file.parts.as_mut().expect("parts");
+    parts[0].end_s = Some(20.0);
+    let mut middle = parts[0].clone();
+    middle.id = "m1dd1e".to_string();
+    middle.start_s = 20.0;
+    middle.end_s = Some(30.0);
+    parts.insert(1, middle);
+    let mut markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
+    let before = spans(&markers);
+    for n in [0, 2] {
+        let marker = &mut markers[n];
+        marker.ai = false;
+        marker.name = format!("{} (mine)", marker.name);
+    }
+    markers.remove(1);
+    assert!(apply_markers(&mut file, &markers, &before, &no_names()));
+    assert!(file.problems().is_empty(), "{:?}", file.problems());
+    let parts = file.parts.as_ref().expect("parts");
+    assert_eq!(parts.len(), 3);
+    assert_eq!((parts[0].by, parts[2].by), (By::User, By::User));
+    assert_eq!(
+        (parts[1].by, parts[1].start_s, parts[1].end_s),
+        (By::Ai, 20.0, Some(30.0))
+    );
+    assert!(items(&file).all(|item| item.id != "m1dd1e"));
+}
