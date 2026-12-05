@@ -906,3 +906,22 @@ fn an_ai_description_with_a_mention_that_reads_as_its_title_is_kept() {
         Some("@p1 waves")
     );
 }
+
+/// #714: a white-space-only change to the editor's own comment is written as they wrote it.
+#[test]
+fn a_white_space_change_to_the_editors_comment_is_written() {
+    let mut file = file();
+    let mut markers = markers(&file);
+    let before = spans(&markers);
+    let lion = markers.iter_mut().find(|m| m.name == "Lion").expect("lion");
+    lion.comment = "Roars".to_string();
+    assert!(apply_markers(&mut file, &markers, &before, &no_names()));
+    assert_eq!(find(&file, "1qc62f").description.as_deref(), Some("Roars"));
+    let lion = markers.iter_mut().find(|m| m.name == "Lion").expect("lion");
+    lion.comment = "Roars\n".to_string();
+    assert!(apply_markers(&mut file, &markers, &before, &no_names()));
+    assert_eq!(
+        find(&file, "1qc62f").description.as_deref(),
+        Some("Roars\n")
+    );
+}
