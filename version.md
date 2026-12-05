@@ -1,3 +1,7 @@
+# 0.316
+## Fixed
+- A white AI marker from before marker titles (a long name, no comment) keeps its short title and full text in the clip's `.describe.json` when you save the clip's markers again; a second save used to put the long sentence back as its title and lose the text.
+
 # 0.315
 ## Added
 - Describe with AI marks the pauses it finds (no speech and nothing new on screen, stretches you can cut to make a story tighter) as cyan range markers named "Pause", so in Premiere Pro they stand out from the white stories and beats. A new run replaces them like its other markers; a pause marker you change is yours. Pauses are marked only while markers are kept inside the video (the default).

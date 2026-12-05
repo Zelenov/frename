@@ -264,6 +264,11 @@ fn an_ai_marker_from_before_titles_gets_a_short_title_and_its_text_as_the_descri
     assert_eq!(item.description.as_deref(), Some(old.name.as_str()));
     assert!(item.title.as_deref().is_some_and(|t| !t.ends_with('.')));
     assert!(file.problems().is_empty(), "{:?}", file.problems());
+    // #713: a second save with the same markers changes nothing.
+    let saved = file.clone();
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &no_names()));
+    assert_eq!(file, saved);
 }
 
 #[test]
