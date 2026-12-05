@@ -328,23 +328,31 @@ fn follow(
     if moved(item, marker, duration_s) {
         (item.start_s, item.end_s) = times(marker, duration_s);
     }
-    if shown(item.title.as_deref(), people, names) != marker.name {
-        item.title = text(&marker.name);
+    // The editor's name and comment go into the file exactly as written (#714). An AI marker's
+    // item holds what a new one would ([`ai_title_and_description`]), so a second save does not
+    // undo the first (#713); what the AI marker still shows as it is (an `@pN` that reads as
+    // a name) is never touched.
+    let (title, description) = if marker.ai {
+        ai_title_and_description(marker)
+    } else {
+        (text(&marker.name), text(&marker.comment))
+    };
+    let shown_title = shown(item.title.as_deref(), people, names);
+    if shown_title != marker.name && shown_title != title.as_deref().unwrap_or("") {
+        item.title = title;
     }
-    // The editor's comment goes into the file exactly as written (#714). An AI marker's
-    // comment that only says its title again is no description, as for a new one
-    // ([`new_item`]), so a second save does not bring it back; a description the AI marker
-    // still shows as it is (an `@pN` that reads as a name) is never touched.
     let shown_description = shown(item.description.as_deref(), people, names);
     if marker.ai {
-        let description = clipscribe::marker_title_and_description(&marker.name, &marker.comment).1;
-        let still_shown = shown_description.trim() == marker.comment.trim()
+        // An empty comment shows nothing: the description is then the mapping's (an old
+        // marker's long name), never left out because the comment is empty.
+        let comment = marker.comment.trim();
+        let still_shown = (!comment.is_empty() && shown_description.trim() == comment)
             || shown_description == description.as_deref().unwrap_or("");
         if !still_shown {
             item.description = description;
         }
     } else if shown_description != marker.comment {
-        item.description = text(&marker.comment);
+        item.description = description;
     }
     // The AI never sets a colour; the editor's is kept by name.
     item.color = (!marker.ai).then(|| color_name(marker.color));
@@ -358,17 +366,8 @@ fn new_item(marker: &Marker, duration_s: f64) -> Option<Item> {
     if seconds(marker.start_ms) > duration_s {
         return None;
     }
-    // An AI item needs a short title: a long name (an AI marker from before titles) is its
-    // description, under a title made from it.
     let (title, description) = if marker.ai {
-        let (title, description) =
-            clipscribe::marker_title_and_description(&marker.name, &marker.comment);
-        let description = if marker.comment.trim().is_empty() && marker.name.trim() != title {
-            text(&marker.name)
-        } else {
-            description
-        };
-        (text(&title), description)
+        ai_title_and_description(marker)
     } else {
         (text(&marker.name), text(&marker.comment))
     };
@@ -382,6 +381,20 @@ fn new_item(marker: &Marker, duration_s: f64) -> Option<Item> {
         color: (!marker.ai).then(|| color_name(marker.color)),
         extra: Extra::new(),
     })
+}
+
+/// The title and description of an AI marker's item. An AI item needs a short title: a long
+/// name (an AI marker from before titles) is its description, under a title made from it; a
+/// comment that only says the title again is no description.
+fn ai_title_and_description(marker: &Marker) -> (Option<String>, Option<String>) {
+    let (title, description) =
+        clipscribe::marker_title_and_description(&marker.name, &marker.comment);
+    let description = if marker.comment.trim().is_empty() && marker.name.trim() != title {
+        text(&marker.name)
+    } else {
+        description
+    };
+    (text(&title), description)
 }
 
 /// A marker's start and end in seconds of the video, inside it; no end for a point.

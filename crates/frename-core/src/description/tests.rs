@@ -264,6 +264,11 @@ fn an_ai_marker_from_before_titles_gets_a_short_title_and_its_text_as_the_descri
     assert_eq!(item.description.as_deref(), Some(old.name.as_str()));
     assert!(item.title.as_deref().is_some_and(|t| !t.ends_with('.')));
     assert!(file.problems().is_empty(), "{:?}", file.problems());
+    // #713: a second save with the same markers changes nothing.
+    let saved = file.clone();
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &no_names()));
+    assert_eq!(file, saved);
 }
 
 #[test]
@@ -924,4 +929,37 @@ fn a_white_space_change_to_the_editors_comment_is_written() {
         find(&file, "1qc62f").description.as_deref(),
         Some("Roars\n")
     );
+}
+
+/// #713, review: the editor renames an old AI marker, then undoes it: the file holds its long
+/// text again.
+#[test]
+fn an_undone_rename_of_an_old_ai_marker_gives_its_long_text_back() {
+    let mut file = file();
+    let long = "A long sentence the AI wrote before it gave titles to moments.";
+    let mut old = Marker::new(50_000);
+    old.ai = true;
+    old.color = AI_MARKER_COLOR;
+    old.name = long.to_string();
+    let id = old.id.clone().expect("an id");
+    let mut markers = markers(&file);
+    markers.push(old.clone());
+    let save = |file: &mut DescribeFile, markers: &[Marker]| {
+        apply_markers(file, markers, &spans(markers), &no_names())
+    };
+    assert!(save(&mut file, &markers));
+    let first = find(&file, &id).clone();
+    let last = markers.len() - 1;
+    markers[last].name = "Mine".to_string();
+    markers[last].ai = false;
+    assert!(save(&mut file, &markers));
+    markers[last] = old;
+    assert!(save(&mut file, &markers));
+    let item = find(&file, &id);
+    assert_eq!(
+        (&item.title, &item.description),
+        (&first.title, &first.description)
+    );
+    assert_eq!(item.description.as_deref(), Some(long));
+    assert!(!save(&mut file, &markers));
 }
