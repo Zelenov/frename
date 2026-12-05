@@ -10,8 +10,8 @@
 //! - `summary` and `usable` are the `AI:` and `Suggested In/Out:` lines of the comment, which
 //!   the AI run writes there as before.
 //!
-//! Until clipscribe has an API for an editor's edits (#666), the few format rules an edit needs
-//! (sorting, parts covering the clip) are kept here.
+//! The format's rules for an editor's edit (parts covering the clip, sorting, ids) are
+//! clipscribe's ([`DescribeFile::apply_edits`], #666); this module only says what changed.
 //!
 //! An AI run writes the file (the app does, through `clipscribe::describe_file::save_run`) and
 //! then its markers from the file's AI items ([`ai_markers`]). Every later write of the clip's
@@ -24,7 +24,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use clipscribe::describe_file::{
-    describe_file_path, render_mentions, By, DescribeFile, Extra, InOut, Marker as Item, Person,
+    describe_file_path, render_mentions, By, DescribeFile, Edit, Extra, InOut, Marker as Item,
+    Person,
 };
 
 use crate::markers::{guid_for_id, Marker, MarkerColor, AI_MARKER_COLOR, PAUSE_MARKER_COLOR};
@@ -195,13 +196,16 @@ fn shown(text: Option<&str>, people: &[Person], names: &HashMap<String, String>)
         .unwrap_or_default()
 }
 
-/// Bring the parts and moments of `file` in line with the clip's markers `markers`:
+/// Bring the parts and moments of `file` in line with the clip's markers `markers`, as
+/// [`DescribeFile::apply_edits`] edits (the format's rules live in clipscribe, #666):
 /// - an item whose marker differs from it (name, comment, colour, and for a moment its time)
 ///   takes the marker's; it is `by: ai` while the marker is the AI's ([`Marker::ai`]), else
 ///   `by: user`;
-/// - a part the editor moved, resized or made a point of leaves the parts and is a moment of
-///   theirs, and a part they deleted goes; either way its stretch goes to the AI part next to
-///   it, so the parts still cover the clip (the format's rule);
+/// - a part the editor moved, resized or made a point of takes the marker's time; clipscribe
+///   makes it a moment of theirs when that time differs from the file's (a move back onto the
+///   stretch the part already holds keeps it a part), and a part they deleted goes; either way
+///   clipscribe gives its stretch to an AI part next to it, or to a new AI part when both
+///   neighbours are the editor's, so the parts still cover the clip;
 /// - a marker the file has no item for is added as a moment;
 /// - a moment whose id is in `before` but has no marker now goes;
 /// - the AI's pauses ([`Marker::is_ai_pause`]) are not items and are left out.
@@ -217,7 +221,6 @@ fn apply_markers(
     before: &HashMap<String, (u64, u64)>,
     names: &HashMap<String, String>,
 ) -> bool {
-    let original = file.clone();
     // The AI's pauses are not items of the file (#680); one the editor changed is theirs, and
     // an item like any other marker of theirs.
     let counts = |m: &&Marker| m.is_editable() && !m.is_ai_pause();
@@ -236,87 +239,39 @@ fn apply_markers(
                 .get(id)
                 .is_some_and(|span| *span != (m.start_ms, m.duration_ms))
     };
-    let mut in_file: HashSet<String> = HashSet::new();
-    let mut left_parts: Vec<Item> = Vec::new();
-    if let Some(parts) = file.parts.take() {
-        let mut kept = Vec::new();
-        for mut part in parts {
-            if deleted(&part.id) {
-                continue;
-            }
-            in_file.insert(part.id.clone());
-            let Some(marker) = by_id.get(part.id.as_str()) else {
-                kept.push(part);
-                continue;
-            };
-            if moved_by_editor(marker) {
-                follow(&mut part, marker, &people, names, duration_s);
-                left_parts.push(part);
-            } else {
-                // The AI's part keeps the time the file gives it: it may have taken over the
-                // stretch of a part the editor moved, which its marker does not show.
-                let (start_s, end_s) = (part.start_s, part.end_s);
-                follow(&mut part, marker, &people, names, duration_s);
-                (part.start_s, part.end_s) = (start_s, end_s);
-                kept.push(part);
-            }
+    let parts: HashSet<&str> = file.parts.iter().flatten().map(|p| p.id.as_str()).collect();
+    let mut edits = Vec::new();
+    for item in items(file) {
+        if deleted(&item.id) {
+            edits.push(Edit::Delete(item.id.clone()));
+            continue;
         }
-        sort_items(&mut kept);
-        cover(&mut kept, duration_s);
-        file.parts = Some(kept);
-    }
-    if let Some(moments) = &mut file.moments {
-        moments.retain(|item| !deleted(&item.id));
-        for item in moments.iter_mut() {
-            in_file.insert(item.id.clone());
-            if let Some(marker) = by_id.get(item.id.as_str()) {
-                follow(item, marker, &people, names, duration_s);
-            }
+        let Some(marker) = by_id.get(item.id.as_str()) else {
+            continue;
+        };
+        let mut edited = item.clone();
+        follow(&mut edited, marker, &people, names, duration_s);
+        if parts.contains(item.id.as_str()) && !moved_by_editor(marker) {
+            // A part that was not moved keeps the file's times, as `Edit::Set` asks: it may
+            // hold the stretch of a part the editor moved or deleted, which its marker does
+            // not show.
+            (edited.start_s, edited.end_s) = (item.start_s, item.end_s);
+        }
+        // Only real changes: an item as the file has it stays exactly so (times included).
+        if edited != *item {
+            edits.push(Edit::Set(edited));
         }
     }
-    let added: Vec<Item> = markers
-        .iter()
-        .filter(counts)
-        .filter(|m| m.id.as_deref().is_some_and(|id| !in_file.contains(id)))
-        .filter_map(|m| new_item(m, duration_s))
-        .collect();
-    if !added.is_empty() || !left_parts.is_empty() {
-        let moments = file.moments.get_or_insert_with(Vec::new);
-        moments.extend(left_parts);
-        moments.extend(added);
-        sort_items(moments);
-    }
-    *file != original
-}
-
-/// Give every stretch of 0..`duration_s` that `parts` (sorted) leave uncovered to the AI part
-/// that ends where it starts, else to the AI part that starts where it ends. A part of the
-/// editor's is never moved: a gap between two of theirs stays (and is logged).
-fn cover(parts: &mut [Item], duration_s: f64) {
-    if parts.is_empty() {
-        return;
-    }
-    let mut gaps = Vec::new();
-    let mut at = 0.0;
-    for (n, part) in parts.iter().enumerate() {
-        if ms(part.start_s) > ms(at) {
-            gaps.push((at, part.start_s, n.checked_sub(1), Some(n)));
-        }
-        at = f64::max(at, part.end_or_start());
-    }
-    if ms(at) < ms(duration_s) {
-        gaps.push((at, duration_s, Some(parts.len() - 1), None));
-    }
-    for (start, end, before, after) in gaps {
-        let ai = |n: &Option<usize>| n.filter(|n| parts[*n].by == By::Ai);
-        if let Some(n) = ai(&before) {
-            parts[n].end_s = Some(end);
-        } else if let Some(n) = ai(&after) {
-            parts[n].start_s = start;
-        } else {
-            log::warn!("description: no AI part to cover {start}–{end} s");
-        }
-    }
+    let in_file: HashSet<&str> = items(file).map(|item| item.id.as_str()).collect();
+    edits.extend(
+        markers
+            .iter()
+            .filter(counts)
+            .filter(|m| m.id.as_deref().is_some_and(|id| !in_file.contains(id)))
+            .filter_map(|m| new_item(m, duration_s))
+            .map(Edit::Set),
+    );
+    file.apply_edits(edits)
 }
 
 /// Whether `marker` puts `item` somewhere else: a start or an end more than a millisecond off
@@ -376,8 +331,19 @@ fn follow(
     if shown(item.title.as_deref(), people, names) != marker.name {
         item.title = text(&marker.name);
     }
-    if shown(item.description.as_deref(), people, names) != marker.comment {
-        item.description = text(&marker.comment);
+    // An AI marker's comment that only says its title again is no description, as for a new
+    // one ([`new_item`]), so a second save does not bring it back. A description the marker
+    // still shows as it is (an `@pN` that reads as a name) is never touched.
+    let description = if marker.ai {
+        clipscribe::marker_title_and_description(&marker.name, &marker.comment).1
+    } else {
+        text(&marker.comment)
+    };
+    let shown_description = shown(item.description.as_deref(), people, names);
+    if shown_description.trim() != marker.comment.trim()
+        && shown_description != description.as_deref().unwrap_or("")
+    {
+        item.description = description;
     }
     // The AI never sets a colour; the editor's is kept by name.
     item.color = (!marker.ai).then(|| color_name(marker.color));
@@ -394,11 +360,12 @@ fn new_item(marker: &Marker, duration_s: f64) -> Option<Item> {
     // An AI item needs a short title: a long name (an AI marker from before titles) is its
     // description, under a title made from it.
     let (title, description) = if marker.ai {
-        let title = clipscribe::marker_title(&marker.name, &marker.comment);
+        let (title, description) =
+            clipscribe::marker_title_and_description(&marker.name, &marker.comment);
         let description = if marker.comment.trim().is_empty() && marker.name.trim() != title {
             text(&marker.name)
         } else {
-            text(&marker.comment)
+            description
         };
         (text(&title), description)
     } else {
@@ -441,16 +408,6 @@ fn color_name(color: MarkerColor) -> String {
         }
         named => named.name().to_ascii_lowercase(),
     }
-}
-
-/// Sorted by start, then end, as the format keeps them. (clipscribe's own sorting is not public
-/// yet: #666.)
-fn sort_items(items: &mut [Item]) {
-    items.sort_by(|a, b| {
-        a.start_s
-            .total_cmp(&b.start_s)
-            .then(a.end_or_start().total_cmp(&b.end_or_start()))
-    });
 }
 
 fn seconds(ms: u64) -> f64 {

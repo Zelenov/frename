@@ -823,3 +823,86 @@ fn a_pause_marker_stays_out_of_the_file_until_the_editor_changes_it() {
     // The pauses themselves are measured, never edited.
     assert_eq!(file.pauses, file_with_pauses().pauses);
 }
+
+/// #666: with clipscribe's rules, a part the editor deletes between two parts of theirs leaves
+/// no gap: a new AI part covers it, so the file stays valid.
+#[test]
+fn a_part_deleted_between_two_of_the_editors_parts_leaves_no_gap() {
+    let mut file = two_parts();
+    let parts = file.parts.as_mut().expect("parts");
+    parts[0].end_s = Some(20.0);
+    let mut middle = parts[0].clone();
+    middle.id = "m1dd1e".to_string();
+    middle.start_s = 20.0;
+    middle.end_s = Some(30.0);
+    parts.insert(1, middle);
+    let mut markers = ai_markers(&file, Path::new("clip.mov"), "Pause");
+    let before = spans(&markers);
+    for n in [0, 2] {
+        let marker = &mut markers[n];
+        marker.ai = false;
+        marker.name = format!("{} (mine)", marker.name);
+    }
+    markers.remove(1);
+    assert!(apply_markers(&mut file, &markers, &before, &no_names()));
+    assert!(file.problems().is_empty(), "{:?}", file.problems());
+    let parts = file.parts.as_ref().expect("parts");
+    assert_eq!(parts.len(), 3);
+    assert_eq!((parts[0].by, parts[2].by), (By::User, By::User));
+    assert_eq!(
+        (parts[1].by, parts[1].start_s, parts[1].end_s),
+        (By::Ai, 20.0, Some(30.0))
+    );
+    assert!(items(&file).all(|item| item.id != "m1dd1e"));
+}
+
+/// #666: an old AI marker whose comment only says its short title again gets no description.
+#[test]
+fn an_ai_marker_from_before_titles_whose_comment_repeats_its_title_gets_no_description() {
+    let mut file = file();
+    let mut old = Marker::new(50_000);
+    old.ai = true;
+    old.color = AI_MARKER_COLOR;
+    old.name = "Lion at the gate".to_string();
+    old.comment = " Lion at the gate ".to_string();
+    let id = old.id.clone().expect("an id");
+    let mut markers = markers(&file);
+    markers.push(old);
+    let before = spans(&markers);
+    assert!(apply_markers(&mut file, &markers, &before, &no_names()));
+    let item = find(&file, &id);
+    assert_eq!(item.title.as_deref(), Some("Lion at the gate"));
+    assert_eq!(item.description, None);
+    // A second save with the same markers changes nothing.
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &no_names()));
+}
+
+/// Review of #712: an AI description whose `@pN`, shown as a name, reads as its title keeps the
+/// mention: the marker shows it unchanged.
+#[test]
+fn an_ai_description_with_a_mention_that_reads_as_its_title_is_kept() {
+    let mut file = file();
+    file.people = Some(vec![Person {
+        id: "p1".to_string(),
+        by: By::Ai,
+        label: Some("a woman".to_string()),
+        speaker: Some("1".to_string()),
+        faces: Vec::new(),
+        extra: Extra::new(),
+    }]);
+    let moments = file.moments.as_mut().expect("moments");
+    moments[0].title = Some("Ann waves".to_string());
+    moments[0].description = Some("@p1 waves".to_string());
+    let names = HashMap::from([("1".to_string(), "Ann".to_string())]);
+    let mut markers = markers(&file);
+    // As the AI run shows it: the mention as the speaker's name.
+    markers[1].name = "Ann waves".to_string();
+    markers[1].comment = "Ann waves".to_string();
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &names));
+    assert_eq!(
+        find(&file, "p2r6kc").description.as_deref(),
+        Some("@p1 waves")
+    );
+}
