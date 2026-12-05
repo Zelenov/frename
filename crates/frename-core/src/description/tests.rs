@@ -855,3 +855,22 @@ fn a_part_deleted_between_two_of_the_editors_parts_leaves_no_gap() {
     );
     assert!(items(&file).all(|item| item.id != "m1dd1e"));
 }
+
+/// #666: an old AI marker whose comment only says its short title again gets no description.
+#[test]
+fn an_ai_marker_from_before_titles_whose_comment_repeats_its_title_gets_no_description() {
+    let mut file = file();
+    let mut old = Marker::new(50_000);
+    old.ai = true;
+    old.color = AI_MARKER_COLOR;
+    old.name = "Lion at the gate".to_string();
+    old.comment = " Lion at the gate ".to_string();
+    let id = old.id.clone().expect("an id");
+    let mut markers = markers(&file);
+    markers.push(old);
+    let before = spans(&markers);
+    assert!(apply_markers(&mut file, &markers, &before, &no_names()));
+    let item = find(&file, &id);
+    assert_eq!(item.title.as_deref(), Some("Lion at the gate"));
+    assert_eq!(item.description, None);
+}

@@ -201,9 +201,11 @@ fn shown(text: Option<&str>, people: &[Person], names: &HashMap<String, String>)
 /// - an item whose marker differs from it (name, comment, colour, and for a moment its time)
 ///   takes the marker's; it is `by: ai` while the marker is the AI's ([`Marker::ai`]), else
 ///   `by: user`;
-/// - a part the editor moved, resized or made a point of takes the marker's time, so it leaves
-///   the parts and is a moment of theirs, and a part they deleted goes; either way clipscribe
-///   gives its stretch to a part next to it, so the parts still cover the clip;
+/// - a part the editor moved, resized or made a point of takes the marker's time; clipscribe
+///   makes it a moment of theirs when that time differs from the file's (a move back onto the
+///   stretch the part already holds keeps it a part), and a part they deleted goes; either way
+///   clipscribe gives its stretch to an AI part next to it, or to a new AI part when both
+///   neighbours are the editor's, so the parts still cover the clip;
 /// - a marker the file has no item for is added as a moment;
 /// - a moment whose id is in `before` but has no marker now goes;
 /// - the AI's pauses ([`Marker::is_ai_pause`]) are not items and are left out.
