@@ -1,7 +1,3 @@
-# 0.316
-## Changed
-- When you delete a range marker of the AI's that lies between two of your own (ones you renamed or recoloured), the clip's description file now gives that stretch to a new AI part instead of leaving a hole in it. The next Describe with AI run that keeps the old parts shows it as an AI range marker again, named like the marker before it.
-
 # 0.315
 ## Added
 - Describe with AI marks the pauses it finds (no speech and nothing new on screen, stretches you can cut to make a story tighter) as cyan range markers named "Pause", so in Premiere Pro they stand out from the white stories and beats. A new run replaces them like its other markers; a pause marker you change is yours. Pauses are marked only while markers are kept inside the video (the default).

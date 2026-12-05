@@ -252,13 +252,17 @@ fn apply_markers(
         let mut edited = item.clone();
         follow(&mut edited, marker, &people, names, duration_s);
         if parts.contains(item.id.as_str()) && !moved_by_editor(marker) {
-            // The AI's part keeps the time the file gives it: it may have taken over the
-            // stretch of a part the editor moved, which its marker does not show.
+            // A part that was not moved keeps the file's times, as `Edit::Set` asks: it may
+            // hold the stretch of a part the editor moved or deleted, which its marker does
+            // not show.
             (edited.start_s, edited.end_s) = (item.start_s, item.end_s);
         }
-        edits.push(Edit::Set(edited));
+        // Only real changes: an item as the file has it stays exactly so (times included).
+        if edited != *item {
+            edits.push(Edit::Set(edited));
+        }
     }
-    let in_file = file.ids();
+    let in_file: HashSet<&str> = items(file).map(|item| item.id.as_str()).collect();
     edits.extend(
         markers
             .iter()
@@ -327,8 +331,15 @@ fn follow(
     if shown(item.title.as_deref(), people, names) != marker.name {
         item.title = text(&marker.name);
     }
-    if shown(item.description.as_deref(), people, names) != marker.comment {
-        item.description = text(&marker.comment);
+    // An AI marker's comment that only says its title again is no description, as for a new
+    // one ([`new_item`]), so a second save does not bring it back.
+    let description = if marker.ai {
+        clipscribe::marker_title_and_description(&marker.name, &marker.comment).1
+    } else {
+        text(&marker.comment)
+    };
+    if shown(item.description.as_deref(), people, names) != description.as_deref().unwrap_or("") {
+        item.description = description;
     }
     // The AI never sets a colour; the editor's is kept by name.
     item.color = (!marker.ai).then(|| color_name(marker.color));

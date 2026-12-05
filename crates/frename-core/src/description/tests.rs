@@ -873,4 +873,7 @@ fn an_ai_marker_from_before_titles_whose_comment_repeats_its_title_gets_no_descr
     let item = find(&file, &id);
     assert_eq!(item.title.as_deref(), Some("Lion at the gate"));
     assert_eq!(item.description, None);
+    // A second save with the same markers changes nothing.
+    let before = spans(&markers);
+    assert!(!apply_markers(&mut file, &markers, &before, &no_names()));
 }
