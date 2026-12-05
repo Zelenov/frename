@@ -27,7 +27,7 @@ chardetng = "0.1"
 unicode-segmentation = "1"
 # AI descriptions (issue #17): the models, languages and descriptions (without GStreamer), and
 # the API key in the OS credential store.
-clipscribe = { git = "https://github.com/Zelenov/clipscribe", rev = "180cd0b7be1565236a07b439185cd70fe9286a5b", default-features = false }
+clipscribe = { git = "https://github.com/Zelenov/clipscribe", rev = "36b82e07808725ede0e3fa0923389f031cd32525", default-features = false }
 # Reading a Premiere Pro transcript back as subtitles (`.premiere.json`, #219); same version as the root crate.
 sonisub = { version = "0.9", default-features = false }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
