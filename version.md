@@ -1,6 +1,6 @@
 # 0.316
 ## Fixed
-- A white AI marker from before marker titles (a long name, no comment) keeps its short title and full text in the clip's `.describe.json` when you save the clip's markers again; a second save used to put the long sentence back as its title and lose the text.
+- A white AI marker from before AI markers had short titles (a long name, no comment) keeps its short title and full text in the clip's `.describe.json` when the clip is saved again (for example after you change another of its markers); a second save used to make the long sentence its title again, with no description.
 
 # 0.315
 ## Added

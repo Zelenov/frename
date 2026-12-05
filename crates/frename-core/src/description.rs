@@ -328,34 +328,31 @@ fn follow(
     if moved(item, marker, duration_s) {
         (item.start_s, item.end_s) = times(marker, duration_s);
     }
-    // An AI marker's item holds what a new one would ([`ai_title_and_description`]), so a
-    // second save does not undo the first (#713).
-    let (ai_title, ai_description) = if marker.ai {
+    // The editor's name and comment go into the file exactly as written (#714). An AI marker's
+    // item holds what a new one would ([`ai_title_and_description`]), so a second save does not
+    // undo the first (#713); what the AI marker still shows as it is (an `@pN` that reads as
+    // a name) is never touched.
+    let (title, description) = if marker.ai {
         ai_title_and_description(marker)
     } else {
-        (None, None)
+        (text(&marker.name), text(&marker.comment))
     };
     let shown_title = shown(item.title.as_deref(), people, names);
-    if shown_title != marker.name {
-        if !marker.ai {
-            item.title = text(&marker.name);
-        } else if shown_title != ai_title.as_deref().unwrap_or("") {
-            item.title = ai_title;
-        }
+    if shown_title != marker.name && shown_title != title.as_deref().unwrap_or("") {
+        item.title = title;
     }
-    // The editor's comment goes into the file exactly as written (#714). An AI marker's
-    // comment that only says its title again is no description, as for a new one
-    // ([`new_item`]), so a second save does not bring it back; a description the AI marker
-    // still shows as it is (an `@pN` that reads as a name) is never touched.
     let shown_description = shown(item.description.as_deref(), people, names);
     if marker.ai {
-        let still_shown = shown_description.trim() == marker.comment.trim()
-            || shown_description == ai_description.as_deref().unwrap_or("");
+        // An empty comment shows nothing: the description is then the mapping's (an old
+        // marker's long name), never left out because the comment is empty.
+        let comment = marker.comment.trim();
+        let still_shown = (!comment.is_empty() && shown_description.trim() == comment)
+            || shown_description == description.as_deref().unwrap_or("");
         if !still_shown {
-            item.description = ai_description;
+            item.description = description;
         }
     } else if shown_description != marker.comment {
-        item.description = text(&marker.comment);
+        item.description = description;
     }
     // The AI never sets a colour; the editor's is kept by name.
     item.color = (!marker.ai).then(|| color_name(marker.color));

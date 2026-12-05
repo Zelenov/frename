@@ -930,3 +930,36 @@ fn a_white_space_change_to_the_editors_comment_is_written() {
         Some("Roars\n")
     );
 }
+
+/// #713, review: the editor renames an old AI marker, then undoes it: the file holds its long
+/// text again.
+#[test]
+fn an_undone_rename_of_an_old_ai_marker_gives_its_long_text_back() {
+    let mut file = file();
+    let long = "A long sentence the AI wrote before it gave titles to moments.";
+    let mut old = Marker::new(50_000);
+    old.ai = true;
+    old.color = AI_MARKER_COLOR;
+    old.name = long.to_string();
+    let id = old.id.clone().expect("an id");
+    let mut markers = markers(&file);
+    markers.push(old.clone());
+    let save = |file: &mut DescribeFile, markers: &[Marker]| {
+        apply_markers(file, markers, &spans(markers), &no_names())
+    };
+    assert!(save(&mut file, &markers));
+    let first = find(&file, &id).clone();
+    let last = markers.len() - 1;
+    markers[last].name = "Mine".to_string();
+    markers[last].ai = false;
+    assert!(save(&mut file, &markers));
+    markers[last] = old;
+    assert!(save(&mut file, &markers));
+    let item = find(&file, &id);
+    assert_eq!(
+        (&item.title, &item.description),
+        (&first.title, &first.description)
+    );
+    assert_eq!(item.description.as_deref(), Some(long));
+    assert!(!save(&mut file, &markers));
+}
