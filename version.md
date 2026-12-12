@@ -1,3 +1,7 @@
+# 0.317
+## Fixed
+- `F2 F2` on a marker that is already there now opens its name for typing. The second `F2` used to close it again, and what you typed went to the tag search.
+
 # 0.316
 ## Fixed
 - A white AI marker from before AI markers had short titles (a long name, no comment) keeps its short title and full text in the clip's `.describe.json` when the clip is saved again (for example after you change another of its markers); a second save used to make the long sentence its title again, with no description.

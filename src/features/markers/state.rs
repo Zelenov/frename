@@ -64,6 +64,9 @@ pub struct MarkersState {
     color_picker: Option<String>,
     /// The marker `F2` added last and when; see [`NAME_WINDOW`].
     last_added: Option<(String, Instant)>,
+    /// The marker whose row `F2` opened last and when: a second `F2` within [`NAME_WINDOW`]
+    /// keeps that row open (`F2 F2` on a marker names it, #303).
+    last_opened: Option<(String, Instant)>,
     /// Row the list scrolled to last when following playback.
     followed: crate::ui::scroll::FollowedRow,
     /// The marker `F2` is held on; it grows with the playhead.
@@ -124,6 +127,7 @@ impl MarkersState {
 
     pub fn close(&mut self) {
         self.edit = None;
+        self.last_opened = None;
     }
 
     /// Apply an edit to the open row's name field; returns the open marker and its new name,
@@ -169,9 +173,23 @@ impl MarkersState {
         self.last_added.as_ref().map(|(guid, _)| guid.as_str())
     }
 
-    /// Something other than `F2` happened: a second `F2` adds again.
+    /// Something other than `F2` happened: a second `F2` adds again, and a row `F2` opened on a
+    /// marker closes again.
     pub fn forget_added(&mut self) {
         self.last_added = None;
+        self.last_opened = None;
+    }
+
+    /// `F2` / `📍` opened the row of `guid`, a marker that was already there.
+    pub fn opened_by_key(&mut self, guid: String) {
+        self.last_opened = Some((guid, Instant::now()));
+    }
+
+    /// The marker whose row `F2` opened less than [`NAME_WINDOW`] ago, if nothing else happened
+    /// since; forgets it.
+    pub fn take_recently_opened(&mut self) -> Option<String> {
+        let (guid, at) = self.last_opened.take()?;
+        (at.elapsed() < NAME_WINDOW).then_some(guid)
     }
 
     /// `F2` went down and added the marker `guid` at `start_ms`.
