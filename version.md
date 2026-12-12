@@ -1,6 +1,6 @@
 # 0.317
 ## Fixed
-- `F2` pressed twice on a marker that is already there (the playhead on it) keeps its name field open, so what you type goes into the marker's name. The second press used to close the field again, and the letters went to the tag search instead.
+- `F2 F2` on a marker that is already there now opens its name for typing. The second `F2` used to close it again, and what you typed went to the tag search.
 
 # 0.316
 ## Fixed

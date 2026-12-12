@@ -172,13 +172,14 @@ impl MarkersState {
         self.last_added.as_ref().map(|(guid, _)| guid.as_str())
     }
 
-    /// Something other than `F2` happened: a second `F2` adds again.
+    /// Something other than `F2` happened: a second `F2` adds again, and a row `F2` opened on a
+    /// marker closes again.
     pub fn forget_added(&mut self) {
         self.last_added = None;
         self.last_opened = None;
     }
 
-    /// `F2` opened the row of `guid`, a marker that was already there.
+    /// `F2` / `📍` opened the row of `guid`, a marker that was already there.
     pub fn opened_by_key(&mut self, guid: String) {
         self.last_opened = Some((guid, Instant::now()));
     }

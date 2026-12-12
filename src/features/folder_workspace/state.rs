@@ -8380,11 +8380,31 @@ mod tests {
         send_marker(&mut workspace, type_name("Take 3"), 1_000);
         assert_eq!(marker_names(&workspace), [(1_000, "Take 3".to_string())]);
 
-        // Later (anything else happened in between), `F2` on the open row closes it, as before.
+        // After typing, `F2` on the open row closes it, as before.
         send_marker(&mut workspace, M::KeyDown, 1_000);
         send_marker(&mut workspace, M::KeyUp, 1_000);
         assert!(!workspace.markers().is_editing());
         assert_eq!(marker_names(&workspace).len(), 1);
+    }
+
+    /// The row `F2` opened on a marker stays open for a second `F2` only while the playhead is
+    /// still on that marker: played on, `F2` closes it and marks the next moment (#303).
+    #[test]
+    fn f2_after_the_playhead_left_the_opened_marker_adds_the_next_one() {
+        use crate::features::markers::Message as M;
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = marker_workspace(&test_dir, 1);
+        send_marker(&mut workspace, M::Add, 1_000);
+        send_marker(&mut workspace, M::Close, 1_000);
+        send_marker(&mut workspace, M::JumpTo(1_000), 1_000);
+
+        send_marker(&mut workspace, M::KeyDown, 1_000);
+        send_marker(&mut workspace, M::KeyUp, 1_000);
+        assert!(workspace.markers().is_editing());
+        send_marker(&mut workspace, M::KeyDown, 2_200);
+        send_marker(&mut workspace, M::KeyUp, 2_200);
+        assert!(!workspace.markers().is_editing());
+        assert_eq!(marker_names(&workspace).len(), 2);
     }
 
     fn marker_spans(workspace: &FolderWorkspace) -> Vec<(u64, u64)> {
