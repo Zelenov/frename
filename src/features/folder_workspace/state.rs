@@ -8360,6 +8360,33 @@ mod tests {
         assert_eq!(saved, [(1_000, "Take 3"), (5_000, "")]);
     }
 
+    /// `F2 F2` on a marker that is already there: the first press opens its row, the second
+    /// keeps it open, so what is typed next goes into its name and not to the tag search (#303).
+    #[test]
+    fn f2_twice_on_a_marker_keeps_its_row_open_for_typing() {
+        use crate::features::markers::Message as M;
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = marker_workspace(&test_dir, 1);
+        send_marker(&mut workspace, M::Add, 1_000);
+        send_marker(&mut workspace, M::Close, 1_000);
+        send_marker(&mut workspace, M::JumpTo(1_000), 1_000);
+
+        send_marker(&mut workspace, M::KeyDown, 1_000);
+        send_marker(&mut workspace, M::KeyUp, 1_000);
+        assert!(workspace.markers().is_editing());
+        send_marker(&mut workspace, M::KeyDown, 1_000);
+        send_marker(&mut workspace, M::KeyUp, 1_000);
+        assert!(workspace.markers().is_editing());
+        send_marker(&mut workspace, type_name("Take 3"), 1_000);
+        assert_eq!(marker_names(&workspace), [(1_000, "Take 3".to_string())]);
+
+        // Later (anything else happened in between), `F2` on the open row closes it, as before.
+        send_marker(&mut workspace, M::KeyDown, 1_000);
+        send_marker(&mut workspace, M::KeyUp, 1_000);
+        assert!(!workspace.markers().is_editing());
+        assert_eq!(marker_names(&workspace).len(), 1);
+    }
+
     fn marker_spans(workspace: &FolderWorkspace) -> Vec<(u64, u64)> {
         workspace
             .file_workspace()

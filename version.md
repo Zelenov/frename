@@ -1,3 +1,7 @@
+# 0.317
+## Fixed
+- `F2` pressed twice on a marker that is already there (the playhead on it) keeps its name field open, so what you type goes into the marker's name. The second press used to close the field again, and the letters went to the tag search instead.
+
 # 0.316
 ## Fixed
 - A white AI marker from before AI markers had short titles (a long name, no comment) keeps its short title and full text in the clip's `.describe.json` when the clip is saved again (for example after you change another of its markers); a second save used to make the long sentence its title again, with no description.

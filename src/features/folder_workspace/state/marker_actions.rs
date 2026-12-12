@@ -290,7 +290,9 @@ impl FolderWorkspace {
 
     /// `F2` / `📍`: add a marker at the playhead; or open the row of the marker it just added
     /// (`F2 F2`) or of the one under the playhead, to name it. With a row open, close it and
-    /// add without opening, so the next moment can be caught while typing. With `held` (the
+    /// add without opening, so the next moment can be caught while typing; but right after `F2`
+    /// opened the row of the marker under the playhead, `F2` keeps it open (`F2 F2` on a marker
+    /// names it, and the keys typed next must not go to the tag search, #303). With `held` (the
     /// key, not the button), a marker it adds grows into a range until `F2` comes up.
     fn add_marker_key(&mut self, position_ms: u64, held: bool) -> Task<Message> {
         let Some(markers) = self.file_workspace.markers() else {
@@ -299,6 +301,10 @@ impl FolderWorkspace {
         };
         let near = nearest(markers, position_ms).map(|m| m.guid.clone());
         if self.markers.is_editing() {
+            let open = self.markers.edit().map(|edit| edit.guid.clone());
+            if open.is_some() && self.markers.take_recently_opened() == open {
+                return Task::none();
+            }
             self.close_marker_row();
             return match near {
                 Some(_) => Task::none(),
@@ -311,7 +317,11 @@ impl FolderWorkspace {
             }
         }
         match near {
-            Some(Some(guid)) => self.open_marker_row(guid),
+            Some(Some(guid)) => {
+                let task = self.open_marker_row(guid.clone());
+                self.markers.opened_by_key(guid);
+                task
+            }
             Some(None) => Task::batch([
                 self.show_marker_list(),
                 Self::notice(&fl!("markers-read-only-notice")),
