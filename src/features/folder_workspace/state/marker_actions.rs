@@ -291,9 +291,10 @@ impl FolderWorkspace {
     /// `F2` / `📍`: add a marker at the playhead; or open the row of the marker it just added
     /// (`F2 F2`) or of the one under the playhead, to name it. With a row open, close it and
     /// add without opening, so the next moment can be caught while typing; but right after `F2`
-    /// opened the row of the marker under the playhead, `F2` on that marker keeps it open (`F2 F2` on a marker
-    /// names it, and the keys typed next must not go to the tag search, #303). With `held` (the
-    /// key, not the button), a marker it adds grows into a range until `F2` comes up.
+    /// opened the row of the marker under the playhead, `F2` on that marker keeps it open
+    /// (`F2 F2` on a marker names it, and the keys typed next must not go to the tag search,
+    /// #303). With `held` (the key, not the button), a marker it adds grows into a range until
+    /// `F2` comes up.
     fn add_marker_key(&mut self, position_ms: u64, held: bool) -> Task<Message> {
         let Some(markers) = self.file_workspace.markers() else {
             // The list says the file cannot hold markers: a key press never does nothing.
@@ -303,12 +304,15 @@ impl FolderWorkspace {
         if self.markers.is_editing() {
             // Kept open only while the playhead is still on the marker of the open row: moved
             // on, `F2` catches the next moment as before.
+            // The field takes the keys again: a click on 📍 took them away from it.
             let open = self.markers.edit().map(|edit| edit.guid.clone());
             if open.is_some()
                 && near.as_ref() == Some(&open)
                 && self.markers.take_recently_opened() == open
             {
-                return Task::none();
+                return operation::focus(iced::widget::Id::new(
+                    markers::view::MARKER_NAME_INPUT_ID,
+                ));
             }
             self.close_marker_row();
             return match near {

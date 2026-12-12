@@ -127,6 +127,7 @@ impl MarkersState {
 
     pub fn close(&mut self) {
         self.edit = None;
+        self.last_opened = None;
     }
 
     /// Apply an edit to the open row's name field; returns the open marker and its new name,
