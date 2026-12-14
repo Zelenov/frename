@@ -13,13 +13,31 @@ use xmp_toolkit::{XmpError, XmpMeta, XmpValue};
 
 use crate::markers::{Marker, MarkerColor};
 
-use super::xmp::{track_path, TRACKS, XMP_DM};
+use super::xmp::{track_path, xmp_text, TRACKS, XMP_DM};
 
 const COMMENT_TRACK_TYPE: &str = "Comment";
 /// Rate of a track frename creates: milliseconds, like the in/out marker.
 const NEW_TRACK_RATE: &str = "f1000";
 const MARKER_GUID_KEY: &str = "marker_guid";
 const COLOR_KEY_PREFIX: &str = "keywordExtDVAv1_";
+/// The cue point parameter of the marker's short id in the clip's description file (#388).
+const ID_KEY: &str = "frename_id";
+/// The cue point parameter that says an AI run made the marker: `ai`, or `ai-pause` for a pause
+/// (#680). Gone once the editor changes it.
+const BY_KEY: &str = "frename_by";
+const BY_AI: &str = "ai";
+const BY_AI_PAUSE: &str = "ai-pause";
+
+/// The `frename_by` a marker is written with: `None` for the editor's.
+fn by_value(marker: &Marker) -> Option<&'static str> {
+    if marker.is_ai_pause() {
+        Some(BY_AI_PAUSE)
+    } else if marker.ai {
+        Some(BY_AI)
+    } else {
+        None
+    }
+}
 
 /// A track's `frameRate`: `f<num>` or `f<num>s<den>` ticks per second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,7 +72,7 @@ impl Rate {
 }
 
 /// A GUID as compared: without the `xmp:id:` prefix some writers add, in lower case.
-fn normalize_guid(guid: &str) -> String {
+pub(crate) fn normalize_guid(guid: &str) -> String {
     let guid = guid.trim();
     guid.strip_prefix("xmp:id:")
         .unwrap_or(guid)
@@ -67,13 +85,7 @@ fn field(meta: &XmpMeta, path: &str, name: &str) -> Option<String> {
 }
 
 fn set_field(meta: &mut XmpMeta, path: &str, name: &str, value: &str) -> Result<(), XmpError> {
-    meta.set_struct_field(
-        XMP_DM,
-        path,
-        XMP_DM,
-        name,
-        &XmpValue::new(value.to_string()),
-    )
+    meta.set_struct_field(XMP_DM, path, XMP_DM, name, &XmpValue::new(xmp_text(value)))
 }
 
 /// Set a text field, or remove it when `value` is empty.
@@ -122,6 +134,47 @@ fn cue_params(meta: &XmpMeta, marker: &str) -> Vec<(usize, String, String)> {
         .collect()
 }
 
+/// The value of the marker's cue point parameter `key`, if it has one.
+fn param(meta: &XmpMeta, marker: &str, key: &str) -> Option<String> {
+    cue_params(meta, marker)
+        .into_iter()
+        .find(|(_, k, _)| k == key)
+        .map(|(_, _, value)| value)
+}
+
+/// Set the marker's cue point parameter `key` to `value`, adding it when it has none; `None`
+/// removes it (and the parameter list, when that leaves it empty).
+fn set_param(
+    meta: &mut XmpMeta,
+    marker: &str,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), XmpError> {
+    let existing = cue_params(meta, marker)
+        .into_iter()
+        .find(|(_, k, _)| k == key)
+        .map(|(i, _, _)| i);
+    match (existing, value) {
+        (Some(index), Some(value)) => {
+            let item = format!("{}[{index}]", params_path(marker));
+            set_field(meta, &item, "value", value)
+        }
+        (None, Some(value)) => append_param(meta, marker, key, value),
+        (Some(index), None) => remove_param(meta, marker, index),
+        (None, None) => Ok(()),
+    }
+}
+
+/// Remove the marker's cue point parameter at `index`, and the list when it is left empty.
+fn remove_param(meta: &mut XmpMeta, marker: &str, index: usize) -> Result<(), XmpError> {
+    let params = params_path(marker);
+    meta.delete_array_item(XMP_DM, &params, index as i32)?;
+    if meta.array_len(XMP_DM, &params) == 0 {
+        meta.delete_struct_field(XMP_DM, marker, XMP_DM, "cuePointParams")?;
+    }
+    Ok(())
+}
+
 fn color_param(meta: &XmpMeta, marker: &str) -> Option<(usize, String)> {
     cue_params(meta, marker)
         .into_iter()
@@ -162,8 +215,20 @@ fn read_marker(meta: &XmpMeta, marker: &str, rate: Rate) -> Marker {
             .and_then(|v| v.trim().parse::<i64>().ok())
             .map_or(0, |v| u64::try_from(v).unwrap_or(0))
     };
+    let color = color_of(meta, marker);
+    let id = param(meta, marker, ID_KEY).map(|id| id.trim().to_ascii_lowercase());
+    // Described before ids were kept: an AI run wrote its markers white, with no parameter.
+    // The AI's while it is still white: a marker recolored elsewhere (in Premiere, which keeps
+    // the parameter) is the editor's, as a color always kept a marker from a new run.
+    // A pause is the AI's while it keeps the pause color (#680).
+    let by = param(meta, marker, BY_KEY);
+    let by = by.as_deref().map(str::trim);
+    let ai = (color == crate::markers::AI_MARKER_COLOR && (id.is_none() || by == Some(BY_AI)))
+        || (color == crate::markers::PAUSE_MARKER_COLOR && by == Some(BY_AI_PAUSE));
     Marker {
         guid: guid_of(meta, marker).map(|g| g.trim().to_string()),
+        id: id.filter(|id| clipscribe::describe_file::is_short_id(id)),
+        ai,
         start_ms: rate.to_ms(ticks("startTime")),
         duration_ms: rate.to_ms(ticks("duration")),
         name: field(meta, marker, "name").unwrap_or_default(),
@@ -171,7 +236,7 @@ fn read_marker(meta: &XmpMeta, marker: &str, rate: Rate) -> Marker {
             .unwrap_or_default()
             .replace("\r\n", "\n")
             .replace('\r', "\n"),
-        color: color_of(meta, marker),
+        color,
     }
 }
 
@@ -289,16 +354,28 @@ fn update_marker(
         }
         changed = true;
     }
-    if current.name != marker.name {
+    if current.name != xmp_text(&marker.name) {
         set_or_remove(meta, path, "name", &marker.name)?;
         changed = true;
     }
-    if current.comment != marker.comment {
+    if current.comment != xmp_text(&marker.comment) {
         set_or_remove(meta, path, "comment", &marker.comment.replace('\n', "\r"))?;
         changed = true;
     }
     if current.color != marker.color {
         set_color(meta, path, marker.color)?;
+        changed = true;
+    }
+    // The parameters as stored, not as read: a legacy AI marker reads as AI without them.
+    let stored_id = param(meta, path, ID_KEY);
+    if marker.id.is_some() && stored_id != marker.id {
+        set_param(meta, path, ID_KEY, marker.id.as_deref())?;
+        changed = true;
+    }
+    let stored_by = param(meta, path, BY_KEY);
+    let by = by_value(marker);
+    if marker.id.is_some() && stored_by.as_deref().map(str::trim) != by {
+        set_param(meta, path, BY_KEY, by)?;
         changed = true;
     }
     Ok(changed)
@@ -353,6 +430,12 @@ fn append_marker(
     let guid = marker.guid.clone().unwrap_or_default();
     set_field(meta, &path, "guid", &guid)?;
     append_param(meta, &path, MARKER_GUID_KEY, &guid)?;
+    if let Some(id) = &marker.id {
+        append_param(meta, &path, ID_KEY, id)?;
+        if let Some(by) = by_value(marker) {
+            append_param(meta, &path, BY_KEY, by)?;
+        }
+    }
     set_color(meta, &path, marker.color)
 }
 
@@ -373,11 +456,7 @@ fn set_color(meta: &mut XmpMeta, marker: &str, color: MarkerColor) -> Result<(),
     let existing = color_param(meta, marker);
     let Some(value) = color.value() else {
         if let Some((index, _)) = existing {
-            let params = params_path(marker);
-            meta.delete_array_item(XMP_DM, &params, index as i32)?;
-            if meta.array_len(XMP_DM, &params) == 0 {
-                meta.delete_struct_field(XMP_DM, marker, XMP_DM, "cuePointParams")?;
-            }
+            remove_param(meta, marker, index)?;
         }
         return Ok(());
     };
@@ -403,6 +482,75 @@ fn set_color(meta: &mut XmpMeta, marker: &str, color: MarkerColor) -> Result<(),
 mod tests {
     use super::*;
     use std::str::FromStr;
+
+    /// #440: a marker holding a NUL, saved once, is not written again unchanged: it is compared
+    /// as stored, with a space for the NUL.
+    #[test]
+    fn a_marker_with_a_nul_saved_once_is_not_written_again() {
+        let mut meta = XmpMeta::new().expect("meta");
+        let mut marker = Marker::new(1_000);
+        marker.guid = Some("c19c0922-775d-465c-917b-6a7c3a5c0902".to_string());
+        marker.name = "Лев\0рычит".to_string();
+        marker.comment = "крупный\0план".to_string();
+        let known = HashSet::new();
+        assert!(apply_markers(&mut meta, &[marker.clone()], &known).expect("first"));
+        assert!(!apply_markers(&mut meta, &[marker], &known).expect("again"));
+    }
+
+    /// #680: an AI pause is written with `frename_by` = `ai-pause` and reads back as the AI's
+    /// pause; once the editor changes it, or a white AI marker is recolored to the pause colour
+    /// in Premiere (which keeps the parameters), it is the editor's.
+    #[test]
+    fn a_pause_reads_back_as_the_ais_until_it_is_changed() {
+        let mut meta = XmpMeta::new().expect("meta");
+        let mut pause = Marker::new(8_000);
+        pause.duration_ms = 3_500;
+        pause.name = "Pause".to_string();
+        pause.color = crate::markers::PAUSE_MARKER_COLOR;
+        pause.ai = true;
+        let mut beat = Marker::new(2_000);
+        beat.name = "Beat".to_string();
+        beat.color = crate::markers::AI_MARKER_COLOR;
+        beat.ai = true;
+        let none = HashSet::new();
+        assert!(apply_markers(&mut meta, &[beat.clone(), pause.clone()], &none).expect("new"));
+        let meta_read = reparse(&meta);
+        let read = markers_of(&meta_read);
+        assert_eq!(read, [beat.clone(), pause.clone()]);
+        assert!(read[1].is_ai_pause() && !read[0].is_ai_pause());
+        let pause_path = marker_path(1, 2);
+        assert_eq!(
+            param(&meta_read, &pause_path, BY_KEY).as_deref(),
+            Some(BY_AI_PAUSE)
+        );
+
+        // Premiere recolors the beat to the pause colour and keeps `frename_by` = `ai`.
+        let mut meta = meta_read;
+        set_color(
+            &mut meta,
+            &marker_path(1, 1),
+            crate::markers::PAUSE_MARKER_COLOR,
+        )
+        .expect("recolor");
+        let read = markers_of(&reparse(&meta));
+        assert!(
+            !read[0].ai,
+            "a recolored beat is the editor's: {:?}",
+            read[0]
+        );
+
+        // The editor renames the pause: it is theirs, written without `frename_by`.
+        let mut edited = read.clone();
+        edited[1].name = "Cut here".to_string();
+        edited[1].ai = false;
+        let known = guids(&read);
+        assert!(apply_markers(&mut meta, &edited, &known).expect("edit"));
+        let meta = reparse(&meta);
+        assert_eq!(param(&meta, &marker_path(1, 2), BY_KEY), None);
+        let read = markers_of(&meta);
+        assert!(!read[1].ai && !read[1].is_ai_pause());
+        assert_eq!(read[1].color, crate::markers::PAUSE_MARKER_COLOR);
+    }
 
     /// The research sample: what Premiere writes, `parseType="Resource"` form.
     const PREMIERE: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">

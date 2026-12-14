@@ -15,7 +15,7 @@ members = [".", "crates/frename-core"]
 frename-core = { path = "crates/frename-core" }
 # Describing clips with Claude: frames and subtitles in, a summary and key moments out.
 # Pinned to a commit of Zelenov/clipscribe; the library with frames, without its command line.
-clipscribe = { git = "https://github.com/Zelenov/clipscribe", rev = "d3b3b865306c132e3fc7787145ae4aedd4cb35e8", default-features = false, features = ["frames"] }
+clipscribe = { git = "https://github.com/Zelenov/clipscribe", rev = "36b82e07808725ede0e3fa0923389f031cd32525", default-features = false, features = ["frames"] }
 
 # GUI framework - Iced for cross-platform GUI
 iced = { version = "0.14", features = ["tokio", "image", "svg"] }
@@ -62,12 +62,29 @@ ureq = { version = "3", default-features = false }
 dirs = "6"
 
 # Subtitles from speech (Soniox), as a library: no command line parts.
-sonisub = { version = "0.3", default-features = false }
-# sonisub's errors, and its progress bars: frename hands it a hidden one (same version as sonisub).
+sonisub = { version = "0.9", default-features = false }
+# sonisub's errors, and its progress bars: frename hands it a hidden one and reads its progress through the callback (same version as sonisub).
 anyhow = "1"
 indicatif = "0.18"
+# Measure body text against the bundled Inter, to cut a line with "…" where it really ends (#391);
+# also reads the glyph coverage of the bundled CJK fonts in a test.
+ttf-parser = "0.25"
+# Which characters draw as colour emoji, to measure a clip name of them in mono (#544); already
+# in the tree through iced's text shaping.
+unicode-properties = { version = "0.1", default-features = false, features = ["emoji"] }
+# Cut text with "…" between whole characters as the reader sees them, never inside a flag or an
+# emoji sequence (#568), also a notice's text and a batch failure reason (#580); already in the
+# tree through iced.
+unicode-segmentation = "1"
+
+[features]
+# The Microsoft Store build (packaging/windows/build-msix.ps1): the Store installs and updates
+# frename, so Velopack's hooks and self-update are off and data lives in %LocalAppData%\frename-store.
+store = []
 
 [dev-dependencies]
+# Test helpers of the core (`frename_core::test_support`), not in release builds.
+frename-core = { path = "crates/frename-core", features = ["test-support"] }
 # Parse the .ftl files in the translation tests
 fluent-syntax = "0.12"
 fluent-bundle = "0.16"

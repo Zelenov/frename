@@ -4,11 +4,11 @@
 
 use std::path::Path;
 
-use frename_core::FileTagger;
+use frename_core::{FileTagger, MarkersError};
 use iced::Element;
 
 use super::super::page::{self, Change};
-use super::super::ItemResult;
+use super::super::{ItemResult, ItemStatus};
 use crate::ui::{form, layout};
 
 /// The log is always English, unlike the UI text `label()` returns.
@@ -117,19 +117,98 @@ impl Options {
     }
 }
 
-/// Convert the file at `path` in `direction`.
+/// Convert the file at `path` in `direction`. Either way, markers the clip already has on the
+/// same moment are merged into one.
 pub fn run(direction: Direction, path: &Path) -> ItemResult {
+    // Both ways also merge markers the clip already has on one moment; the report says how many.
     let outcome = match direction {
-        Direction::CommentToMarkers => FileTagger::comment_to_markers(path),
-        Direction::MarkersToComment => FileTagger::markers_to_comment(path),
+        Direction::CommentToMarkers => FileTagger::comment_to_markers_reporting(path),
+        Direction::MarkersToComment => FileTagger::markers_to_comment_reporting(path),
     };
     match outcome {
-        Ok(outcome) => super::item_result(outcome),
+        Ok((outcome, merged)) => {
+            let mut result = super::item_result(outcome);
+            if merged > 0 && result.status == ItemStatus::Done {
+                result.reason = Some(fl!("batch-markers-merged", count = merged));
+            }
+            result
+        }
         // The format cannot hold markers, the file is damaged, or the write failed (it is
         // read-only or open in Premiere): the comment is left as it was.
         Err(error) => {
             log::warn!("{LOG_LABEL}: {path:?} not changed: {error}");
-            ItemResult::failed(error.to_string())
+            ItemResult::failed(why_not_changed(&error))
+        }
+    }
+}
+
+/// Why the markers of a file were not changed, in the user's language (#525). A failed write
+/// says what is likely; the system's own text goes to the log.
+fn why_not_changed(error: &MarkersError) -> String {
+    match error {
+        MarkersError::CannotHoldMarkers => fl!("batch-export-markers-cannot-hold"),
+        MarkersError::Damaged => fl!("batch-markers-damaged"),
+        MarkersError::WriteFailed(_) => fl!("batch-markers-in-use"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    /// #525: a clip whose markers cannot change says why in the user's language.
+    #[test]
+    fn why_not_changed_reads_from_the_translation_files() {
+        assert_eq!(
+            why_not_changed(&MarkersError::CannotHoldMarkers),
+            fl!("batch-export-markers-cannot-hold")
+        );
+        assert_eq!(
+            why_not_changed(&MarkersError::Damaged),
+            fl!("batch-markers-damaged")
+        );
+        assert_eq!(
+            why_not_changed(&MarkersError::WriteFailed("Access is denied.".into())),
+            fl!("batch-markers-in-use")
+        );
+    }
+
+    fn clip_with_duplicates(name: &str) -> std::path::PathBuf {
+        let dir = frename_core::test_support::fresh_dir(name);
+        let file = dir.join("clip.mov");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("crates/frename-core/tests/fixtures/tiny.mov");
+        std::fs::copy(fixture, &file).expect("copy fixture");
+        let marker = |name: &str| {
+            let mut m = frename_core::Marker::new(5_000);
+            m.name = name.to_string();
+            m
+        };
+        FileTagger::save_markers(
+            &file,
+            &[marker("Lion"), marker("Lion roars")],
+            &HashSet::new(),
+        )
+        .expect("markers");
+        file
+    }
+
+    /// Issue #145: a file whose duplicates were merged says how many in the result.
+    #[test]
+    fn a_file_whose_duplicate_markers_were_merged_says_so() {
+        for direction in [Direction::MarkersToComment, Direction::CommentToMarkers] {
+            let file = clip_with_duplicates(direction.as_str());
+            let result = run(direction, &file);
+            assert_eq!(result.status, ItemStatus::Done, "{direction:?}");
+            assert_eq!(
+                result.reason.as_deref(),
+                Some("1 duplicate marker merged"),
+                "{direction:?}"
+            );
+            assert_eq!(FileTagger::load_markers(&file).map(|m| m.len()), Some(1));
+            let _ = std::fs::remove_dir_all(file.parent().expect("folder"));
         }
     }
 }

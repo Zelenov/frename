@@ -36,7 +36,15 @@ pub fn checkbox<'a, M>(label: impl IntoFragment<'a>, checked: bool) -> Checkbox<
         .spacing(SPACE_S)
         .text_size(TEXT_BODY)
         .text_line_height(LINE)
-        .font(FONT)
+        .font(font())
+        .style(style::checkbox)
+}
+
+/// A checkbox without a label: just the box, [`CHECK_SIZE`] wide. A label of `""` would still
+/// add the label's gap after the box and push it off centre in a column (#682).
+pub fn check_box<'a, M>(checked: bool) -> Checkbox<'a, M> {
+    iced_checkbox(checked)
+        .size(CHECK_SIZE)
         .style(style::checkbox)
 }
 
@@ -67,7 +75,7 @@ where
         .spacing(SPACE_S)
         .text_size(TEXT_BODY)
         .text_line_height(LINE)
-        .font(FONT)
+        .font(font())
         .style(style::radio);
     let Some(description) = description else {
         return choice.into();
@@ -95,8 +103,25 @@ pub fn text_field<'a, M: Clone + 'a>(placeholder: &str, value: &str) -> TextInpu
         .size(TEXT_BODY)
         .line_height(LINE)
         .padding(FIELD_PADDING)
-        .font(FONT)
+        .font(font())
         .style(style::text_input)
+}
+
+/// Lines a notes editor shows before it scrolls.
+const NOTES_MIN_HEIGHT: f32 = 4.0 * LINE_BODY + 2.0 * CONTROL_PADDING_Y;
+
+/// A multi-line field for free text (the notes for the AI): a few lines high, in the text
+/// field's look. The caller adds `on_action`.
+pub fn text_area<'a, M: Clone + 'a>(
+    content: &'a iced::widget::text_editor::Content,
+    placeholder: &str,
+) -> iced::widget::TextEditor<'a, iced::advanced::text::highlighter::PlainText, M> {
+    iced::widget::text_editor(content)
+        .placeholder(placeholder.to_string())
+        .size(TEXT_BODY)
+        .padding(FIELD_PADDING)
+        .min_height(NOTES_MIN_HEIGHT)
+        .style(style::text_editor)
 }
 
 /// A text field whose edge is red: its value was refused, the reason is under it (§8.6).
@@ -105,7 +130,7 @@ pub fn invalid_text_field<'a, M: Clone + 'a>(placeholder: &str, value: &str) -> 
 }
 
 /// Room at a search field's ends for the icon inside it: 8 + 16 + 6.
-const SEARCH_ICON_ROOM: f32 = SPACE_S + ICON_M + SPACE_TIGHT;
+pub const SEARCH_ICON_ROOM: f32 = SPACE_S + ICON_M + SPACE_TIGHT;
 
 /// A search field (§8.6): `search` inside on the left, and `x` "Clear" on the right while it
 /// has text. The caller adds `on_input`, `on_submit` and an id to the field it is given back
@@ -149,6 +174,13 @@ pub fn search_field<'a, M: Clone + 'a>(
     layers.into()
 }
 
+/// The width an option's text has in a [`dropdown`] `width` px wide (the field and its menu):
+/// the field's padding and the arrow at its end taken off, so a label cut to it with
+/// `text::fit_body` ends in "…" before the arrow (#400).
+pub fn dropdown_text_room(width: f32) -> f32 {
+    width - FIELD_PADDING.left - FIELD_PADDING.right - TEXT_BODY - SPACE_TIGHT
+}
+
 /// A dropdown of `options` (§8.7).
 pub fn dropdown<'a, T, L, V, M>(
     options: L,
@@ -165,7 +197,7 @@ where
         .text_size(TEXT_BODY)
         .text_line_height(LINE)
         .padding(FIELD_PADDING)
-        .font(FONT)
+        .font(font())
         .style(style::pick_list)
         .menu_style(style::menu)
 }

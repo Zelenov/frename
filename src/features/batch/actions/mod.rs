@@ -10,9 +10,11 @@
 //! runs over ([`Actions::job_files`]), as "Describe with AI" does.
 
 pub mod describe_ai;
+mod export_markers;
 mod fix_tags;
 pub mod generate_subtitles;
 mod markers_comment;
+pub mod pipeline;
 pub use markers_comment::Direction as MarkersDirection;
 mod move_comments;
 mod move_in_out;
@@ -27,7 +29,6 @@ use std::sync::atomic::AtomicBool;
 use clipscribe::AiUsage;
 use clipscribe::Model;
 use frename_core::ai::key::ApiKey;
-use frename_core::ai::ledger::SpendSummary;
 use frename_core::{
     CommentStorage, File, FileId, FileSnapshot, FileTagger, FolderInfo, InOutStorage, MoveOutcome,
 };
@@ -42,6 +43,7 @@ pub enum Action {
     MoveComments,
     MoveInOut,
     MarkersComment,
+    ExportMarkers,
     Rotate,
     TagCommented,
     FixTags,
@@ -49,14 +51,17 @@ pub enum Action {
     ReloadFiles,
     DescribeAi,
     GenerateSubtitles,
+    /// Subtitles, then the description, over many clips under one cap (#17).
+    PrepareClips,
 }
 
 impl Action {
     /// Every action, in list order.
-    pub const ALL: [Action; 10] = [
+    pub const ALL: [Action; 12] = [
         Action::MoveComments,
         Action::MoveInOut,
         Action::MarkersComment,
+        Action::ExportMarkers,
         Action::Rotate,
         Action::TagCommented,
         Action::FixTags,
@@ -64,6 +69,7 @@ impl Action {
         Action::ReloadFiles,
         Action::DescribeAi,
         Action::GenerateSubtitles,
+        Action::PrepareClips,
     ];
 
     pub fn label(self) -> String {
@@ -71,6 +77,7 @@ impl Action {
             Self::MoveComments => move_comments::label(),
             Self::MoveInOut => move_in_out::label(),
             Self::MarkersComment => markers_comment::label(),
+            Self::ExportMarkers => export_markers::label(),
             Self::Rotate => rotate::label(),
             Self::TagCommented => tag_commented::label(),
             Self::FixTags => fix_tags::label(),
@@ -78,13 +85,14 @@ impl Action {
             Self::ReloadFiles => reload_files::label(),
             Self::DescribeAi => describe_ai::label(),
             Self::GenerateSubtitles => generate_subtitles::label(),
+            Self::PrepareClips => pipeline::label(),
         }
     }
 
     /// The paid service the action bills, when it is one.
     pub fn service(self) -> Option<ApiKey> {
         match self {
-            Self::DescribeAi => Some(ApiKey::Anthropic),
+            // Billed by the company of the model chosen: see `Operation::ai_model`.
             Self::GenerateSubtitles => Some(ApiKey::Soniox),
             _ => None,
         }
@@ -96,6 +104,7 @@ impl Action {
             Self::MoveComments => "Move comments",
             Self::MoveInOut => "In/out points: comment <-> video",
             Self::MarkersComment => "Markers <-> comment",
+            Self::ExportMarkers => "Export markers to text",
             Self::Rotate => "Rotate videos",
             Self::TagCommented => "Tag commented videos",
             Self::FixTags => "Fix tags by priority",
@@ -103,19 +112,22 @@ impl Action {
             Self::ReloadFiles => "Reset cache and reload",
             Self::DescribeAi => "Describe with AI",
             Self::GenerateSubtitles => "Generate subtitles",
+            Self::PrepareClips => "Prepare clips",
         }
     }
 
     /// The group of the action list it is under.
     pub fn group(self) -> Group {
         match self {
-            Self::MoveComments | Self::MoveInOut | Self::MarkersComment => Group::MoveBetweenPlaces,
+            Self::MoveComments | Self::MoveInOut | Self::MarkersComment | Self::ExportMarkers => {
+                Group::MoveBetweenPlaces
+            }
             Self::Rotate
             | Self::TagCommented
             | Self::FixTags
             | Self::RespaceTags
             | Self::ReloadFiles => Group::FixFiles,
-            Self::DescribeAi | Self::GenerateSubtitles => Group::PaidServices,
+            Self::DescribeAi | Self::GenerateSubtitles | Self::PrepareClips => Group::PaidServices,
         }
     }
 
@@ -125,6 +137,7 @@ impl Action {
             Self::MoveComments => Icon::MessageSquareText,
             Self::MoveInOut => Icon::Scissors,
             Self::MarkersComment => Icon::MapPin,
+            Self::ExportMarkers => Icon::FileText,
             Self::Rotate => Icon::RotateCw,
             Self::TagCommented => Icon::Tag,
             Self::FixTags => Icon::ListOrdered,
@@ -132,6 +145,7 @@ impl Action {
             Self::ReloadFiles => Icon::RotateCcw,
             Self::DescribeAi => Icon::Sparkles,
             Self::GenerateSubtitles => Icon::Captions,
+            Self::PrepareClips => Icon::Clapperboard,
         }
     }
 
@@ -146,12 +160,13 @@ impl Action {
             Self::MoveComments => fl!("batch-run-move-comments", count = count),
             Self::MoveInOut => fl!("batch-run-move-in-out", count = count),
             Self::MarkersComment => fl!("batch-run-convert", count = count),
+            Self::ExportMarkers => fl!("batch-run-export-markers", count = count),
             Self::Rotate => fl!("batch-run-rotate", count = count),
             Self::TagCommented => fl!("batch-run-tag", count = count),
             Self::FixTags => fl!("batch-run-fix-tags", count = count),
             Self::RespaceTags => fl!("batch-run-rename", count = count),
             Self::ReloadFiles => fl!("batch-run-reload", count = count),
-            Self::DescribeAi | Self::GenerateSubtitles => self.label(),
+            Self::DescribeAi | Self::GenerateSubtitles | Self::PrepareClips => self.label(),
         }
     }
 
@@ -171,6 +186,7 @@ impl Action {
             Self::MoveComments => "move_comments",
             Self::MoveInOut => "move_in_out",
             Self::MarkersComment => "markers_comment",
+            Self::ExportMarkers => "export_markers",
             Self::Rotate => "rotate",
             Self::TagCommented => "tag_commented",
             Self::FixTags => "fix_tags",
@@ -178,6 +194,7 @@ impl Action {
             Self::ReloadFiles => "reload_files",
             Self::DescribeAi => "describe_ai",
             Self::GenerateSubtitles => "generate_subtitles",
+            Self::PrepareClips => "prepare_clips",
         }
     }
 
@@ -218,6 +235,8 @@ pub enum Operation {
     MoveComments(CommentStorage),
     MoveInOut(InOutStorage),
     MarkersComment(markers_comment::Direction),
+    /// Write each clip's markers as `clip.markers.txt`.
+    ExportMarkers(export_markers::Run),
     /// Turn each video by changing its rotation flag.
     Rotate(rotate::Turn),
     TagCommented,
@@ -229,6 +248,8 @@ pub enum Operation {
     DescribeAi(describe_ai::Run),
     /// Transcribe each video with Soniox into `clip.srt`.
     GenerateSubtitles(generate_subtitles::Run),
+    /// Subtitles, then the description, of each clip (#17).
+    PrepareClips(pipeline::Run),
 }
 
 impl Operation {
@@ -239,20 +260,25 @@ impl Operation {
             Self::MoveComments(to) => move_comments::run(*to, path),
             Self::MoveInOut(to) => move_in_out::run(*to, path),
             Self::MarkersComment(direction) => markers_comment::run(*direction, path),
+            Self::ExportMarkers(job) => export_markers::run(job, path),
             Self::Rotate(turn) => rotate::run(*turn, path),
             Self::TagCommented => tag_commented::run(path),
             Self::FixTags => fix_tags::run(path),
             Self::RespaceTags => tag_spacing::run(path),
             Self::ReloadFiles => reload_files::run(path),
-            Self::DescribeAi(options) => {
-                let mut result = describe_ai::run(*options, path, cancel, progress);
-                // What the requests cost, at the model's prices, for the spend ledger.
-                result.spend = result
-                    .usage
-                    .map(|usage| (ApiKey::Anthropic, options.model().cost_usd(usage)));
-                result
-            }
+            Self::DescribeAi(options) => describe_ai::run(options, path, cancel, progress),
             Self::GenerateSubtitles(run) => generate_subtitles::run(run, path, cancel, progress),
+            Self::PrepareClips(run) => pipeline::run(run, path, cancel, progress),
+        }
+    }
+
+    /// A clip the job has not reached was renamed while the job runs: what the action keeps by
+    /// the clip's path follows it.
+    pub fn path_changed(&self, old: &Path, new: &Path) {
+        match self {
+            Self::GenerateSubtitles(run) => run.path_changed(old, new),
+            Self::PrepareClips(run) => run.path_changed(old, new),
+            _ => {}
         }
     }
 
@@ -260,6 +286,7 @@ impl Operation {
     pub fn report(&self) -> Option<String> {
         match self {
             Self::GenerateSubtitles(run) => run.report(),
+            Self::PrepareClips(run) => run.report(),
             _ => None,
         }
     }
@@ -268,6 +295,7 @@ impl Operation {
     pub fn log_report(&self) -> Option<String> {
         match self {
             Self::GenerateSubtitles(run) => run.log_report(),
+            Self::PrepareClips(run) => run.log_report(),
             _ => None,
         }
     }
@@ -276,6 +304,7 @@ impl Operation {
     pub fn ai_model(&self) -> Model {
         match self {
             Self::DescribeAi(run) => run.model(),
+            Self::PrepareClips(run) => run.description().map_or_else(Model::default, |d| d.model()),
             _ => Model::default(),
         }
     }
@@ -286,6 +315,7 @@ impl Operation {
             Self::MoveComments(_) => Action::MoveComments,
             Self::MoveInOut(_) => Action::MoveInOut,
             Self::MarkersComment(_) => Action::MarkersComment,
+            Self::ExportMarkers(_) => Action::ExportMarkers,
             Self::Rotate(_) => Action::Rotate,
             Self::TagCommented => Action::TagCommented,
             Self::FixTags => Action::FixTags,
@@ -293,6 +323,7 @@ impl Operation {
             Self::ReloadFiles => Action::ReloadFiles,
             Self::DescribeAi(_) => Action::DescribeAi,
             Self::GenerateSubtitles(_) => Action::GenerateSubtitles,
+            Self::PrepareClips(_) => Action::PrepareClips,
         }
     }
 }
@@ -306,6 +337,10 @@ pub enum ActionMessage {
     Rotate(rotate::Message),
     DescribeAi(describe_ai::Message),
     GenerateSubtitles(generate_subtitles::Message),
+    PrepareClips(pipeline::Message),
+    /// Check the clips the last Prepare clips run of this folder left undone. Handled by the
+    /// workspace, which owns the files.
+    CheckLeft,
     /// Open the settings window, where an action's global settings live (e.g. the commented
     /// tag). Handled by the app, which owns the windows.
     OpenSettings,
@@ -319,13 +354,6 @@ pub enum ActionMessage {
     /// Have the settings read whether a Soniox key is saved; the answer comes back as
     /// `GenerateSubtitles(KeyState)`. Handled by the app.
     ReadSonioxKeyState,
-    /// Open the page where a paid service's credit is added. Handled by the workspace.
-    OpenBilling(ApiKey),
-    /// Read the spend ledger again (a top-up was recorded); the answer comes back as
-    /// `CreditRead`. Handled by the workspace.
-    RefreshCredit,
-    /// What a service cost and what is probably left, read from the ledger.
-    CreditRead(ApiKey, SpendSummary),
 }
 
 impl ActionMessage {
@@ -333,12 +361,11 @@ impl ActionMessage {
     pub fn applies_while_running(&self) -> bool {
         match self {
             Self::GenerateSubtitles(message) => message.applies_while_running(),
-            Self::CreditRead(..) => true,
             _ => matches!(
                 self,
                 Self::DescribeAi(
                     describe_ai::Message::Probed(_)
-                        | describe_ai::Message::KeyState(_)
+                        | describe_ai::Message::KeyState(..)
                         | describe_ai::Message::SetLanguage(_)
                         | describe_ai::Message::SetModel(_)
                 )
@@ -356,34 +383,27 @@ pub struct Actions {
     rotate: rotate::Options,
     describe_ai: describe_ai::Options,
     generate_subtitles: generate_subtitles::Options,
-    /// What each paid service cost and what is probably left of it.
-    credit: Credit,
-}
-
-/// What each paid service cost and what is probably left of it, from the spend ledger.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Credit {
-    anthropic: SpendSummary,
-    soniox: SpendSummary,
-}
-
-impl Credit {
-    pub fn of(&self, service: ApiKey) -> SpendSummary {
-        match service {
-            ApiKey::Anthropic => self.anthropic,
-            ApiKey::Soniox => self.soniox,
-        }
-    }
-
-    fn set(&mut self, service: ApiKey, summary: SpendSummary) {
-        match service {
-            ApiKey::Anthropic => self.anthropic = summary,
-            ApiKey::Soniox => self.soniox = summary,
-        }
-    }
+    pipeline: pipeline::Options,
+    /// How many of the clips Prepare clips left are in the open folder (set by the workspace).
+    prepare_left_found: usize,
 }
 
 impl Actions {
+    /// The open folder's own tags, which "Describe with AI" may suggest from.
+    pub fn set_folder_tags(&mut self, tags: Vec<String>) {
+        self.describe_ai.set_folder_tags(tags);
+    }
+
+    /// The folder's notes for the AI (#310), which every request of an AI action carries.
+    pub fn ai_notes(&self) -> String {
+        self.describe_ai.folder_notes()
+    }
+
+    /// The next "Describe with AI" run is a "Suggest tags" of the open clip (#250).
+    pub fn request_tags(&mut self, on: bool) {
+        self.describe_ai.request_tags(on);
+    }
+
     pub fn update(&mut self, message: ActionMessage) {
         match message {
             ActionMessage::MoveComments(message) => self.move_comments.update(message),
@@ -392,15 +412,30 @@ impl Actions {
             ActionMessage::Rotate(message) => self.rotate.update(message),
             ActionMessage::DescribeAi(message) => self.describe_ai.update(message),
             ActionMessage::GenerateSubtitles(message) => self.generate_subtitles.update(message),
-            ActionMessage::OpenSettings
+            ActionMessage::PrepareClips(message) => self.pipeline.update(message),
+            ActionMessage::CheckLeft
+            | ActionMessage::OpenSettings
             | ActionMessage::OpenAiSettings
             | ActionMessage::ReadKeyState
             | ActionMessage::OpenSubtitleSettings
-            | ActionMessage::ReadSonioxKeyState
-            | ActionMessage::OpenBilling(_)
-            | ActionMessage::RefreshCredit => {}
-            ActionMessage::CreditRead(service, summary) => self.credit.set(service, summary),
+            | ActionMessage::ReadSonioxKeyState => {}
         }
+    }
+
+    /// Whether the settings said no key is saved for the chosen model's provider
+    /// ("Describe with AI", on a marker too).
+    pub fn ai_key_missing(&self) -> bool {
+        self.describe_ai.key_missing()
+    }
+
+    /// The company of the model chosen for "Describe with AI", by name.
+    pub fn ai_provider_label(&self) -> &'static str {
+        self.describe_ai.provider_label()
+    }
+
+    /// The model and language of "Describe with AI", which describing a marker uses too.
+    pub fn ai_model_and_language(&self) -> (Model, clipscribe::SummaryLanguage) {
+        self.describe_ai.model_and_language()
     }
 
     pub(super) fn describe_ai_mut(&mut self) -> &mut describe_ai::Options {
@@ -417,13 +452,15 @@ impl Actions {
             Operation::MoveComments(to) => self.move_comments.prepare(to),
             Operation::MoveInOut(to) => self.move_in_out.prepare(to),
             Operation::MarkersComment(direction) => self.markers_comment.prepare(direction),
-            Operation::Rotate(_)
+            Operation::ExportMarkers(_)
+            | Operation::Rotate(_)
             | Operation::TagCommented
             | Operation::FixTags
             | Operation::RespaceTags
             | Operation::ReloadFiles
             | Operation::DescribeAi(_)
-            | Operation::GenerateSubtitles(_) => {}
+            | Operation::GenerateSubtitles(_)
+            | Operation::PrepareClips(_) => {}
         }
     }
 
@@ -433,6 +470,7 @@ impl Actions {
             Action::MoveComments => Some(self.move_comments.operation()),
             Action::MoveInOut => Some(self.move_in_out.operation()),
             Action::MarkersComment => Some(self.markers_comment.operation()),
+            Action::ExportMarkers => Some(Operation::ExportMarkers(export_markers::Run::default())),
             Action::Rotate => Some(self.rotate.operation()),
             Action::TagCommented => tag_commented::operation(),
             Action::FixTags => Some(Operation::FixTags),
@@ -440,7 +478,114 @@ impl Actions {
             Action::ReloadFiles => Some(Operation::ReloadFiles),
             Action::DescribeAi => Some(self.describe_ai.operation()),
             Action::GenerateSubtitles => self.generate_subtitles.operation(),
+            Action::PrepareClips => {
+                let cap = self.pipeline.cap().ok()?;
+                // The subtitles step is on but its plan is not in (a run again starts before it
+                // is): not now, rather than a run that quietly leaves the subtitles out.
+                let subtitles = if self.pipeline.subtitles() {
+                    self.generate_subtitles.step_run()?
+                } else {
+                    None
+                };
+                // Never redoes, whatever the Describe with AI panel remembers: a run again costs
+                // nothing for what is done.
+                let description = self
+                    .pipeline
+                    .description()
+                    .then(|| self.describe_ai.run_with(false));
+                (subtitles.is_some() || description.is_some()).then(|| {
+                    Operation::PrepareClips(pipeline::Run::new(
+                        subtitles,
+                        description,
+                        cap,
+                        Some(pipeline::cache_dir_in(&frename_core::app_data_dir())),
+                    ))
+                })
+            }
         }
+    }
+
+    /// Whether `action` can start on `checked` now. Only the paid actions that a single clip can
+    /// start have a say; the rest are ready as soon as something is checked.
+    pub fn readiness(&self, action: Action, checked: &[&File]) -> Readiness {
+        match action {
+            Action::DescribeAi => self.describe_ai.readiness(checked),
+            Action::GenerateSubtitles => self.generate_subtitles.readiness(checked),
+            Action::PrepareClips => pipeline::readiness(self.prepare_plan(checked)),
+            _ if checked.is_empty() => Readiness::Waiting,
+            _ => match self.operation(action) {
+                Some(_) => Readiness::Ready,
+                None => Readiness::Waiting,
+            },
+        }
+    }
+
+    /// What the steps of Prepare clips say for `checked`, together.
+    fn prepare_plan(&self, checked: &[&File]) -> pipeline::Plan {
+        pipeline::plan(
+            &self.pipeline,
+            self.generate_subtitles.step(checked),
+            self.describe_ai.step_with(checked, false),
+        )
+    }
+
+    /// The page of Prepare clips for `checked`.
+    fn prepare_panel(&self, checked: &[&File]) -> Panel<'_> {
+        let readiness = pipeline::readiness(self.prepare_plan(checked));
+        pipeline::panel(
+            &self.pipeline,
+            &self.generate_subtitles,
+            &self.describe_ai,
+            checked,
+            &readiness,
+            self.prepare_left_found,
+        )
+    }
+
+    /// Whether the plan of `action` reads the subtitles of the checked clips (Generate subtitles,
+    /// and Prepare clips with its subtitles step on).
+    pub fn reads_subtitles(&self, action: Action) -> bool {
+        match action {
+            Action::GenerateSubtitles => true,
+            Action::PrepareClips => self.pipeline.subtitles(),
+            _ => false,
+        }
+    }
+
+    /// Whether the plan of `action` reads the clip lengths and the key (Describe with AI, and
+    /// Prepare clips with its description step on).
+    pub fn reads_clips(&self, action: Action) -> bool {
+        match action {
+            Action::DescribeAi => true,
+            Action::PrepareClips => self.pipeline.description(),
+            _ => false,
+        }
+    }
+
+    /// Forget the groups of the last Prepare clips run: a new run starts.
+    pub fn clear_prepare_groups(&mut self) {
+        self.pipeline.clear_groups();
+    }
+
+    /// The groups of similar footage the last Prepare clips run found.
+    pub fn prepare_groups(&self) -> &[pipeline::Group] {
+        self.pipeline.groups()
+    }
+
+    /// The names of the clips the last Prepare clips run left undone in `folder`.
+    pub fn prepare_left(&self, folder: &Path) -> &[String] {
+        self.pipeline.left(folder)
+    }
+
+    /// Remember which clips the run left in `folder`, and how many of them are in it now.
+    pub fn set_prepare_left(&mut self, names: Vec<String>, folder: &Path, found: usize) {
+        self.pipeline.set_left(names, folder);
+        self.prepare_left_found = found;
+    }
+
+    /// How many of the clips left are in the open folder now.
+    pub fn set_prepare_left_found(&mut self, found: usize) {
+        self.prepare_left_found = found;
     }
 
     /// The files a job of `action` runs over: the checked ones, or for "Describe with AI" only
@@ -462,12 +607,20 @@ impl Actions {
     pub fn service(&self, action: Action) -> Option<(String, bool)> {
         match action {
             Action::DescribeAi => Some((
-                fl!("batch-service-anthropic"),
+                self.describe_ai.provider_label().to_string(),
                 self.describe_ai.key_missing(),
             )),
             Action::GenerateSubtitles => Some((
                 fl!("batch-service-soniox"),
                 self.generate_subtitles.key_missing(),
+            )),
+            Action::PrepareClips => Some((
+                fl!(
+                    "batch-service-prepare",
+                    provider = self.describe_ai.provider_label()
+                ),
+                (self.pipeline.subtitles() && self.generate_subtitles.key_missing())
+                    || (self.pipeline.description() && self.describe_ai.key_missing()),
             )),
             _ => None,
         }
@@ -517,9 +670,12 @@ impl Actions {
                     ("premiere".to_string(), formats.premiere.to_string()),
                 ]
             }
-            Action::TagCommented | Action::FixTags | Action::RespaceTags | Action::ReloadFiles => {
-                Vec::new()
-            }
+            Action::PrepareClips => self.pipeline.persist(),
+            Action::ExportMarkers
+            | Action::TagCommented
+            | Action::FixTags
+            | Action::RespaceTags
+            | Action::ReloadFiles => Vec::new(),
         }
     }
 
@@ -580,23 +736,21 @@ impl Actions {
                         .update(generate_subtitles::Message::SetPremiere(v == "true"));
                 }
             }
-            Action::TagCommented | Action::FixTags | Action::RespaceTags | Action::ReloadFiles => {}
+            Action::PrepareClips => self.pipeline.restore(options),
+            Action::ExportMarkers
+            | Action::TagCommented
+            | Action::FixTags
+            | Action::RespaceTags
+            | Action::ReloadFiles => {}
         }
     }
 
     /// The page of `action` for the `checked` files, and its run button.
     pub fn panel(&self, action: Action, checked: &[&File]) -> Panel<'_> {
         let page = match action {
-            Action::DescribeAi => {
-                return self
-                    .describe_ai
-                    .panel(checked, self.credit.of(ApiKey::Anthropic))
-            }
-            Action::GenerateSubtitles => {
-                return self
-                    .generate_subtitles
-                    .panel(checked, self.credit.of(ApiKey::Soniox))
-            }
+            Action::DescribeAi => return self.describe_ai.panel(checked),
+            Action::GenerateSubtitles => return self.generate_subtitles.panel(checked),
+            Action::PrepareClips => return self.prepare_panel(checked),
             Action::MoveComments => self.move_comments.view().map(ActionMessage::MoveComments),
             Action::MoveInOut => self.move_in_out.view().map(ActionMessage::MoveInOut),
             Action::MarkersComment => self
@@ -608,12 +762,58 @@ impl Actions {
             Action::FixTags => fix_tags::view(),
             Action::RespaceTags => tag_spacing::view(),
             Action::ReloadFiles => reload_files::view(),
+            Action::ExportMarkers => export_markers::view(),
         };
         Panel {
             page,
             run: action.run_label(checked.len()),
             ready: !checked.is_empty() && self.operation(action).is_some(),
             reason: None,
+        }
+    }
+}
+
+/// Whether an action can start on some clips now, for a run that has no panel to say why not
+/// (a single-clip action, #249).
+#[derive(Debug, Clone)]
+pub enum Readiness {
+    /// It can start.
+    Ready,
+    /// A background read it needs (clip length, plan, key, price) is not in yet.
+    Waiting,
+    /// It cannot start: what to tell the editor, and the settings page that fixes it, if any.
+    Blocked {
+        note: String,
+        fix: Option<ActionMessage>,
+    },
+}
+
+/// Where one paid step of a run stands, for a run made of steps (Prepare clips, #17): the step's
+/// own run when it can start, why it is skipped, or what holds it.
+#[derive(Debug, Clone)]
+pub enum Step<R> {
+    /// A background read it needs (clip length, plan, key, price) is not in yet.
+    Wait,
+    /// Nothing for this step to do on these clips (or it is switched off): why.
+    Skip(String),
+    /// It cannot run: what to tell the editor, and the settings page that fixes it, if any.
+    Blocked {
+        note: String,
+        fix: Option<ActionMessage>,
+    },
+    /// It runs with these options.
+    Ready(R),
+}
+
+impl<R> Step<R> {
+    /// The step as the readiness of an action of its own: a step with nothing to do is blocked,
+    /// with the reason, when it is all the action does.
+    pub fn readiness(self) -> Readiness {
+        match self {
+            Step::Wait => Readiness::Waiting,
+            Step::Skip(note) => Readiness::Blocked { note, fix: None },
+            Step::Blocked { note, fix } => Readiness::Blocked { note, fix },
+            Step::Ready(_) => Readiness::Ready,
         }
     }
 }
@@ -627,41 +827,6 @@ pub struct Panel<'a> {
     /// Why it cannot run, for the button bar, when the page does not already say it in a
     /// notice. The batch panel adds the reason every action shares: nothing checked.
     pub reason: Option<String>,
-}
-
-/// The plan row for what is probably left on `service`: `about $3.10`, or `None` when no top-up
-/// was recorded (nothing is known then). It is an estimate, and says so.
-pub fn credit_left_row(summary: SpendSummary) -> Option<(String, String)> {
-    let left = summary.remaining()?;
-    Some((
-        fl!("batch-plan-credit-left"),
-        fl!(
-            "batch-credit-left-value",
-            amount = describe_ai::dollars(left)
-        ),
-    ))
-}
-
-/// The warning shown before a run that costs about `cost` on `service` when that is probably
-/// more than what is left, with the button that opens the service's billing page.
-pub fn credit_low_notice<'a>(
-    service: ApiKey,
-    summary: SpendSummary,
-    cost: f64,
-) -> Option<Element<'a, ActionMessage>> {
-    let left = summary.remaining().filter(|_| summary.would_exceed(cost))?;
-    Some(crate::ui::layout::notice(
-        crate::ui::layout::NoticeKind::Warning,
-        fl!(
-            "batch-credit-low",
-            cost = describe_ai::dollars(cost),
-            left = describe_ai::dollars(left)
-        ),
-        None,
-        [crate::ui::button::secondary(fl!("batch-add-credit"))
-            .on_press(ActionMessage::OpenBilling(service))
-            .into()],
-    ))
 }
 
 /// What a job's AI requests to `model` cost: `$0.31 (Claude Haiku 4.5)`.
@@ -681,6 +846,11 @@ fn item_result(outcome: MoveOutcome) -> ItemResult {
         MoveOutcome::Failed(new_path) => {
             ItemResult::new(ItemStatus::Failed, Some(reparsed(new_path)))
         }
+        // Said in the failed list, as the open clip's save says it (#526, #533).
+        MoveOutcome::NameTooLong(path) => ItemResult {
+            reason: Some(fl!("batch-name-too-long-reason")),
+            ..ItemResult::new(ItemStatus::Failed, Some(reparsed(path)))
+        },
     }
 }
 
@@ -691,67 +861,94 @@ fn reparsed(path: PathBuf) -> (PathBuf, FileSnapshot) {
 }
 
 #[cfg(test)]
-mod credit_tests {
+mod tests {
+    /// #533: a file that kept its name because a sidecar's would be too long fails with that
+    /// reason in the list, not a bare "Failed".
+    #[test]
+    fn a_name_too_long_fails_with_its_reason() {
+        let path = std::path::PathBuf::from("clip.mov");
+        let result = super::item_result(super::MoveOutcome::NameTooLong(path.clone()));
+        assert_eq!(result.status, super::ItemStatus::Failed);
+        assert_eq!(result.reason, Some(fl!("batch-name-too-long-reason")));
+        assert_eq!(result.update.map(|(p, _)| p), Some(path));
+        let failed = super::item_result(super::MoveOutcome::Failed("clip.mov".into()));
+        assert_eq!(failed.reason, None, "other refusals keep no reason");
+    }
+
+    /// Prepare clips never redoes a described clip, whatever Describe with AI remembers: a run
+    /// again costs nothing for what is done.
+    #[test]
+    fn prepare_clips_ignores_the_redo_of_describe_ai() {
+        let mut actions = Actions::default();
+        actions.update(ActionMessage::PrepareClips(
+            pipeline::Message::SetSubtitles(false),
+        ));
+        actions.update(ActionMessage::DescribeAi(describe_ai::Message::SetRedo(
+            true,
+        )));
+        let Some(Operation::PrepareClips(run)) = actions.operation(Action::PrepareClips) else {
+            panic!("a description-only run");
+        };
+        assert!(!run.description().expect("described").redo);
+        let Some(Operation::DescribeAi(run)) = actions.operation(Action::DescribeAi) else {
+            panic!("describe");
+        };
+        assert!(run.redo, "Describe with AI itself keeps it");
+    }
+
+    /// Prepare clips with its subtitles step on does not start without the subtitles plan (a
+    /// run again right after a stop), instead of running the description alone.
+    #[test]
+    fn prepare_clips_does_not_start_without_the_plan_of_its_subtitles_step() {
+        let mut actions = Actions::default();
+        assert!(actions.operation(Action::PrepareClips).is_none());
+        actions.update(ActionMessage::PrepareClips(
+            pipeline::Message::SetSubtitles(false),
+        ));
+        assert!(actions.operation(Action::PrepareClips).is_some());
+    }
+
     use super::*;
-    use frename_core::ai::ledger::TopUp;
-
-    fn summary(top_up: f64, spent: f64) -> SpendSummary {
-        SpendSummary {
-            top_up: Some(TopUp {
-                usd: top_up,
-                at_ms: 0,
-            }),
-            since_top_up: Some(spent),
-            ..SpendSummary::default()
-        }
-    }
 
     #[test]
-    fn the_left_row_shows_only_when_a_top_up_is_known() {
-        assert!(credit_left_row(SpendSummary::default()).is_none());
-        let (label, value) = credit_left_row(summary(20.0, 4.0)).expect("a row");
-        assert_eq!(label, fl!("batch-plan-credit-left"));
-        assert!(value.contains("$16.00"), "{value}");
-    }
+    fn prepare_clips_remembers_its_steps_and_cap_and_is_ready_only_with_a_sound_cap() {
+        let mut actions = Actions::default();
+        actions.update(ActionMessage::PrepareClips(
+            pipeline::Message::SetSubtitles(false),
+        ));
+        actions.update(ActionMessage::PrepareClips(pipeline::Message::SetCap(
+            "7".to_string(),
+        )));
+        let saved = actions.persist(Action::PrepareClips);
+        let mut restored = Actions::default();
+        restored.restore(Action::PrepareClips, &saved);
+        assert_eq!(restored.persist(Action::PrepareClips), saved);
+        assert!(matches!(
+            restored.operation(Action::PrepareClips),
+            Some(Operation::PrepareClips(_))
+        ));
 
-    #[test]
-    fn a_run_is_warned_about_only_when_it_costs_more_than_what_is_left() {
-        let low = summary(5.0, 4.5);
-        assert!(credit_low_notice(ApiKey::Anthropic, low, 1.0).is_some());
-        assert!(credit_low_notice(ApiKey::Anthropic, low, 0.4).is_none());
-        assert!(
-            credit_low_notice(ApiKey::Soniox, SpendSummary::default(), 100.0).is_none(),
-            "nothing recorded, nothing known"
-        );
+        // A cap that is no number holds the run.
+        restored.update(ActionMessage::PrepareClips(pipeline::Message::SetCap(
+            "lots".to_string(),
+        )));
+        assert!(restored.operation(Action::PrepareClips).is_none());
+        // With both steps off there is nothing to run.
+        restored.update(ActionMessage::PrepareClips(pipeline::Message::SetCap(
+            String::new(),
+        )));
+        restored.update(ActionMessage::PrepareClips(
+            pipeline::Message::SetDescription(false),
+        ));
+        assert!(restored.operation(Action::PrepareClips).is_none());
     }
 
     #[test]
     fn only_the_paid_actions_have_a_service() {
-        assert_eq!(Action::DescribeAi.service(), Some(ApiKey::Anthropic));
+        assert_eq!(Action::DescribeAi.service(), None, "the model decides");
         assert_eq!(Action::GenerateSubtitles.service(), Some(ApiKey::Soniox));
         assert_eq!(Action::Rotate.service(), None);
     }
-
-    #[test]
-    fn the_ledger_figures_reach_the_panels_through_a_message() {
-        let mut actions = Actions::default();
-        assert_eq!(actions.credit.of(ApiKey::Soniox).remaining(), None);
-        actions.update(ActionMessage::CreditRead(
-            ApiKey::Soniox,
-            summary(10.0, 1.0),
-        ));
-        assert_eq!(actions.credit.of(ApiKey::Soniox).remaining(), Some(9.0));
-        assert_eq!(actions.credit.of(ApiKey::Anthropic).remaining(), None);
-        assert!(
-            ActionMessage::CreditRead(ApiKey::Soniox, SpendSummary::default())
-                .applies_while_running()
-        );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn every_action_s_id_round_trips_and_an_unknown_one_is_none() {
@@ -903,6 +1100,7 @@ mod tests {
     fn actions_without_a_choice_persist_nothing() {
         let actions = Actions::default();
         for action in [
+            Action::ExportMarkers,
             Action::TagCommented,
             Action::FixTags,
             Action::RespaceTags,

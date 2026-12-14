@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use super::file_snapshot::FileSnapshot;
-use super::file_tagger_backend::FileTaggerBackend;
+use super::file_tagger_backend::{FileTaggerBackend, Saved};
 use super::screenshot::Screenshot;
 use super::FolderInfo;
 use crate::markers::Marker;
@@ -34,6 +34,75 @@ pub(crate) fn screenshot_path(file_path: &Path, position_ms: u64) -> PathBuf {
         .parent()
         .unwrap_or(Path::new("."))
         .join(sidecar_name)
+}
+
+/// Positions (ms) of the screenshots saved for the clip at `file_path`: the files named
+/// `<clip file name>.snap.<time>.jpg` next to it (in any case on Windows and macOS, see
+/// [`strip_prefix_as_the_file_system`]). A longer clip name that merely starts with this one
+/// (`foo.mp4.bak.snap.…`) is not matched.
+pub(crate) fn screenshot_positions(file_path: &Path) -> Vec<u64> {
+    let Some(name) = file_path.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.snap.");
+    let dir = file_path.parent().unwrap_or(Path::new("."));
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let mut positions: Vec<u64> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let entry_name = entry.file_name();
+            let time = strip_prefix_as_the_file_system(entry_name.to_str()?, &prefix)?
+                .strip_suffix(".jpg")?
+                .to_owned();
+            Screenshot::parse_time(&time)
+        })
+        .collect();
+    positions.sort_unstable();
+    positions.dedup();
+    positions
+}
+
+/// `name` without `prefix`, which is matched in any case where the file system ignores it
+/// (Windows and macOS): a screenshot `A001.MOV.snap.….jpg` belongs to the clip `A001.mov` there,
+/// and opening or renaming it by that name reaches it (#463).
+fn strip_prefix_as_the_file_system<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
+    if let Some(rest) = name.strip_prefix(prefix) {
+        return Some(rest);
+    }
+    if !super::folder_info::FILE_SYSTEM_IGNORES_CASE {
+        return None;
+    }
+    let head = name.get(..prefix.len())?;
+    (head.to_lowercase() == prefix.to_lowercase()).then(|| &name[prefix.len()..])
+}
+
+/// Move the screenshots of `old_path` to the names of `new_path`, keeping their times. Never
+/// overwrites; a move the system refuses is recorded in `moves` (#622).
+pub(crate) fn rename_screenshots(
+    old_path: &Path,
+    new_path: &Path,
+    moves: &mut super::file_tagger::SidecarMove,
+) {
+    for position_ms in screenshot_positions(old_path) {
+        let (old, new) = (
+            screenshot_path(old_path, position_ms),
+            screenshot_path(new_path, position_ms),
+        );
+        if old == new {
+            continue;
+        }
+        if new.exists() {
+            log::warn!("screenshot: not renaming {old:?}: {new:?} already exists");
+            continue;
+        }
+        moves.rename("screenshot", &old, &new);
+    }
 }
 
 pub(super) fn is_screenshot_sidecar(name: &str) -> bool {
@@ -78,7 +147,9 @@ impl ProductionFileTagger {
         };
         // Look for the comment sidecar in the listing. Probing the disk instead cost a failed
         // file open per file, which a folder scan pays for every file it finds.
-        let has_text_file = effective_info.contains(&format!("{name}.comment.txt"));
+        // In any case where the file system ignores it: a comment file left in other case is
+        // the one a read or a save reaches (#459).
+        let has_text_file = effective_info.has_entry(&format!("{name}.comment.txt"));
         // A folder scan does not open files: XMP comes from the tag file's file list or waits.
         let source = match (
             folder_info.defers_comment_loading(),
@@ -94,7 +165,43 @@ impl ProductionFileTagger {
 
     /// [`FileTaggerBackend::save`] with the comment and in/out storage given explicitly.
     fn save_with(&self, snapshot: &FileSnapshot, path: &Path, storage: MetadataStorage) -> PathBuf {
-        let new_file_name = snapshot.file_name();
+        self.save_reporting_with(snapshot, path, storage).path
+    }
+
+    /// [`FileTaggerBackend::save_reporting`] with the comment and in/out storage given
+    /// explicitly.
+    fn save_reporting_with(
+        &self,
+        snapshot: &FileSnapshot,
+        path: &Path,
+        storage: MetadataStorage,
+    ) -> Saved {
+        // Points typed as an `In/Out:` line stay in the comment wherever the setting keeps them.
+        // A pending snapshot knows neither its comment nor its points, and writes no points.
+        let (_, typed) = metadata::split_in_out_line(snapshot.comment());
+        let typed = !snapshot.comment_loading() && (typed.start.is_some() || typed.end.is_some());
+        // Nothing was written: whatever was wanted is compared.
+        let not_saved = || Saved {
+            path: path.to_path_buf(),
+            points_in_comment: true,
+            gone: false,
+            name_too_long: false,
+        };
+        // The clip was renamed, moved or deleted outside frename while it was open: its comment
+        // text file would be left for a clip that is not there, and win over the comment of the
+        // clip that comes in under that name later (#520). Nothing is written, and the caller
+        // is told.
+        if matches!(path.try_exists(), Ok(false)) {
+            log::error!(
+                "ProductionFileTagger: not saving {:?}: it is no longer there",
+                path
+            );
+            return Saved {
+                gone: true,
+                ..not_saved()
+            };
+        }
+        let new_file_name = snapshot.file_name_to_save();
         let new_path = path
             .parent()
             .map(|p| p.join(&new_file_name))
@@ -110,36 +217,79 @@ impl ProductionFileTagger {
                 path,
                 new_path
             );
-            return path.to_path_buf();
+            return not_saved();
         }
+        // A sidecar whose new name would be too long could not follow the clip and would be
+        // lost to it under the old name (#526): the clip keeps its name, as when the rename
+        // fails (Premiere holds it), so its comment and points are still written; the caller
+        // is told why.
+        let too_long = super::file_tagger::sidecar_name_too_long(path, &new_path);
+        if let Some(sidecar) = &too_long {
+            log::error!(
+                "ProductionFileTagger: not renaming {:?}: the name of {:?} would be too long",
+                path,
+                sidecar
+            );
+        }
+        let name_too_long = too_long.is_some();
 
         // XMP goes in before the rename: the metadata then travels with the file.
         let saved = metadata::save_to_xmp(path, snapshot, storage);
+        // What the video did not take went into the comment, as its in/out line (#442).
+        let mut points_in_comment = !snapshot.comment_loading() && (!saved.in_out || typed);
+        // A pending snapshot does not know an XMP comment, so it has no text file to write.
+        let writes_text_file =
+            !(snapshot.comment_loading() && storage.comment == CommentStorage::InVideo);
 
-        if new_path != path {
-            // The video first: when it cannot be renamed (Premiere holds it), its comment and
-            // subtitle files must stay with it rather than wait under the new name.
-            if let Err(e) = std::fs::rename(path, &new_path) {
+        // Where the clip is after the save: the new name, or the old one when it could not be
+        // renamed (Premiere holds it). Its comment text file and file list line follow it.
+        let mut new_path = new_path;
+        if name_too_long {
+            new_path = path.to_path_buf();
+        } else if new_path != path {
+            // The video first: when it cannot be renamed, its comment and subtitle files must
+            // stay with it rather than wait under the new name.
+            // Its sidecars follow; a crash in between is finished at the next start (#377).
+            if let Err(e) =
+                crate::recovery::rename_clip(path, &new_path, writes_text_file && saved.comment)
+            {
                 log::error!(
                     "ProductionFileTagger: rename {:?} → {:?} failed: {}",
                     path,
                     new_path,
                     e
                 );
-                return path.to_path_buf();
+                new_path = path.to_path_buf();
+            } else {
+                log::info!("Renamed on disk: {:?} → {:?}", path, new_path);
             }
-            crate::comment::rename_comment_file(path, &new_path);
-            crate::subtitles::rename_subtitle_file(path, &new_path);
-            log::info!("Renamed on disk: {:?} → {:?}", path, new_path);
         }
-        // A pending snapshot does not know an XMP comment, so it has no text file to write.
-        // In/out points the video did not take are the text's in/out line.
-        if !(snapshot.comment_loading() && storage.comment == CommentStorage::InVideo) {
+        // In/out points the video did not take are the text's in/out line. Written after a
+        // failed rename too: a text file left from before comments were kept in the video would
+        // otherwise win over the comment the video just took (#509).
+        if writes_text_file {
             let text = metadata::stored_comment(snapshot, saved.in_out);
-            metadata::save_comment_text_file(&new_path, &text, saved.comment);
+            // A text file that could not be rewritten or removed keeps the `In/Out:` line it had,
+            // and its line wins over the video's points when read back (#442).
+            if !metadata::save_comment_text_file(&new_path, &text, saved.comment) {
+                let (_, line) =
+                    metadata::split_in_out_line(&crate::comment::load_comment(&new_path));
+                points_in_comment |= line.start.is_some() || line.end.is_some();
+            }
         }
+        // The video may have taken new XMP and kept its size and time: its file list line must
+        // follow, or the next scan shows the old comment and a save writes it back (#502).
         metadata::cache::refresh_after_save(path, &new_path);
-        new_path
+        // A pending snapshot does not know its points.
+        if !snapshot.comment_loading() {
+            crate::description::in_out_saved(&new_path, snapshot.segment());
+        }
+        Saved {
+            path: new_path,
+            points_in_comment,
+            gone: false,
+            name_too_long,
+        }
     }
 }
 
@@ -150,6 +300,10 @@ impl FileTaggerBackend for ProductionFileTagger {
 
     fn save(&self, snapshot: &FileSnapshot, path: &Path) -> PathBuf {
         self.save_with(snapshot, path, metadata::metadata_storage())
+    }
+
+    fn save_reporting(&self, snapshot: &FileSnapshot, path: &Path) -> Saved {
+        self.save_reporting_with(snapshot, path, metadata::metadata_storage())
     }
 
     fn load_comments(&self, items: &[(PathBuf, FileSnapshot)]) -> Vec<FileSnapshot> {
@@ -184,6 +338,12 @@ impl FileTaggerBackend for ProductionFileTagger {
         metadata::cache::reload_line(path)
     }
 
+    /// The markers as they read, with the ids given to markers that had none written into the
+    /// file (#388).
+    fn load_markers(&self, path: &Path) -> Option<Vec<Marker>> {
+        metadata::load_markers(path)
+    }
+
     fn save_markers(
         &self,
         path: &Path,
@@ -205,17 +365,23 @@ impl FileTaggerBackend for ProductionFileTagger {
         rotated
     }
 
-    fn save_screenshot(&self, file_path: &Path, position_ms: u64, image_data: &[u8]) {
+    fn save_screenshot(
+        &self,
+        file_path: &Path,
+        position_ms: u64,
+        image_data: &[u8],
+    ) -> std::io::Result<()> {
         let path = screenshot_path(file_path, position_ms);
         log::info!(
             "save_screenshot: writing {} bytes to {:?}",
             image_data.len(),
             path
         );
-        match std::fs::write(&path, image_data) {
-            Ok(()) => log::info!("save_screenshot: ok"),
-            Err(e) => log::error!("save_screenshot: failed {:?}: {}", path, e),
-        }
+        // Written aside and renamed over: a write that fails part-way leaves no cut-off frame, and
+        // an earlier frame at the same moment stays whole (#594).
+        crate::write_atomically(&path, image_data)
+            .inspect(|()| log::info!("save_screenshot: ok"))
+            .inspect_err(|e| log::error!("save_screenshot: failed {:?}: {}", path, e))
     }
 
     #[allow(dead_code)]
@@ -240,10 +406,7 @@ mod tests {
     /// A fresh copy of the tiny QuickTime fixture named `name`, in its own temp folder.
     fn clip_named(test: &str, name: &str) -> PathBuf {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
-        let dir =
-            std::env::temp_dir().join(format!("frename-tagger-{test}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir(&format!("tagger-{test}"));
         let file = dir.join(name);
         std::fs::copy(fixture, &file).expect("copy fixture");
         file
@@ -257,6 +420,37 @@ mod tests {
 
     fn points(snapshot: &FileSnapshot) -> (Option<f32>, Option<f32>) {
         (snapshot.segment_start(), snapshot.segment_end())
+    }
+
+    /// #642: saving a clip nobody changed keeps its name on disk, whatever spacing or stray
+    /// dots it has; a real change renames it to the name built now; a typed name that only
+    /// respells it is written as typed.
+    #[test]
+    fn a_clip_nobody_changed_keeps_its_name() {
+        let tagger = ProductionFileTagger;
+        for (test, name) in [
+            ("unchanged-spaced", "Food. Goat. clip.mov"),
+            ("unchanged-dots", "Foo.  Bar..bbb.mov"),
+        ] {
+            let path = clip_named(test, name);
+            let snapshot = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+            let saved = tagger.save_with(&snapshot, &path, TEXT);
+            assert_eq!(saved, path, "{name} keeps its name");
+            assert!(path.exists(), "{name} is still there");
+        }
+        let path = clip_named("changed-spaced", "Food. Goat. clip.mov");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        snapshot.set_tags(["Food"]);
+        let saved = tagger.save_with(&snapshot, &path, TEXT);
+        assert_eq!(file_name(&saved), snapshot.file_name(), "a change renames");
+        assert!(saved.exists());
+
+        // A name typed in the name box that only changes the spacing is written as typed.
+        let path = clip_named("typed-spacing", "Food. Goat. clip.mov");
+        let typed = FileSnapshot::parse("Food.Goat.clip.mov");
+        let saved = tagger.save_with(&typed, &path, TEXT);
+        assert_eq!(file_name(&saved), "Food.Goat.clip.mov", "as typed");
+        assert!(saved.exists());
     }
 
     #[test]
@@ -496,6 +690,769 @@ mod tests {
     }
 
     #[test]
+    fn a_save_that_renames_moves_the_same_sidecars_as_undo_does() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("rename-sidecars", "goat.mov");
+        let journal = path.with_file_name("recovery");
+        crate::recovery::use_dir_on_this_thread(journal.clone());
+        crate::comment::save_comment(&path, "note");
+        let mut old_sidecars = crate::subtitles::subtitle_candidates(&path);
+        old_sidecars.push(crate::subtitles::transcript_path(&path));
+        old_sidecars.push(crate::subtitles::capt_path(&path));
+        old_sidecars.push(crate::description::path(&path));
+        old_sidecars.push(crate::comment::comment_path(&path));
+        old_sidecars.push(screenshot_path(&path, 10_936));
+        old_sidecars.push(screenshot_path(&path, 0));
+        for p in &old_sidecars {
+            std::fs::write(p, "x").expect("sidecar");
+        }
+        let bak = path.with_file_name("goat.mov.bak.snap.00-00-01-000.jpg");
+        std::fs::write(&bak, "other").expect("other clip's screenshot");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        snapshot.set_tags(["Food"]);
+        let new_path = tagger.save_with(&snapshot, &path, TEXT);
+        assert_ne!(new_path, path);
+
+        let mut expected = crate::subtitles::subtitle_candidates(&new_path);
+        expected.push(crate::subtitles::transcript_path(&new_path));
+        expected.push(crate::subtitles::capt_path(&new_path));
+        expected.push(crate::description::path(&new_path));
+        expected.push(crate::comment::comment_path(&new_path));
+        expected.push(screenshot_path(&new_path, 10_936));
+        expected.push(screenshot_path(&new_path, 0));
+        for p in &expected {
+            assert!(p.exists(), "{p:?} should have moved with the clip");
+        }
+        for p in &old_sidecars {
+            assert!(!p.exists(), "{p:?} should have left the old name");
+        }
+        assert!(bak.exists());
+        // The rename went through the journaled one (#377), which left no intent behind.
+        let intents = std::fs::read_dir(journal.join("renames")).expect("journaled");
+        assert_eq!(intents.count(), 0);
+    }
+
+    /// #441: a NUL in a comment kept in the video no longer cuts the comment there: it reads back
+    /// as a space, like the other control characters.
+    #[test]
+    fn a_nul_in_a_comment_in_the_video_is_kept_as_a_space() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("nul-comment", "clip.mov");
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        wanted.set_comment("Вода\0в кадре".to_string());
+        let saved_path = tagger.save_with(&wanted, &path, ADOBE);
+        let saved = tagger.parse_with(&saved_path, &FolderInfo::default(), ADOBE);
+        assert_eq!(saved.comment(), "Вода в кадре");
+        assert!(crate::recovery::saved_what_was_wanted(
+            &wanted, &saved, true
+        ));
+
+        // At an end it goes with the trim, as the file reads it back.
+        let mut trailing = saved.clone();
+        trailing.set_comment("Вода\0".to_string());
+        let saved_path = tagger.save_with(&trailing, &saved_path, ADOBE);
+        let saved = tagger.parse_with(&saved_path, &FolderInfo::default(), ADOBE);
+        assert_eq!(saved.comment(), "Вода");
+        assert!(crate::recovery::saved_what_was_wanted(
+            &trailing, &saved, true
+        ));
+    }
+
+    /// #416: a clip whose name leaves no room for `<name>.comment.txt` (122 Cyrillic letters are
+    /// 248 bytes with `.mov`; the comment file would be 260, over the 255-byte limit of ext4 and
+    /// APFS) cannot keep a comment in a text file. The save cannot say so itself; the clip read
+    /// back has no comment, and `comment_not_saved` tells the caller.
+    #[cfg(unix)]
+    #[test]
+    fn a_comment_that_cannot_be_written_is_told_from_one_that_was() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("long-name-comment", &format!("{}.mov", "я".repeat(122)));
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_comment("Вода в кадре, перемонтировать".to_string());
+
+        let new_path = tagger.save_with(&wanted, &path, TEXT);
+        let saved = tagger.parse_with(&new_path, &FolderInfo::default(), TEXT);
+
+        assert!(crate::recovery::comment_not_saved(
+            &wanted, &saved, &new_path
+        ));
+        // A short name keeps it, and nothing is reported.
+        let short = clip_named("short-name-comment", "clip.mov");
+        let mut wanted = tagger.parse_with(&short, &FolderInfo::default(), TEXT);
+        wanted.set_comment("Вода в кадре".to_string());
+        let saved_path = tagger.save_with(&wanted, &short, TEXT);
+        let saved = tagger.parse_with(&saved_path, &FolderInfo::default(), TEXT);
+        assert!(!crate::recovery::comment_not_saved(
+            &wanted,
+            &saved,
+            &saved_path
+        ));
+    }
+
+    /// #442: a `.comment.txt` that is there but reads back empty is held by another program,
+    /// not one that could not be written: #416's reason is not given for it, #425's is.
+    #[test]
+    fn a_comment_file_that_reads_back_empty_is_not_told_as_unwritable() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("held-comment", "clip.mov");
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_comment("New note".to_string());
+        let saved_path = tagger.save_with(&wanted, &path, TEXT);
+        // As another program holding the file without sharing it makes it read.
+        let mut saved = tagger.parse_with(&saved_path, &FolderInfo::default(), TEXT);
+        saved.set_comment(String::new());
+        assert!(!crate::recovery::comment_not_saved(
+            &wanted,
+            &saved,
+            &saved_path
+        ));
+        assert!(crate::recovery::comment_or_points_not_saved(
+            &wanted, &saved, false
+        ));
+    }
+
+    /// #425: a save that took reads back as wanted, so no "not saved" note shows: a comment with
+    /// a marker line, an AI block after extra blank lines and in/out points, kept in the text
+    /// file or in the video, with points inside the clip and at its edges (0 s and its end,
+    /// which the video reads back as no point).
+    #[test]
+    fn a_comment_and_points_that_were_saved_are_not_told_as_lost() {
+        let tagger = ProductionFileTagger;
+        let points = [(0.05, 0.15), (0.0, 0.15), (0.05, 0.2)];
+        // Every pair of homes for the comment and the points (#440).
+        let mixed_text = MetadataStorage {
+            comment: CommentStorage::TextFile,
+            in_out: InOutStorage::InVideo,
+        };
+        let mixed_video = MetadataStorage {
+            comment: CommentStorage::InVideo,
+            in_out: InOutStorage::Comment,
+        };
+        let storages = [
+            ("text", TEXT),
+            ("adobe", ADOBE),
+            ("text-points-in-video", mixed_text),
+            ("video-points-in-comment", mixed_video),
+        ];
+        for (name, storage) in storages {
+            for (i, (start, end)) in points.into_iter().enumerate() {
+                let path = clip_named(&format!("saved-comment-{name}-{i}"), "clip.mov");
+                let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+                let mut marker = crate::Marker::new(5_000);
+                marker.name = "Lion".to_string();
+                wanted.set_comment(crate::markers_into_comment(
+                    "Вода в кадре  \r\nвторая строка\r\n\r\n\r\nAI: A walk.",
+                    &[marker],
+                ));
+                wanted.set_segment_start(Some(start));
+                wanted.set_segment_end(Some(end));
+                let report = tagger.save_reporting_with(&wanted, &path, storage);
+                let saved = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+                assert!(saved.comment().contains("вторая строка"), "{name}: written");
+                assert_eq!(
+                    report.points_in_comment,
+                    storage.in_out == InOutStorage::Comment,
+                    "{name}: the points went where the setting keeps them"
+                );
+                assert!(
+                    !crate::recovery::comment_or_points_not_saved(
+                        &wanted,
+                        &saved,
+                        report.points_in_comment
+                    ),
+                    "{name} {start}-{end}: {:?} / {:?}",
+                    saved.comment(),
+                    (saved.segment_start(), saved.segment_end())
+                );
+                // The journal agrees, edge points kept in the video included (#448).
+                assert!(
+                    crate::recovery::saved_what_was_wanted(
+                        &wanted,
+                        &saved,
+                        report.points_in_comment
+                    ),
+                    "{name} {start}-{end}: the journal counts it as saved"
+                );
+            }
+        }
+    }
+
+    /// Files made read-only for a test, made writable again when it ends, also when it fails
+    /// (a temp folder with a read-only file in it cannot be cleaned on Windows).
+    struct ReadOnly(Vec<PathBuf>);
+
+    impl ReadOnly {
+        /// `None` where read-only files are writable anyway (running as root): nothing to check
+        /// there. CI runs as a normal user, so there that is a broken setup.
+        fn set(paths: &[&Path]) -> Option<Self> {
+            let guard = Self::flag(paths);
+            let writable = guard
+                .0
+                .iter()
+                .any(|p| std::fs::OpenOptions::new().write(true).open(p).is_ok());
+            if writable {
+                assert!(
+                    std::env::var_os("CI").is_none(),
+                    "read-only files are writable in CI"
+                );
+                eprintln!("read-only files are writable here (root?): nothing to check");
+                return None;
+            }
+            Some(guard)
+        }
+
+        /// Only sets the read-only flag, even where the files stay writable (root): for checks
+        /// that go by the flag, as the refusal of a read-only comment file does (#601).
+        fn flag(paths: &[&Path]) -> Self {
+            let guard = Self(paths.iter().map(|p| p.to_path_buf()).collect());
+            for path in &guard.0 {
+                let mut permissions = std::fs::metadata(path).expect("file").permissions();
+                permissions.set_readonly(true);
+                std::fs::set_permissions(path, permissions).expect("read-only");
+            }
+            guard
+        }
+    }
+
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                if let Ok(metadata) = std::fs::metadata(path) {
+                    let mut permissions = metadata.permissions();
+                    #[allow(clippy::permissions_set_readonly_false)]
+                    permissions.set_readonly(false);
+                    let _ = std::fs::set_permissions(path, permissions);
+                }
+            }
+        }
+    }
+
+    /// A clip saved with `comment` and in/out points under `storage`, with the path after.
+    fn saved_clip(
+        test: &str,
+        storage: MetadataStorage,
+        comment: &str,
+        points: (Option<f32>, Option<f32>),
+    ) -> PathBuf {
+        let tagger = ProductionFileTagger;
+        let path = clip_named(test, "clip.mov");
+        let mut old = tagger.parse_with(&path, &FolderInfo::default(), storage);
+        old.set_comment(comment.to_string());
+        old.set_segment_start(points.0);
+        old.set_segment_end(points.1);
+        tagger.save_with(&old, &path, storage)
+    }
+
+    /// #425: a read-only `.comment.txt` keeps its old comment and in/out points through a save,
+    /// and that is told (not as #416's lost comment).
+    #[test]
+    fn a_read_only_comment_file_is_told_as_not_saved() {
+        let tagger = ProductionFileTagger;
+        let path = saved_clip(
+            "read-only-comment",
+            TEXT,
+            "Old note",
+            (Some(0.05), Some(0.1)),
+        );
+        let comment_file = crate::comment::comment_path(&path);
+        let Some(_read_only) = ReadOnly::set(&[&comment_file]) else {
+            return;
+        };
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_comment("New note".to_string());
+        wanted.set_segment_start(Some(0.1));
+        wanted.set_segment_end(Some(0.15));
+        let report = tagger.save_reporting_with(&wanted, &path, TEXT);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), TEXT);
+
+        assert_eq!(saved.comment(), "Old note");
+        assert!(report.points_in_comment);
+        assert!(crate::recovery::comment_or_points_not_saved(
+            &wanted, &saved, true
+        ));
+        assert!(!crate::recovery::comment_not_saved(
+            &wanted,
+            &saved,
+            &report.path
+        ));
+        let mut points_only = saved.clone();
+        points_only.set_segment_start(Some(0.1));
+        points_only.set_segment_end(Some(0.15));
+        assert!(
+            crate::recovery::comment_or_points_not_saved(&points_only, &saved, true),
+            "points kept in the comment file that did not change are told too"
+        );
+    }
+
+    /// #601: clearing the comment of a read-only comment file is refused like writing a new one,
+    /// not done by deleting the file (macOS and Linux let a folder's owner delete a read-only
+    /// file). Checked by the read-only flag, so it holds when running as root too.
+    #[test]
+    fn clearing_a_read_only_comment_file_keeps_it_and_is_told() {
+        let tagger = ProductionFileTagger;
+        let path = saved_clip("read-only-clear", TEXT, "Keep", (None, None));
+        let comment_file = crate::comment::comment_path(&path);
+        assert!(comment_file.exists());
+        let _read_only = ReadOnly::flag(&[&comment_file]);
+
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_comment(String::new());
+        let report = tagger.save_reporting_with(&wanted, &path, TEXT);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), TEXT);
+
+        assert!(comment_file.exists(), "the read-only comment file is kept");
+        assert_eq!(saved.comment(), "Keep");
+        assert!(crate::recovery::comment_or_points_not_saved(
+            &wanted,
+            &saved,
+            report.points_in_comment
+        ));
+    }
+
+    /// #601: with comments in the video, a read-only comment file left over from the text-file
+    /// storage still goes once the comment is in the video: kept, its old text would win over
+    /// the video's when the clip is read back.
+    #[test]
+    fn a_read_only_leftover_comment_file_goes_once_the_comment_is_in_the_video() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("read-only-leftover", "clip.mov");
+        let comment_file = crate::comment::comment_path(&path);
+        std::fs::write(&comment_file, "old leftover").unwrap();
+        let _read_only = ReadOnly::flag(&[&comment_file]);
+
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), BOTH_HOMES);
+        wanted.set_comment("new typed".to_string());
+        let report = tagger.save_reporting_with(&wanted, &path, BOTH_HOMES);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), BOTH_HOMES);
+
+        assert_eq!(saved.comment(), "new typed");
+        assert!(!comment_file.exists(), "the leftover is gone");
+    }
+
+    /// #425: with the default storage, a video that refuses the XMP (read-only here) has its
+    /// comment and points kept in the comment file; a read-only one keeps the old points, and
+    /// that is told too.
+    #[test]
+    fn a_read_only_video_and_comment_file_keep_the_old_points_and_are_told() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("read-only-comment-video", "clip.mov");
+        let Some(_video) = ReadOnly::set(&[&path]) else {
+            return;
+        };
+        let mut old = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        old.set_comment("Note".to_string());
+        old.set_segment_start(Some(0.05));
+        old.set_segment_end(Some(0.1));
+        let report = tagger.save_reporting_with(&old, &path, ADOBE);
+        assert!(report.points_in_comment, "kept in the text");
+        let path = report.path;
+        let comment_file = crate::comment::comment_path(&path);
+        let Some(_comment) = ReadOnly::set(&[&comment_file]) else {
+            return;
+        };
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        wanted.set_segment_start(Some(0.1));
+        wanted.set_segment_end(Some(0.15));
+        let report = tagger.save_reporting_with(&wanted, &path, ADOBE);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), ADOBE);
+        assert!(crate::recovery::comment_or_points_not_saved(
+            &wanted,
+            &saved,
+            report.points_in_comment
+        ));
+    }
+
+    /// #425: a comment file that has no points yet, and a read-only video that cannot take the
+    /// new ones: the comment file cannot either, and that is told too.
+    #[test]
+    fn points_refused_by_a_read_only_video_and_comment_file_are_told() {
+        let tagger = ProductionFileTagger;
+        let path = saved_clip("read-only-comment-no-points", TEXT, "Note", (None, None));
+        let comment_file = crate::comment::comment_path(&path);
+        let Some(_read_only) = ReadOnly::set(&[&path, &comment_file]) else {
+            return;
+        };
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        wanted.set_segment_start(Some(0.05));
+        wanted.set_segment_end(Some(0.15));
+        let report = tagger.save_reporting_with(&wanted, &path, ADOBE);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), ADOBE);
+        assert!(
+            crate::recovery::comment_or_points_not_saved(&wanted, &saved, report.points_in_comment),
+            "points only, into a read-only video and comment file"
+        );
+    }
+
+    /// #442: points kept in the video, the comment in a read-only `.comment.txt` without an
+    /// `In/Out:` line, and an in point past the clip's end, which no marker can hold: the save
+    /// sends the points to the text file, which refuses them. The save says where it sent them,
+    /// so that is told and the journal keeps the edit (a writable video once hid it).
+    #[test]
+    fn points_a_marker_cannot_hold_and_a_read_only_comment_file_refuses_are_told() {
+        let storage = MetadataStorage {
+            comment: CommentStorage::TextFile,
+            in_out: InOutStorage::InVideo,
+        };
+        let tagger = ProductionFileTagger;
+        let path = saved_clip("past-end-read-only-comment", storage, "Note", (None, None));
+        let comment_file = crate::comment::comment_path(&path);
+        let Some(_read_only) = ReadOnly::set(&[&comment_file]) else {
+            return;
+        };
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+        // The fixture is 0.2 s long.
+        wanted.set_segment_start(Some(5.0));
+        let report = tagger.save_reporting_with(&wanted, &path, storage);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+        assert!(report.points_in_comment, "the marker could not hold them");
+        assert!(crate::recovery::comment_or_points_not_saved(
+            &wanted,
+            &saved,
+            report.points_in_comment
+        ));
+        assert!(!crate::recovery::saved_what_was_wanted(
+            &wanted,
+            &saved,
+            report.points_in_comment
+        ));
+    }
+
+    /// #442: points typed as an `In/Out:` line are compared even when the video took the points:
+    /// the line is what reads back.
+    #[test]
+    fn a_typed_in_out_line_is_compared_when_the_video_took_the_points() {
+        let storage = MetadataStorage {
+            comment: CommentStorage::TextFile,
+            in_out: InOutStorage::InVideo,
+        };
+        let tagger = ProductionFileTagger;
+        let path = clip_named("typed-line-in-video", "clip.mov");
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+        wanted.set_comment("Note\nIn/Out: 00:00:00.050 – end".to_string());
+        let report = tagger.save_reporting_with(&wanted, &path, storage);
+        assert!(report.points_in_comment);
+        let mut plain = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+        plain.set_comment("Note".to_string());
+        plain.set_segment_start(Some(0.05));
+        let report = tagger.save_reporting_with(&plain, &report.path, storage);
+        assert!(!report.points_in_comment, "the video took them");
+    }
+
+    /// #442: a read-only `.comment.txt` with an `In/Out:` line left from before, while the
+    /// points are kept in the video: the video takes the new points, the line keeps the old
+    /// ones and wins when read back. The save says so, and it is told.
+    #[test]
+    fn an_old_in_out_line_a_read_only_comment_file_keeps_is_told() {
+        let storage = MetadataStorage {
+            comment: CommentStorage::TextFile,
+            in_out: InOutStorage::InVideo,
+        };
+        let tagger = ProductionFileTagger;
+        let path = saved_clip("old-line-read-only", TEXT, "Note", (Some(0.05), None));
+        let comment_file = crate::comment::comment_path(&path);
+        let Some(_read_only) = ReadOnly::set(&[&comment_file]) else {
+            return;
+        };
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+        wanted.set_segment_start(Some(0.1));
+        let report = tagger.save_reporting_with(&wanted, &path, storage);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+        assert!(report.points_in_comment, "the old line is what reads back");
+        assert!(crate::recovery::comment_or_points_not_saved(
+            &wanted,
+            &saved,
+            report.points_in_comment
+        ));
+    }
+
+    /// #442: a snapshot whose comment was not read yet writes no points, and they are not
+    /// compared: the tags it was saved for count as saved.
+    #[test]
+    fn a_pending_snapshot_does_not_compare_points() {
+        let tagger = ProductionFileTagger;
+        let path = saved_clip("pending-points", ADOBE, "Note", (Some(0.05), Some(0.1)));
+        let mut wanted = FileSnapshot::parse("clip.mov");
+        wanted.set_comment_loading(true);
+        wanted.set_tags(["Food"]);
+        let report = tagger.save_reporting_with(&wanted, &path, ADOBE);
+        assert!(!report.points_in_comment);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), ADOBE);
+        assert!(crate::recovery::saved_what_was_wanted(
+            &wanted,
+            &saved,
+            report.points_in_comment
+        ));
+    }
+
+    /// #424: a frame of a clip whose name leaves no room for `<name>.snap.HH-MM-SS-mmm.jpg` (a
+    /// 248-byte name; the frame's would be 270, over the 255-byte limit of ext4 and APFS) says it
+    /// was not written; a short name's is written.
+    #[cfg(unix)]
+    #[test]
+    fn a_frame_that_cannot_be_written_says_so() {
+        let tagger = ProductionFileTagger;
+        let long = clip_named("long-name-frame", &format!("{}.mov", "я".repeat(122)));
+        assert!(tagger.save_screenshot(&long, 10_936, b"jpeg").is_err());
+        let short = clip_named("short-name-frame", "clip.mov");
+        assert!(tagger.save_screenshot(&short, 10_936, b"jpeg").is_ok());
+        assert!(screenshot_path(&short, 10_936).exists());
+    }
+
+    /// #594: a frame saved again at the same moment replaces the old file instead of writing into
+    /// it, so a write that fails part-way cannot cut off the frame saved before. A second name
+    /// (hard link) of the old file still reads the old bytes: an in-place write would change it.
+    #[test]
+    fn a_frame_saved_again_replaces_the_old_file_instead_of_writing_into_it() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("frame-again", "clip.mov");
+        tagger.save_screenshot(&path, 5_000, b"good").unwrap();
+        let frame = screenshot_path(&path, 5_000);
+        let witness = path.with_file_name("witness.bin");
+        std::fs::hard_link(&frame, &witness).unwrap();
+
+        tagger.save_screenshot(&path, 5_000, b"newer").unwrap();
+
+        assert_eq!(std::fs::read(&frame).unwrap(), b"newer");
+        assert_eq!(
+            std::fs::read(&witness).unwrap(),
+            b"good",
+            "the old file was written into"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "no scratch file left");
+    }
+
+    /// #526: a tag that leaves the clip's own name short enough (235 bytes) but would make its
+    /// frame's name too long for ext4 (257 bytes) keeps the clip's name, and says so; its comment
+    /// is still written. Before, the clip was renamed and the frame stayed under the old name, no
+    /// longer shown for it.
+    #[cfg(unix)]
+    #[test]
+    fn a_rename_that_would_leave_a_frame_behind_is_refused() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named(
+            "long-name-frame-rename",
+            &format!("{}.mov", "Б".repeat(113)),
+        );
+        tagger
+            .save_screenshot(&path, 5_000, b"jpeg")
+            .expect("the frame fits the old name");
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_tags(["pick"]);
+        wanted.set_comment("Вода в кадре".to_string());
+        assert!(wanted.file_name().len() <= 255, "the clip's new name fits");
+
+        let report = tagger.save_reporting_with(&wanted, &path, TEXT);
+
+        assert!(report.name_too_long);
+        assert_eq!(report.path, path, "not renamed");
+        assert!(path.exists());
+        assert_eq!(
+            screenshot_positions(&path),
+            vec![5_000],
+            "the frame stays with it"
+        );
+        // The rest of the save is written, as when a rename fails.
+        let saved = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        assert_eq!(saved.comment(), "Вода в кадре");
+    }
+
+    /// #622: a side file another program holds open cannot follow the clip, so the clip is not
+    /// renamed and the files that did move go back: the frame, the comment text file and the
+    /// subtitles all stay under the old name, and the rest of the save is written. Before, the
+    /// clip was renamed and the held subtitles stayed behind, said nowhere.
+    #[test]
+    fn a_held_side_file_keeps_the_clip_and_all_its_files_under_the_old_name() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("held-sidecar", "clip.mov");
+        crate::recovery::use_dir_on_this_thread(path.with_file_name("recovery"));
+        tagger
+            .save_screenshot(&path, 5_000, b"jpeg")
+            .expect("a frame");
+        crate::comment::save_comment(&path, "old note");
+        let srt = crate::subtitles::SubtitleFormat::Srt.path(&path);
+        std::fs::write(&srt, "1\n00:00:00,000 --> 00:00:01,000\nHi\n").unwrap();
+        crate::tags::hold_on_this_thread(&srt);
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_tags(["pick"]);
+        wanted.set_comment("new note".to_string());
+
+        let report = tagger.save_reporting_with(&wanted, &path, TEXT);
+
+        assert_eq!(report.path, path, "not renamed");
+        assert!(path.exists());
+        assert!(!path.with_file_name("pick.clip.mov").exists());
+        assert!(srt.exists(), "the held subtitles stay with it");
+        assert_eq!(
+            screenshot_positions(&path),
+            vec![5_000],
+            "the frame came back"
+        );
+        let dir = path.parent().unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.starts_with("pick."))
+            .collect();
+        names.sort();
+        assert!(
+            names.is_empty(),
+            "nothing waits under the new name: {names:?}"
+        );
+        let saved = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        assert_eq!(
+            saved.comment(),
+            "new note",
+            "the rest of the save is written"
+        );
+        let intents = path.with_file_name("recovery").join("renames");
+        assert!(
+            std::fs::read_dir(intents).map_or(true, |mut d| d.next().is_none()),
+            "no rename is left for the next start"
+        );
+    }
+
+    /// #526: the same for the saved transcript (and the subtitle files next to it): a rename
+    /// that would leave `.soniox.json` behind is refused, so the clip is not transcribed and
+    /// paid for again. A name with room for it is renamed, and the transcript goes along.
+    #[test]
+    fn a_rename_that_would_leave_the_transcript_behind_is_refused() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("long-name-transcript", &format!("{}.mov", "A".repeat(240)));
+        let transcript = crate::subtitles::transcript_path(&path);
+        std::fs::write(&transcript, "{}").expect("transcript");
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_tags(["pick"]);
+
+        let report = tagger.save_reporting_with(&wanted, &path, TEXT);
+        assert!(report.name_too_long);
+        assert_eq!(report.path, path, "not renamed");
+        assert!(transcript.exists(), "kept with the clip");
+
+        let short = clip_named("short-name-transcript", "clip.mov");
+        std::fs::write(crate::subtitles::transcript_path(&short), "{}").expect("transcript");
+        let mut wanted = tagger.parse_with(&short, &FolderInfo::default(), TEXT);
+        wanted.set_tags(["pick"]);
+        let report = tagger.save_reporting_with(&wanted, &short, TEXT);
+        assert!(!report.name_too_long);
+        assert_ne!(report.path, short, "renamed");
+        assert!(
+            crate::subtitles::transcript_path(&report.path).exists(),
+            "went along"
+        );
+    }
+
+    /// #459, on Windows and macOS: a clip renamed in Explorer only in case (`A001.MOV` →
+    /// `A001.mov`) keeps its comment file under the old case. It is read, and a tag change
+    /// keeps it instead of deleting it.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_comment_file_in_other_case_is_read_and_kept() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("comment-other-case", "A001.mov");
+        std::fs::write(path.with_file_name("A001.MOV.comment.txt"), "Note").expect("write");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        assert_eq!(snapshot.comment(), "Note", "read");
+        snapshot.set_tags(["pick"]);
+        let new_path = tagger.save_with(&snapshot, &path, TEXT);
+        assert_ne!(new_path, path, "renamed");
+        let saved = tagger.parse_with(&new_path, &FolderInfo::default(), TEXT);
+        assert_eq!(saved.comment(), "Note", "kept");
+    }
+
+    /// #458: a comment file Notepad saved as "ANSI" is read, and a tag change keeps it (as
+    /// UTF-8 now) instead of deleting it, with the comment in the text file or in the video.
+    #[test]
+    fn a_tag_change_keeps_an_ansi_comment() {
+        let tagger = ProductionFileTagger;
+        // "ANSI" as this system reads it: its code page on Windows, detected elsewhere.
+        let Some((text, encoding)) = crate::text_encoding::ansi_sample() else {
+            return;
+        };
+        for (name, storage) in [("text", TEXT), ("adobe", ADOBE)] {
+            let path = clip_named(&format!("ansi-comment-{name}"), "goat.mov");
+            let (ansi, _, _) = encoding.encode(text);
+            std::fs::write(crate::comment::comment_path(&path), &*ansi).expect("write");
+            let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), storage);
+            assert_eq!(snapshot.comment(), text, "{name}: read");
+            snapshot.set_tags(["pick"]);
+            let new_path = tagger.save_with(&snapshot, &path, storage);
+            assert_ne!(new_path, path, "{name}: renamed");
+            let saved = tagger.parse_with(&new_path, &FolderInfo::default(), storage);
+            assert_eq!(saved.comment(), text, "{name}: kept");
+        }
+    }
+
+    /// #463: a screenshot's prefix is matched exactly, and in other case only where the file
+    /// system ignores case.
+    #[test]
+    fn a_screenshot_prefix_matches_in_other_case_where_the_file_system_ignores_it() {
+        let prefix = "A001.mov.snap.";
+        assert_eq!(
+            strip_prefix_as_the_file_system("A001.mov.snap.00-00-10-936.jpg", prefix),
+            Some("00-00-10-936.jpg")
+        );
+        let other_case = strip_prefix_as_the_file_system("A001.MOV.snap.00-00-10-936.jpg", prefix);
+        if super::super::folder_info::FILE_SYSTEM_IGNORES_CASE {
+            assert_eq!(other_case, Some("00-00-10-936.jpg"));
+        } else {
+            assert_eq!(other_case, None);
+        }
+        assert_eq!(
+            strip_prefix_as_the_file_system("B.mov.snap.x.jpg", prefix),
+            None
+        );
+        assert_eq!(strip_prefix_as_the_file_system("A001", prefix), None);
+    }
+
+    /// #463, on Windows and macOS: a clip renamed outside frename only in case keeps its
+    /// screenshots and subtitles: they are found, and a tag change takes them along.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn sidecars_in_other_case_are_found_and_kept() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("sidecars-other-case", "A001.mov");
+        std::fs::write(
+            path.with_file_name("A001.MOV.snap.00-00-01-000.jpg"),
+            b"jpeg",
+        )
+        .expect("write");
+        std::fs::write(
+            path.with_file_name("A001.SRT"),
+            "1\n00:00:00,000 --> 00:00:01,000\nHi\n",
+        )
+        .expect("write");
+        assert_eq!(screenshot_positions(&path), vec![1_000]);
+        let names: Vec<String> = std::fs::read_dir(path.parent().expect("folder"))
+            .expect("list")
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        let file = crate::File::from_path_with_folder_info(
+            &path,
+            std::time::SystemTime::now(),
+            &FolderInfo::new(names),
+        );
+        assert!(file.has_subtitles(), "subtitles found");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        snapshot.set_tags(["pick"]);
+        let new_path = tagger.save_with(&snapshot, &path, TEXT);
+        assert_ne!(new_path, path, "renamed");
+        assert_eq!(
+            screenshot_positions(&new_path),
+            vec![1_000],
+            "screenshot kept"
+        );
+        assert!(
+            crate::subtitles::existing_subtitle_path(&new_path).is_some(),
+            "subtitles kept"
+        );
+    }
+
+    #[test]
     fn a_failed_rename_keeps_the_comment_with_the_video() {
         let tagger = ProductionFileTagger;
         let path = clip_named("rename-fails", "goat.mov");
@@ -656,6 +1613,78 @@ mod tests {
                 .comment(),
             "goat"
         );
+    }
+
+    #[test]
+    fn a_failed_rename_still_records_the_comment_the_video_took() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("rename-fails-cache", &format!("{}.mov", "a".repeat(200)));
+        let folder = path.parent().expect("folder").to_path_buf();
+        // Saved twice: the second save finds an XMP packet and keeps the file's size.
+        for comment in ["first", "C1"] {
+            let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+            snapshot.set_comment(comment.to_string());
+            assert_eq!(tagger.save_with(&snapshot, &path, ADOBE), path);
+        }
+
+        // A name past the file system's limit makes the rename fail after the video took the
+        // comment, as a clip Premiere holds does.
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        snapshot.set_comment("C2".to_string());
+        snapshot.set_tags(["b".repeat(60)]);
+        assert_eq!(tagger.save_with(&snapshot, &path, ADOBE), path);
+        assert_eq!(
+            crate::metadata::xmp_comment(&path),
+            "C2",
+            "the video took it"
+        );
+
+        // The next scan shows what the video holds, and saving it keeps it there (#502).
+        let scanned = tagger.parse_with(&path, &scan_info(&folder), ADOBE);
+        assert_eq!(scanned.comment(), "C2");
+        let path = tagger.save_with(&scanned, &path, ADOBE);
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
+    #[test]
+    fn a_failed_rename_does_not_let_an_old_text_file_win_over_the_new_comment() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("rename-fails-text", &format!("{}.mov", "a".repeat(200)));
+        // A text file left from before comments were kept in the video: it wins when read.
+        crate::comment::save_comment(&path, "C1");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        assert_eq!(snapshot.comment(), "C1");
+
+        // A name past the file system's limit makes the rename fail, as Premiere holding it does.
+        snapshot.set_comment("C2".to_string());
+        snapshot.set_tags(["b".repeat(60)]);
+        assert_eq!(tagger.save_with(&snapshot, &path, ADOBE), path);
+        let back = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        assert_eq!(back.comment(), "C2", "the old text file came back (#509)");
+    }
+
+    /// #520: a clip renamed outside frename while open gets nothing written under its old
+    /// name: no comment text file, which would win over the comment of a clip that later comes
+    /// in under that name. The save says the clip is gone.
+    #[test]
+    fn a_clip_renamed_outside_while_open_gets_no_text_file_under_its_old_name() {
+        for storage in [ADOBE, TEXT] {
+            let tagger = ProductionFileTagger;
+            let path = clip_named("gone-while-open", "a.mov");
+            let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), storage);
+            std::fs::rename(&path, path.with_file_name("b.mov")).expect("renamed outside");
+
+            snapshot.set_comment("old note".to_string());
+            snapshot.set_tags(["pick"]);
+            let saved = tagger.save_reporting_with(&snapshot, &path, storage);
+            assert_eq!(saved.path, path, "{storage:?}");
+            assert!(saved.gone, "{storage:?}");
+            assert!(
+                !crate::comment::comment_path(&path).exists(),
+                "a text file for a clip that is not there ({storage:?})"
+            );
+            assert!(!path.with_file_name("pick.a.mov").exists(), "{storage:?}");
+        }
     }
 
     #[test]

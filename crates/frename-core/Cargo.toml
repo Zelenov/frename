@@ -5,18 +5,33 @@ edition = "2021"
 description = "Core logic for frename file renaming utility"
 license = "MIT"
 
+[features]
+# `test_support`: helpers for tests; the root crate turns it on in its dev-dependencies only.
+test-support = []
+
 [dependencies]
 log = "0.4"
 rusqlite = { version = "0.40", features = ["bundled"] }
 tokio = { version = "1", features = ["fs", "rt", "time"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 indexmap = "2"
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xmp_toolkit = "1.12"
 toml = "1"
+# Comment files another editor saved in another encoding (UTF-16, an ANSI code page; #458).
+encoding_rs = "0.8"
+chardetng = "0.1"
+# Cut a comment fragment between whole characters as the reader sees them (#580).
+unicode-segmentation = "1"
 # AI descriptions (issue #17): the models, languages and descriptions (without GStreamer), and
 # the API key in the OS credential store.
-clipscribe = { git = "https://github.com/Zelenov/clipscribe", rev = "d3b3b865306c132e3fc7787145ae4aedd4cb35e8", default-features = false }
+clipscribe = { git = "https://github.com/Zelenov/clipscribe", rev = "36b82e07808725ede0e3fa0923389f031cd32525", default-features = false }
+# Reading a Premiere Pro transcript back as subtitles (`.premiere.json`, #219); same version as the root crate.
+sonisub = { version = "0.9", default-features = false }
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust", "vendored"] }
+
+[target.'cfg(windows)'.dependencies]
+# The system's "ANSI" code page, which comment files Notepad saved as ANSI are in (#458).
+windows-sys = { version = "0.61", features = ["Win32_Globalization"] }

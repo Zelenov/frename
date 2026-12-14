@@ -9,17 +9,17 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use frename_core::ai::key::{self, ApiKey, KeyState};
-use frename_core::ai::ledger::SpendSummary;
 use frename_core::{subtitle_path, CueLength, File, FileId, FileTagger};
 use iced::widget::column;
 use iced::Element;
 use sonisub::batch::{self as plan_batch, Action as Planned, Totals};
 use sonisub::cancel::CancelToken;
 use sonisub::job::{self, Outcome};
+use sonisub::progress::{self as sonisub_progress, Stage};
 use sonisub::soniox::{self, api_error, Client};
 use sonisub::{audio, languages, srt, usage};
 
@@ -298,6 +298,24 @@ impl Options {
 
     /// The job, when the plan is known, the key accepted and there is something to do.
     pub fn operation(&self) -> Option<super::Operation> {
+        self.build()
+    }
+
+    /// The run as a step of a longer one (#17), the way [`Self::step`] sees it: `None` while it
+    /// has to wait (no plan, no key, no price), `Some(None)` when the step has nothing to do (no
+    /// format, or every clip has its subtitles) so the other step goes on alone, else the run.
+    pub fn step_run(&self) -> Option<Option<Run>> {
+        let plan = self.plan.as_ref()?;
+        if self.formats.is_empty() || !plan.has_work() {
+            return Some(None);
+        }
+        match self.build()? {
+            super::Operation::GenerateSubtitles(run) => Some(Some(run)),
+            _ => None,
+        }
+    }
+
+    fn build(&self) -> Option<super::Operation> {
         if self.formats.is_empty() {
             return None;
         }
@@ -339,10 +357,11 @@ impl Options {
         Some(super::Operation::GenerateSubtitles(Run(Arc::new(
             SubtitleJob {
                 options,
-                excluded: plan.excluded.clone(),
+                excluded: Mutex::new(plan.excluded.clone()),
                 usd_per_hour: price.usd_per_hour(),
                 uploaded_ms: AtomicU64::new(0),
                 failed_deletes: AtomicUsize::new(0),
+                soniox: None,
             },
         ))))
     }
@@ -352,8 +371,68 @@ impl Options {
         self.key == Some(KeyState::Missing)
     }
 
+    /// Whether a run on `checked` can start now, and if not, why (#249).
+    pub fn readiness(&self, checked: &[&File]) -> super::Readiness {
+        self.step(checked).readiness()
+    }
+
+    /// Where a run on `checked` stands as a step of a longer run (#17).
+    pub fn step(&self, checked: &[&File]) -> super::Step<Run> {
+        use super::Step;
+        let blocked = |note: String| Step::Blocked {
+            note,
+            fix: Some(ActionMessage::OpenSubtitleSettings),
+        };
+        if self.formats.is_empty() {
+            return Step::Skip(fl!("batch-reason-subtitles-no-format"));
+        }
+        match self.key {
+            None => return Step::Wait,
+            Some(KeyState::Missing) => return blocked(fl!("batch-subtitles-key-missing")),
+            Some(KeyState::Unavailable) => return blocked(fl!("batch-ai-key-unavailable")),
+            Some(KeyState::Saved) => {}
+        }
+        let Some(plan) = self.plan_for(checked) else {
+            return Step::Wait;
+        };
+        if !plan.has_work() {
+            return Step::Skip(
+                plan_lines(plan, Some(Price::Typical))
+                    .into_iter()
+                    .next()
+                    .unwrap_or_else(|| fl!("batch-subtitles-transcribe")),
+            );
+        }
+        if plan.transcribe > 0 {
+            match self.price() {
+                None => return Step::Wait,
+                Some(Price::Rejected) => return blocked(fl!("batch-subtitles-key-rejected")),
+                Some(_) => {}
+            }
+        }
+        match self.operation() {
+            Some(super::Operation::GenerateSubtitles(run)) => Step::Ready(run),
+            _ => Step::Wait,
+        }
+    }
+
+    /// What a run on `checked` would send and cost, for a page that adds up several steps: videos
+    /// to transcribe, seconds of audio, dollars. `None` while the plan is worked out.
+    pub fn totals(&self, checked: &[&File]) -> Option<(usize, f64, f64)> {
+        let plan = self.plan_for(checked)?;
+        let usd_per_hour = match self.price() {
+            Some(price) => price.usd_per_hour(),
+            None => Price::Typical.usd_per_hour(),
+        };
+        Some((
+            plan.transcribe,
+            plan.audio_s,
+            usd_per_hour * plan.audio_s / 3600.0,
+        ))
+    }
+
     /// The page for `checked` and its run button.
-    pub fn panel(&self, checked: &[&File], credit: SpendSummary) -> Panel<'_> {
+    pub fn panel(&self, checked: &[&File]) -> Panel<'_> {
         let plan = self.plan_for(checked);
         let (run, ready) = match plan {
             None => (fl!("batch-subtitles-transcribe"), false),
@@ -380,14 +459,14 @@ impl Options {
             (plan.is_none() && !checked.is_empty()).then(|| fl!("batch-reason-estimate"))
         };
         Panel {
-            page: self.view(plan, credit),
+            page: self.view(plan),
             run,
             ready,
             reason,
         }
     }
 
-    fn view(&self, plan: Option<&Plan>, credit: SpendSummary) -> Element<'_, ActionMessage> {
+    fn view(&self, plan: Option<&Plan>) -> Element<'_, ActionMessage> {
         let languages = if self.config.languages.is_empty() {
             fl!("batch-subtitles-languages-auto")
         } else {
@@ -446,7 +525,6 @@ impl Options {
                 let mut lines = plan_lines(plan, price).into_iter();
                 column![]
                     .push(lines.next().map(text::strong))
-                    .push(super::credit_left_row(credit).map(|row| page::plan([row])))
                     .push(page::notes(lines))
                     .spacing(SPACE_XXS)
                     .into()
@@ -463,31 +541,12 @@ impl Options {
             settings
                 .into_iter()
                 .chain([estimate, notes])
-                .chain(self.credit_notice(plan, credit))
                 .chain(self.key_notice()),
         )
     }
 
-    /// The warning before a run that costs more than what is probably left.
-    fn credit_notice(
-        &self,
-        plan: Option<&Plan>,
-        credit: SpendSummary,
-    ) -> Option<Element<'_, ActionMessage>> {
-        let plan = plan.filter(|p| p.transcribe > 0 && p.audio_s > 0.0)?;
-        let price = match self.key {
-            Some(KeyState::Saved) => self.price()?,
-            _ => Price::Typical,
-        };
-        super::credit_low_notice(
-            ApiKey::Soniox,
-            credit,
-            price.usd_per_hour() * plan.audio_s / 3600.0,
-        )
-    }
-
     /// Why the key keeps the run button off, with the button that fixes it.
-    fn key_notice(&self) -> Option<Element<'_, ActionMessage>> {
+    pub(super) fn key_notice(&self) -> Option<Element<'_, ActionMessage>> {
         let (kind, headline, fix) = match (self.key, self.price()) {
             (Some(KeyState::Missing), _) => (
                 NoticeKind::Error,
@@ -617,6 +676,14 @@ fn plan_with(files: &[PathBuf], replace: bool, formats: Formats, ffmpeg: bool) -
                 .insert(file.clone(), fl!("batch-subtitles-shared-name-reason"));
             continue;
         }
+        // Subtitles in another format (`.ass`, `.ssa`) are subtitles the editor already has: the
+        // `.srt` is not written over them unless Replace is on, so nobody pays for them twice.
+        if !replace && formats.srt && has_other_subtitles(file) {
+            plan.already_subtitled += 1;
+            plan.excluded
+                .insert(file.clone(), fl!("batch-subtitles-reason-already"));
+            continue;
+        }
         names.extend(taken);
         items.push(plan_batch::Item {
             input: file.clone(),
@@ -648,11 +715,17 @@ fn plan_with(files: &[PathBuf], replace: bool, formats: Formats, ffmpeg: bool) -
     plan.transcribe = totals.transcribe;
     plan.audio_s = totals.audio_s;
     plan.unknown_length = totals.unknown_length;
-    plan.already_subtitled = totals.skip;
+    plan.already_subtitled += totals.skip;
     plan.rebuilt_free = totals.cached + totals.from_transcript;
     plan.no_speech_before = totals.cached_silent;
     plan.no_audio = totals.no_audio;
     plan
+}
+
+/// Whether the video has a `.ass` / `.ssa` and no `.srt`: subtitles frename shows that sonisub's
+/// own "already there" check, which looks at `.srt` only, does not see.
+fn has_other_subtitles(video: &Path) -> bool {
+    !subtitle_path(video).exists() && clipscribe::ass::existing_path(video).is_some()
 }
 
 /// Whether `ffmpeg` is on `PATH`, for the formats the built-in decoder cannot read.
@@ -753,6 +826,15 @@ pub fn supported_languages() -> Result<Vec<(String, String)>, String> {
 #[derive(Debug, Clone)]
 pub struct Run(Arc<SubtitleJob>);
 
+impl Run {
+    /// A clip the run has not reached was renamed (the editor saved a tag change): what the plan
+    /// excluded under its old name stays excluded under the new one.
+    pub fn path_changed(&self, old: &Path, new: &Path) {
+        self.0
+            .path_changed(&FileTagger::disk_path(old), &FileTagger::disk_path(new));
+    }
+}
+
 impl PartialEq for Run {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -762,6 +844,53 @@ impl PartialEq for Run {
 impl Eq for Run {}
 
 impl Run {
+    /// A run with default options at a price, for tests of the steps that use it.
+    #[cfg(test)]
+    pub(super) fn priced_for_test(usd_per_hour: f64) -> Self {
+        Self(Arc::new(SubtitleJob {
+            options: job::Options::default(),
+            excluded: Mutex::new(HashMap::new()),
+            usd_per_hour,
+            uploaded_ms: AtomicU64::new(0),
+            failed_deletes: AtomicUsize::new(0),
+            soniox: None,
+        }))
+    }
+
+    /// The price per hour of audio the run counted with.
+    pub fn usd_per_hour(&self) -> f64 {
+        self.0.usd_per_hour
+    }
+
+    /// What sending the clip at `path` (as it is on disk) to Soniox would take: `None` when the
+    /// job will not send it (the plan excluded it, its outputs exist, a saved transcript is
+    /// used, it has no audio), else the seconds of audio, `None` inside when the header does not
+    /// say. A clip it cannot send costs nothing, so the cap sets nothing aside for it.
+    pub fn audio_to_send(&self, path: &Path) -> Option<Option<f64>> {
+        let excluded = self
+            .0
+            .excluded
+            .lock()
+            .is_ok_and(|excluded| excluded.contains_key(path));
+        if excluded {
+            return None;
+        }
+        let item = plan_batch::Item {
+            input: path.to_path_buf(),
+            output: subtitle_path(path),
+            name: String::new(),
+        };
+        match plan_batch::plan(&[item], &self.0.options).pop()?.action {
+            Planned::Transcribe { audio_s } => Some(audio_s),
+            _ => None,
+        }
+    }
+
+    /// The audio sent to Soniox so far, in seconds.
+    pub fn uploaded_seconds(&self) -> f64 {
+        self.0.uploaded_ms.load(Ordering::Relaxed) as f64 / 1000.0
+    }
+
     /// What the run spent, and uploads left on Soniox; `None` when nothing was sent.
     pub fn report(&self) -> Option<String> {
         self.0.report()
@@ -776,14 +905,18 @@ impl Run {
 /// One run of the action.
 pub struct SubtitleJob {
     options: job::Options,
-    /// Files the plan excluded, with their reason.
-    excluded: HashMap<PathBuf, String>,
+    /// Files the plan excluded, with their reason. Kept by the clip's path: when the editor
+    /// saves a clip the job has not reached yet and that renames it, its entry moves along
+    /// (`Run::path_changed`).
+    excluded: Mutex<HashMap<PathBuf, String>>,
     /// The price the estimate used, for what the run spent.
     usd_per_hour: f64,
     /// Audio sent to Soniox by the files that finished.
     uploaded_ms: AtomicU64,
     /// Uploads that could not be deleted on Soniox afterwards.
     failed_deletes: AtomicUsize,
+    /// A Soniox (API address, key) to use instead of the real one and the saved key; set by tests.
+    soniox: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for SubtitleJob {
@@ -791,12 +924,23 @@ impl std::fmt::Debug for SubtitleJob {
         f.debug_struct(stringify!(SubtitleJob))
             .field(stringify!(languages), &self.options.languages)
             .field(stringify!(force), &self.options.force)
-            .field(stringify!(excluded), &self.excluded.len())
+            .field(
+                stringify!(excluded),
+                &self.excluded.lock().map_or(0, |excluded| excluded.len()),
+            )
             .finish_non_exhaustive()
     }
 }
 
 impl SubtitleJob {
+    fn path_changed(&self, old: &Path, new: &Path) {
+        if let Ok(mut excluded) = self.excluded.lock() {
+            if let Some(reason) = excluded.remove(old) {
+                excluded.insert(new.to_path_buf(), reason);
+            }
+        }
+    }
+
     fn report(&self) -> Option<String> {
         let seconds = self.uploaded_ms.load(Ordering::Relaxed) as f64 / 1000.0;
         let failed_deletes = self.failed_deletes.load(Ordering::Relaxed);
@@ -843,17 +987,30 @@ pub fn run(job: &Run, path: &Path, cancel: &AtomicBool, progress: &ItemProgress)
     let job = &job.0;
     // A debug build renames in memory only: the clip is on disk under its old name.
     let path = FileTagger::disk_path(path);
-    if let Some(reason) = job.excluded.get(&path) {
+    let excluded = job
+        .excluded
+        .lock()
+        .ok()
+        .and_then(|excluded| excluded.get(&path).cloned());
+    if let Some(reason) = excluded {
         log::info!("subtitles: {} skipped: {reason}", path.display());
-        return with_reason(ItemStatus::Skipped, reason);
+        return with_reason(ItemStatus::Skipped, &reason);
     }
     if cancel.load(Ordering::Relaxed) {
         return ItemResult::new(ItemStatus::Pending, None);
     }
-    progress.set(0.0, fl!("batch-subtitles-progress-transcribing"));
+    progress.set(0.0, fl!("batch-subtitles-progress-extracting-unknown"));
     let token = CancelToken::new();
+    // sonisub tells from its own threads; the file's bar is moved from this one.
+    let latest: Arc<Mutex<Option<sonisub_progress::Progress>>> = Arc::default();
+    let sink = latest.clone();
     let options = job::Options {
         cancel: token.clone(),
+        on_progress: Some(sonisub_progress::Callback::new(move |p| {
+            if let Ok(mut latest) = sink.lock() {
+                *latest = Some(p);
+            }
+        })),
         ..job.options.clone()
     };
     let finished = AtomicBool::new(false);
@@ -864,6 +1021,10 @@ pub fn run(job: &Run, path: &Path, cancel: &AtomicBool, progress: &ItemProgress)
                 if cancel.load(Ordering::Relaxed) {
                     token.cancel();
                     return;
+                }
+                let news = latest.lock().ok().and_then(|mut latest| latest.take());
+                if let Some(news) = news {
+                    show(progress, &news);
                 }
                 std::thread::sleep(CANCEL_POLL);
             }
@@ -877,10 +1038,47 @@ pub fn run(job: &Run, path: &Path, cancel: &AtomicBool, progress: &ItemProgress)
         job.uploaded_ms
             .fetch_add((seconds * 1000.0) as u64, Ordering::Relaxed);
     }
-    let mut item = item_result(&path, result, token.is_cancelled());
-    // What was sent, at the price the estimate used, for the spend ledger.
-    item.spend = uploaded_s.map(|seconds| (ApiKey::Soniox, job.usd_per_hour * seconds / 3600.0));
-    item
+    item_result(&path, result, token.is_cancelled())
+}
+
+/// Moves the file's bar to sonisub's report.
+fn show(progress: &ItemProgress, p: &sonisub_progress::Progress) {
+    progress.set(p.overall, stage_label(p.stage, p.fraction, p.remaining));
+}
+
+/// Demo: `progress` as it is part-way through `stage` ("extracting", "uploading", "transcribing").
+pub fn show_stage(progress: &ItemProgress, stage: &str) {
+    let (stage, fraction, remaining) = match stage {
+        "extracting" => (Stage::Extracting, 0.4, None),
+        "uploading" => (Stage::Uploading, 0.7, None),
+        _ => (Stage::Transcribing, 0.4, Some(Duration::from_secs(75))),
+    };
+    let overall = stage.start() + stage.weight() * fraction;
+    progress.set(overall, stage_label(stage, Some(fraction), remaining));
+}
+
+/// What the file is doing: the stage with its own percent, and while Soniox transcribes, the time
+/// it is estimated to need still.
+fn stage_label(stage: Stage, fraction: Option<f32>, remaining: Option<Duration>) -> String {
+    let percent = fraction.map(|f| (f * 100.0).round() as i64);
+    match (stage, percent) {
+        (Stage::Extracting, Some(percent)) => {
+            fl!("batch-subtitles-progress-extracting", percent = percent)
+        }
+        (Stage::Extracting, None) => fl!("batch-subtitles-progress-extracting-unknown"),
+        (Stage::Uploading, Some(percent)) => {
+            fl!("batch-subtitles-progress-uploading", percent = percent)
+        }
+        (Stage::Uploading, None) => fl!("batch-subtitles-progress-uploading-unknown"),
+        (Stage::Transcribing, _) => match remaining {
+            Some(left) => fl!(
+                "batch-subtitles-progress-transcribing-left",
+                time = duration_text(left.as_secs_f64().max(1.0))
+            ),
+            None => fl!("batch-subtitles-progress-transcribing"),
+        },
+        _ => fl!("batch-subtitles-progress-saving"),
+    }
 }
 
 /// One file through sonisub. A saved transcript next to it needs no key.
@@ -891,14 +1089,33 @@ fn transcribe(
     token: &CancelToken,
 ) -> anyhow::Result<Outcome> {
     let output = subtitle_path(path);
-    let Some(key) = soniox_key() else {
-        return job::process(path, &output, options, None);
+    let options = &with_capt(options, &output);
+    let (base, key) = match &job.soniox {
+        Some(soniox) => soniox.clone(),
+        None => match soniox_key() {
+            Some(key) => (soniox::DEFAULT_BASE.to_string(), key),
+            None => return job::process(path, &output, options, None),
+        },
     };
-    let client = Client::new(soniox::DEFAULT_BASE, &key)?.with_cancel(token.clone());
+    let client = Client::new(&base, &key)?.with_cancel(token.clone());
     let result = job::process(path, &output, options, Some(&client));
     job.failed_deletes
         .fetch_add(client.failed_deletes(), Ordering::Relaxed);
     result
+}
+
+/// `options` with `clip.capt` added to what is written when the file gets any output at all
+/// (#353): the whole transcript as small text, so a format wanted later is made from it without
+/// paying again. A file whose outputs all exist is left alone, so a folder of old subtitles is
+/// never sent to Soniox only for a CAPT it does not have.
+fn with_capt(options: &job::Options, output: &Path) -> job::Options {
+    let mut options = options.clone();
+    let writes_something =
+        !job::missing_outputs(output, &options.formats, options.force).is_empty();
+    if writes_something && !options.formats.contains(&job::Format::Capt) {
+        options.formats.push(job::Format::Capt);
+    }
+    options
 }
 
 /// The job's record of one file. A file whose work was cancelled is not reached, not failed.
@@ -934,6 +1151,7 @@ fn item_result(path: &Path, result: anyhow::Result<Outcome>, cancelled: bool) ->
         let key_rejected = matches!(api.status, Some(401))
             || api.error_type == "unauthenticated"
             || api.error_type == "permission_denied";
+        result.key_rejected = key_rejected;
         result.stop_job = Some(match api.error_type.as_str() {
             _ if key_rejected => fl!("batch-subtitles-stop-key-rejected"),
             "organization_balance_exhausted" => fl!("batch-subtitles-stop-balance-empty"),
@@ -948,6 +1166,7 @@ fn item_result(path: &Path, result: anyhow::Result<Outcome>, cancelled: bool) ->
 
 /// Why a file failed, short enough for the result list; the log has the whole error.
 fn failure_reason(e: &anyhow::Error) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
     if let Some(api) = api_error(e) {
         return fl!(
             "batch-subtitles-reason-soniox",
@@ -969,12 +1188,17 @@ fn failure_reason(e: &anyhow::Error) -> String {
     {
         return fl!("batch-subtitles-unsupported-reason");
     }
-    e.root_cause().to_string().chars().take(120).collect()
+    // 120 characters as the reader sees them: a path in it never ends in half a flag (#580).
+    let cause = e.root_cause().to_string();
+    cause.graphemes(true).take(120).collect()
 }
 
 /// A written video. A Premiere transcript among the files is worth saying, so the result list
 /// names every file; SRT alone is the plain "done" it always was.
 fn written_result(srt: &Path, files: &[PathBuf]) -> ItemResult {
+    // The CAPT file goes with every transcription; it is not news.
+    let capt = job::Format::Capt.path(srt);
+    let files: Vec<PathBuf> = files.iter().filter(|f| **f != capt).cloned().collect();
     if files.iter().all(|f| f == srt) {
         return ItemResult::new(ItemStatus::Done, None);
     }
@@ -1043,10 +1267,7 @@ mod tests {
 
     impl Folder {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir()
-                .join(format!("frename-subtitles-{name}-{}", std::process::id()));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).expect("temp dir");
+            let dir = frename_core::test_support::fresh_dir(&format!("subtitles-{name}"));
             Self(dir)
         }
 
@@ -1076,10 +1297,11 @@ mod tests {
                 force,
                 ..job::Options::default()
             },
-            excluded,
+            excluded: Mutex::new(excluded),
             usd_per_hour: 0.12,
             uploaded_ms: AtomicU64::new(0),
             failed_deletes: AtomicUsize::new(0),
+            soniox: None,
         }))
     }
 
@@ -1141,6 +1363,47 @@ mod tests {
         assert_eq!(plan.already_subtitled + plan.rebuilt_free, 0);
         assert_eq!(plan.transcribe, 4);
         assert_eq!(plan.shared_name, 1);
+    }
+
+    #[test]
+    fn a_video_with_only_an_ass_counts_as_already_subtitled_until_replace() {
+        let folder = Folder::new("plan-ass");
+        let video = folder.file("clip.mp4", "x");
+        folder.file("clip.ass", "[Events]\n");
+        let files = vec![video.clone()];
+
+        let plan = plan_with(&files, false, Formats::default(), true);
+        assert_eq!((plan.already_subtitled, plan.transcribe), (1, 0));
+        assert_eq!(
+            plan.excluded.get(&video),
+            Some(&fl!("batch-subtitles-reason-already"))
+        );
+
+        let plan = plan_with(&files, true, Formats::default(), true);
+        assert_eq!((plan.already_subtitled, plan.transcribe), (0, 1));
+
+        // Only a Premiere transcript asked for: the .ass says nothing about it.
+        let plan = plan_with(&files, false, PREMIERE_ONLY, true);
+        assert_eq!(plan.already_subtitled, 0);
+    }
+
+    #[test]
+    fn a_video_with_only_a_premiere_transcript_is_still_transcribed_for_its_srt() {
+        let folder = Folder::new("plan-premiere");
+        let video = folder.file("clip.mp4", "x");
+        folder.file("clip.premiere.json", "{}");
+        let plan = plan_with(
+            std::slice::from_ref(&video),
+            false,
+            Formats::default(),
+            true,
+        );
+        assert_eq!(
+            plan.already_subtitled, 0,
+            "the existing rule stays as it is"
+        );
+        assert!(!plan.excluded.contains_key(&video));
+        assert_eq!(plan.transcribe, 1);
     }
 
     const BOTH: Formats = Formats {
@@ -1218,6 +1481,109 @@ mod tests {
         }
     }
 
+    /// A run of one clip, started without the panel, waits for what it needs and says why it
+    /// cannot start (#249).
+    #[test]
+    fn a_run_without_a_panel_walks_its_states_to_ready_or_blocked() {
+        use super::super::Readiness;
+        let video = File::from_path("C:/clips/a.mp4", std::time::SystemTime::UNIX_EPOCH);
+        let checked: Vec<&File> = vec![&video];
+        let state = |options: &Options| options.readiness(&checked);
+        let plan_ready = |options: &mut Options, plan: Plan| {
+            let reads = options.reads(&checked);
+            let generation = reads.plan.map_or(options.generation, |(g, ..)| g);
+            options.update(Message::PlanReady {
+                generation,
+                plan: Box::new(plan),
+            });
+        };
+
+        let mut options = Options::default();
+        options.update(Message::SetSrt(false));
+        assert!(
+            matches!(state(&options), Readiness::Blocked { fix: None, .. }),
+            "no file to write"
+        );
+        options.update(Message::SetSrt(true));
+
+        assert!(matches!(state(&options), Readiness::Waiting), "key unknown");
+        options.update(Message::KeyState(KeyState::Missing));
+        assert!(matches!(
+            state(&options),
+            Readiness::Blocked { fix: Some(_), .. }
+        ));
+        options.update(Message::KeyState(KeyState::Saved));
+        assert!(
+            matches!(state(&options), Readiness::Waiting),
+            "plan pending"
+        );
+
+        plan_ready(&mut options, Plan::default());
+        assert!(
+            matches!(state(&options), Readiness::Blocked { fix: None, .. }),
+            "nothing to do"
+        );
+
+        // A free rebuild needs no price.
+        plan_ready(
+            &mut options,
+            Plan {
+                rebuilt_free: 1,
+                ..Plan::default()
+            },
+        );
+        assert!(matches!(state(&options), Readiness::Ready));
+
+        // A transcription waits for the price, and is refused when the key is rejected.
+        let transcribe = Plan {
+            transcribe: 1,
+            audio_s: 60.0,
+            ..Plan::default()
+        };
+        plan_ready(&mut options, transcribe.clone());
+        options.price = Some(None);
+        assert!(
+            matches!(state(&options), Readiness::Waiting),
+            "price pending"
+        );
+        options.update(Message::PriceReady(Price::Rejected));
+        assert!(matches!(
+            state(&options),
+            Readiness::Blocked { fix: Some(_), .. }
+        ));
+        options.update(Message::PriceReady(Price::Learned(0.1)));
+        assert!(matches!(state(&options), Readiness::Ready));
+    }
+
+    /// As a step of a longer run, a plan with nothing to transcribe (or no format) is a step that
+    /// is skipped, not one that waits; on its own it gives no operation.
+    #[test]
+    fn a_plan_with_nothing_to_do_is_a_skipped_step_but_not_an_operation() {
+        let mut options = Options::default();
+        assert!(options.step_run().is_none(), "no plan yet waits");
+        options.update(Message::KeyState(KeyState::Saved));
+        options.update(Message::PriceReady(Price::Rejected));
+        options.plan = Some(Plan::default());
+        assert!(options.operation().is_none());
+        assert!(
+            matches!(options.step_run(), Some(None)),
+            "skipped, key or not"
+        );
+        let mut options = Options::default();
+        options.update(Message::KeyState(KeyState::Saved));
+        options.plan = Some(Plan {
+            rebuilt_free: 1,
+            ..Plan::default()
+        });
+        assert!(matches!(options.step_run(), Some(Some(_))));
+        options.update(Message::SetSrt(false));
+        options.update(Message::SetPremiere(false));
+        assert!(
+            matches!(options.step_run(), Some(None)),
+            "no format: skipped"
+        );
+    }
+
     #[test]
     fn the_run_writes_the_formats_the_plan_was_made_for() {
         let mut options = Options::default();
@@ -1277,7 +1643,7 @@ mod tests {
             }),
         });
         assert!(options.operation().is_none());
-        let super::Panel { ready, reason, .. } = options.panel(&[&a], SpendSummary::default());
+        let super::Panel { ready, reason, .. } = options.panel(&[&a]);
         assert!(!ready);
         assert_eq!(reason, Some(fl!("batch-reason-subtitles-no-format")));
 
@@ -1295,10 +1661,11 @@ mod tests {
                 formats: BOTH.list(),
                 ..job::Options::default()
             },
-            excluded: HashMap::new(),
+            excluded: Mutex::new(HashMap::new()),
             usd_per_hour: 0.12,
             uploaded_ms: AtomicU64::new(0),
             failed_deletes: AtomicUsize::new(0),
+            soniox: None,
         }));
         let result = run_now(&job, &video);
         assert_eq!(result.status, ItemStatus::Done, "{:?}", result.reason);
@@ -1316,14 +1683,49 @@ mod tests {
                 formats: PREMIERE_ONLY.list(),
                 ..job::Options::default()
             },
-            excluded: HashMap::new(),
+            excluded: Mutex::new(HashMap::new()),
             usd_per_hour: 0.12,
             uploaded_ms: AtomicU64::new(0),
             failed_deletes: AtomicUsize::new(0),
+            soniox: None,
         }));
         assert_eq!(run_now(&job, &only).status, ItemStatus::Done);
         assert!(!subtitle_path(&only).exists());
         assert!(job::Format::Premiere.path(&subtitle_path(&only)).is_file());
+    }
+
+    #[test]
+    fn a_rebuilt_clip_gets_its_capt_file_but_a_finished_one_does_not() {
+        let folder = Folder::new("capt");
+        let video = folder.video("clip.mp4");
+        folder.file("clip.soniox.json", TRANSCRIPT);
+        let job = Run(Arc::new(SubtitleJob {
+            options: job::Options {
+                formats: Formats::default().list(),
+                ..job::Options::default()
+            },
+            excluded: Mutex::new(HashMap::new()),
+            usd_per_hour: 0.12,
+            uploaded_ms: AtomicU64::new(0),
+            failed_deletes: AtomicUsize::new(0),
+            soniox: None,
+        }));
+        let result = run_now(&job, &video);
+        assert_eq!(result.status, ItemStatus::Done);
+        assert_eq!(result.reason, None, "the CAPT file is not listed as news");
+        let capt = frename_core::capt_path(&video);
+        assert!(capt.is_file(), "clip.capt written next to the clip");
+        let text = std::fs::read_to_string(&capt).expect("capt");
+        assert!(
+            sonisub::captions::capt::Doc::parse(&text).is_ok(),
+            "the file is a CAPT document"
+        );
+
+        // A clip whose outputs all exist is left as it is: no CAPT is made for it.
+        let old = folder.video("old.mp4");
+        folder.file("old.srt", "1\n00:00:01,000 --> 00:00:02,000\nHi\n");
+        assert!(run_now(&job, &old).status == ItemStatus::Skipped);
+        assert!(!frename_core::capt_path(&old).exists());
     }
 
     fn uploaded(job: &Run) -> u64 {
@@ -1336,6 +1738,24 @@ mod tests {
         let video = folder.file("clip.mov", "x");
         let excluded = HashMap::from([(video.clone(), fl!("batch-subtitles-shared-name-reason"))]);
         let result = run_now(&job(excluded, true), &video);
+        assert_eq!(result.status, ItemStatus::Skipped);
+        assert_eq!(
+            result.reason,
+            Some(fl!("batch-subtitles-shared-name-reason"))
+        );
+    }
+
+    /// The editor saves a tag change on a clip the run has not reached: the clip is renamed, and
+    /// what the plan excluded follows it, or it would be sent to Soniox and paid for.
+    #[test]
+    fn an_excluded_clip_renamed_before_its_turn_stays_excluded() {
+        let folder = Folder::new("excluded-renamed");
+        let video = folder.video("clip.mp4");
+        let renamed = video.with_file_name("clip [tag].mp4");
+        let excluded = HashMap::from([(video.clone(), fl!("batch-subtitles-shared-name-reason"))]);
+        let job = job(excluded, true);
+        job.path_changed(&video, &renamed);
+        let result = run_now(&job, &renamed);
         assert_eq!(result.status, ItemStatus::Skipped);
         assert_eq!(
             result.reason,
@@ -1449,9 +1869,10 @@ mod tests {
         let folder = Folder::new("free");
         let video = folder.video("clip.mp4");
         folder.file("clip.soniox.json", TRANSCRIPT);
-        let result = run_now(&job(HashMap::new(), false), &video);
+        let job = job(HashMap::new(), false);
+        let result = run_now(&job, &video);
         assert_eq!(result.status, ItemStatus::Done, "{:?}", result.reason);
-        assert_eq!(result.spend, None, "nothing was sent to Soniox");
+        assert_eq!(job.report(), None, "nothing was sent to Soniox");
     }
 
     #[test]
@@ -1468,6 +1889,18 @@ mod tests {
             failure_reason(&anyhow::anyhow!("unsupported container")),
             fl!("batch-subtitles-unsupported-reason")
         );
+    }
+
+    /// #580: a long failure reason is cut to 120 characters as the reader sees them, so a path
+    /// in it never ends in half a flag.
+    #[test]
+    fn a_long_failure_reason_keeps_whole_flags() {
+        let reason = failure_reason(&anyhow::anyhow!("A{}", "🇵🇹🇪🇸".repeat(100)));
+        let indicators = reason
+            .chars()
+            .filter(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(c))
+            .count();
+        assert_eq!(indicators, 2 * 119);
     }
 
     #[test]
@@ -1623,7 +2056,7 @@ mod tests {
         options.update(Message::PriceReady(Price::Learned(0.1)));
         assert!(options.operation().is_some());
         // Only the label and readiness: the page borrows the options.
-        let super::Panel { run, ready, .. } = options.panel(&[&a], SpendSummary::default());
+        let super::Panel { run, ready, .. } = options.panel(&[&a]);
         assert_eq!(
             (run, ready),
             (
@@ -1679,5 +2112,215 @@ mod tests {
             "{:?}",
             job.report()
         );
+    }
+
+    /// A scripted Soniox on a local port: uploads take `upload_ms`, the job stays "processing" for
+    /// `polls` status checks.
+    struct MockSoniox {
+        url: String,
+    }
+
+    impl MockSoniox {
+        fn start(upload_ms: u64, polls: usize) -> Self {
+            use std::io::{BufRead, BufReader, Read, Write};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let url = format!("http://{}/v1", listener.local_addr().expect("addr"));
+            let checks = Arc::new(AtomicUsize::new(0));
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let checks = checks.clone();
+                    std::thread::spawn(move || {
+                        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        let mut parts = line.split_whitespace();
+                        let method = parts.next().unwrap_or_default().to_string();
+                        let path = parts.next().unwrap_or_default().to_string();
+                        let (mut length, mut chunked) = (0usize, false);
+                        loop {
+                            let mut header = String::new();
+                            reader.read_line(&mut header).unwrap_or(0);
+                            let header = header.trim_end().to_ascii_lowercase();
+                            if header.is_empty() {
+                                break;
+                            }
+                            if let Some(v) = header.strip_prefix("content-length:") {
+                                length = v.trim().parse().unwrap_or(0);
+                            }
+                            chunked |= header.starts_with("transfer-encoding:")
+                                && header.contains("chunked");
+                        }
+                        if chunked {
+                            loop {
+                                let mut size = String::new();
+                                reader.read_line(&mut size).unwrap_or(0);
+                                let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
+                                let mut chunk = vec![0; n + 2];
+                                if reader.read_exact(&mut chunk).is_err() || n == 0 {
+                                    break;
+                                }
+                            }
+                        } else {
+                            let mut body = vec![0; length];
+                            let _ = reader.read_exact(&mut body);
+                        }
+                        let (status, body) = match (method.as_str(), path.as_str()) {
+                            ("POST", "/v1/files") => {
+                                std::thread::sleep(Duration::from_millis(upload_ms));
+                                (201, r#"{"id": "f1"}"#.to_string())
+                            }
+                            ("POST", "/v1/transcriptions") => {
+                                (201, r#"{"id": "t1", "status": "queued"}"#.to_string())
+                            }
+                            ("GET", "/v1/transcriptions/t1") => {
+                                let done = checks.fetch_add(1, Ordering::Relaxed) >= polls;
+                                let status = if done { "completed" } else { "processing" };
+                                (200, format!(r#"{{"id": "t1", "status": "{status}"}}"#))
+                            }
+                            ("GET", "/v1/transcriptions/t1/transcript") => {
+                                (200, TRANSCRIPT.to_string())
+                            }
+                            ("DELETE", _) => (204, String::new()),
+                            _ => (404, "{}".to_string()),
+                        };
+                        let mut stream = stream;
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    });
+                }
+            });
+            Self { url }
+        }
+    }
+
+    /// A job against `mock`, polling every 100 ms.
+    fn job_against(mock: &MockSoniox) -> Run {
+        Run(Arc::new(SubtitleJob {
+            options: job::Options {
+                poll: Duration::from_millis(100),
+                ..job::Options::default()
+            },
+            excluded: Mutex::new(HashMap::new()),
+            usd_per_hour: 0.12,
+            uploaded_ms: AtomicU64::new(0),
+            failed_deletes: AtomicUsize::new(0),
+            soniox: Some((mock.url.clone(), "test-key".to_string())),
+        }))
+    }
+
+    /// Runs the file and looks at its bar every few milliseconds. `stop_at` raises the batch's
+    /// cancel flag the first time the label starts with it.
+    fn watch_run(
+        job: &Run,
+        video: &Path,
+        stop_at: Option<&str>,
+    ) -> (ItemResult, Vec<(f32, String)>) {
+        let progress = ItemProgress::default();
+        let cancel = AtomicBool::new(false);
+        let done = AtomicBool::new(false);
+        let mut seen: Vec<(f32, String)> = Vec::new();
+        let result = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                let result = run(job, video, &cancel, &progress);
+                done.store(true, Ordering::Relaxed);
+                result
+            });
+            while !done.load(Ordering::Relaxed) {
+                let now = progress.now();
+                if stop_at.is_some_and(|label| now.1.starts_with(label)) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                if seen.last() != Some(&now) {
+                    seen.push(now);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            worker.join().expect("the file's work does not panic")
+        });
+        (result, seen)
+    }
+
+    #[test]
+    fn the_bar_moves_through_the_stages_and_never_sits_at_zero() {
+        let folder = Folder::new("progress");
+        let video = folder.video("clip.mp4");
+        let mock = MockSoniox::start(300, 6);
+
+        let (result, seen) = watch_run(&job_against(&mock), &video, None);
+
+        assert_eq!(result.status, ItemStatus::Done, "{:?}", result.reason);
+        let fractions: Vec<f32> = seen.iter().map(|(f, _)| *f).collect();
+        assert!(
+            fractions.windows(2).all(|w| w[0] <= w[1]),
+            "only forward: {seen:?}"
+        );
+        // Saving takes a few milliseconds: the bar is not looked at in time to catch it.
+        for stage in ["extracting audio", "uploading", "transcribing"] {
+            assert!(
+                seen.iter().any(|(_, label)| label.starts_with(stage)),
+                "no `{stage}` in {seen:?}"
+            );
+        }
+        assert!(
+            seen.iter().any(|(f, _)| (0.2..0.9).contains(f)),
+            "the bar was somewhere in the middle: {seen:?}"
+        );
+        assert!(
+            seen.iter()
+                .any(|(_, label)| label.starts_with("uploading") && label.contains('%')),
+            "a stage with a fraction says it: {seen:?}"
+        );
+        assert!(
+            seen.iter().any(|(_, label)| label.contains("left")),
+            "the estimate says the time left: {seen:?}"
+        );
+        assert!(subtitle_path(&video).exists());
+    }
+
+    #[test]
+    fn cancelling_in_each_stage_leaves_the_file_not_reached() {
+        for stage in ["extracting audio", "uploading", "transcribing"] {
+            let folder = Folder::new(&format!("cancel-{}", stage.replace(' ', "-")));
+            let video = folder.video("clip.mp4");
+            let mock = MockSoniox::start(800, 1000);
+
+            let (result, seen) = watch_run(&job_against(&mock), &video, Some(stage));
+
+            assert_eq!(result.status, ItemStatus::Pending, "{stage}: {seen:?}");
+            assert!(result.reason.is_none(), "{stage}: {:?}", result.reason);
+            assert!(!subtitle_path(&video).exists(), "{stage}");
+        }
+    }
+
+    #[test]
+    fn what_a_report_says_on_the_bar() {
+        let left = Some(Duration::from_secs(75));
+        assert_eq!(
+            stage_label(Stage::Extracting, Some(0.4), None),
+            "extracting audio 40 %"
+        );
+        assert_eq!(
+            stage_label(Stage::Extracting, None, None),
+            "extracting audio"
+        );
+        assert_eq!(
+            stage_label(Stage::Uploading, Some(0.7), None),
+            "uploading 70 %"
+        );
+        assert_eq!(
+            stage_label(Stage::Transcribing, Some(0.5), left),
+            "transcribing… about 1 min left"
+        );
+        assert_eq!(
+            stage_label(Stage::Transcribing, Some(0.95), None),
+            "transcribing…"
+        );
+        assert_eq!(stage_label(Stage::Downloading, Some(0.0), None), "saving");
+        assert_eq!(stage_label(Stage::Writing, Some(1.0), None), "saving");
     }
 }

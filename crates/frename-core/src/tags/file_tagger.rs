@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use super::file_snapshot::FileSnapshot;
-use super::file_tagger_backend::FileTaggerBackend;
+use super::file_tagger_backend::{FileTaggerBackend, Saved};
 use super::folder_info::FolderInfo;
 use super::folder_tag_store::FolderTagStore;
 use super::in_memory_file_tagger::InMemoryFileTagger;
@@ -44,6 +44,11 @@ impl FileTagger {
         backend().save(snapshot, path)
     }
 
+    /// [`Self::save`], and what the save did with the in/out points (see [`Saved`]).
+    pub fn save_reporting(snapshot: &FileSnapshot, path: &Path) -> Saved {
+        backend().save_reporting(snapshot, path)
+    }
+
     /// Bring the tag `tag` in line with the file's comment: added last when the file has a
     /// comment of the editor's (an AI block alone does not count), removed when it has none. Returns the outcome like a move: `NothingToMove` when
     /// the name already matches, `Failed` when the rename did not happen.
@@ -51,21 +56,21 @@ impl FileTagger {
         let mut snapshot = Self::parse(path, &FolderInfo::default());
         // Only the editor's own text counts; an AI description alone does not.
         let commented = crate::ai::has_editor_comment(snapshot.comment());
-        let tagged = snapshot.tags().iter().any(|t| t.eq_ignore_ascii_case(tag));
+        let tagged = snapshot.tags().iter().any(|t| super::same_tag_name(t, tag));
         if commented == tagged {
             return MoveOutcome::NothingToMove;
         }
         let mut tags: Vec<String> = snapshot
             .tags()
             .iter()
-            .filter(|t| !t.eq_ignore_ascii_case(tag))
+            .filter(|t| !super::same_tag_name(t, tag))
             .cloned()
             .collect();
         if commented {
             tags.push(tag.to_string());
         }
         snapshot.set_tags(tags);
-        Self::renamed(Self::save(&snapshot, path), path)
+        Self::renamed(Self::save_reporting(&snapshot, path), path)
     }
 
     /// Put the tags in the file's name in the folder's tag order (the tag panel's order), as the
@@ -82,13 +87,15 @@ impl FileTagger {
             return MoveOutcome::NothingToMove;
         }
         snapshot.set_tags(sorted);
-        Self::renamed(Self::save(&snapshot, path), path)
+        Self::renamed(Self::save_reporting(&snapshot, path), path)
     }
 
     /// Rename the file at `path` to the tag spacing chosen now (see
     /// [`crate::set_space_after_tags`]). Returns the outcome like a move.
     pub fn respace_tags(path: &Path) -> MoveOutcome {
-        let snapshot = Self::parse(path, &FolderInfo::default());
+        let mut snapshot = Self::parse(path, &FolderInfo::default());
+        // Built in the spacing chosen now, not kept as the file spells it.
+        snapshot.set_initial_file_name("");
         let current = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -96,14 +103,22 @@ impl FileTagger {
         if snapshot.file_name() == current {
             return MoveOutcome::NothingToMove;
         }
-        Self::renamed(Self::save(&snapshot, path), path)
+        Self::renamed(Self::save_reporting(&snapshot, path), path)
     }
 
     /// "Comment → markers": turn the lines of the file's comment that start with a time
     /// (`03:24 — shaky`) into clip markers and take them out of the comment (see
-    /// [`crate::comment_to_markers`]). The comment changes only after the markers were written,
-    /// so a failed write leaves the file as it was. Lines past the end of the clip stay.
+    /// [`crate::comment_to_markers`]): a line for a moment that has a marker renames it in
+    /// place, and markers the clip already has on one moment are merged. The comment changes
+    /// only after the markers were written, so a failed write leaves the comment as it was (the
+    /// markers may already be merged). A comment save that does not take (a name taken) is
+    /// `Failed` even when the markers were already written. Lines past the end of the clip stay.
     pub fn comment_to_markers(path: &Path) -> Result<MoveOutcome, MarkersError> {
+        Self::comment_to_markers_reporting(path).map(|(outcome, _)| outcome)
+    }
+
+    /// [`Self::comment_to_markers`], and how many duplicate markers it merged away.
+    pub fn comment_to_markers_reporting(path: &Path) -> Result<(MoveOutcome, usize), MarkersError> {
         let mut snapshot = Self::parse(path, &FolderInfo::default());
         let markers =
             Self::load_markers(path).ok_or_else(|| crate::metadata::cannot_hold_markers(path))?;
@@ -115,38 +130,69 @@ impl FileTagger {
                 result.past_end
             );
         }
-        if result.lines_moved == 0 && result.added.is_empty() {
-            return Ok(MoveOutcome::NothingToMove);
+        // Markers a line renamed or recolored keep their place and GUID.
+        let renamed: Vec<Marker> = markers
+            .iter()
+            .map(|m| {
+                result
+                    .updated
+                    .iter()
+                    .find(|u| u.guid.is_some() && u.guid == m.guid)
+                    .unwrap_or(m)
+                    .clone()
+            })
+            .chain(result.added.iter().cloned())
+            .collect();
+        // Markers on one moment are one marker (see [`crate::merge_duplicate_markers`]).
+        let (all, merged_away) = crate::merge_duplicate_markers(&renamed);
+        let markers_changed =
+            !result.added.is_empty() || !result.updated.is_empty() || merged_away > 0;
+        if result.lines_moved == 0 && !markers_changed {
+            return Ok((MoveOutcome::NothingToMove, 0));
         }
-        if !result.added.is_empty() {
-            let all: Vec<Marker> = markers.into_iter().chain(result.added).collect();
-            Self::save_markers(path, &all, &HashSet::new())?;
+        if markers_changed {
+            Self::save_markers(path, &all, &known_guids(&markers))?;
         }
         if result.lines_moved == 0 {
             // Only AI segments became markers: the comment keeps its block as it is.
-            return Ok(MoveOutcome::Moved(path.to_path_buf()));
+            return Ok((MoveOutcome::Moved(path.to_path_buf()), merged_away));
         }
         let was_commented = !snapshot.comment().trim().is_empty();
         snapshot.set_comment(result.comment);
         Self::follow_commented_tag(&mut snapshot, was_commented);
-        Ok(MoveOutcome::Moved(Self::save(&snapshot, path)))
+        Ok((Self::saved_outcome(&snapshot, path), merged_away))
     }
 
     /// "Markers → comment": append a line per clip marker to the file's comment, leaving out
-    /// lines it already has (see [`crate::markers_to_comment`]). The markers stay in the file.
+    /// lines it already has (see [`crate::markers_to_comment`]). Markers the clip has twice on
+    /// one moment are merged first, in the video as well. The markers stay in the file.
     pub fn markers_to_comment(path: &Path) -> Result<MoveOutcome, MarkersError> {
+        Self::markers_to_comment_reporting(path).map(|(outcome, _)| outcome)
+    }
+
+    /// [`Self::markers_to_comment`], and how many duplicate markers it merged away.
+    pub fn markers_to_comment_reporting(path: &Path) -> Result<(MoveOutcome, usize), MarkersError> {
         let mut snapshot = Self::parse(path, &FolderInfo::default());
-        let Some(markers) = Self::load_markers(path) else {
-            return Ok(MoveOutcome::NothingToMove);
+        let Some(loaded) = Self::load_markers(path) else {
+            return Ok((MoveOutcome::NothingToMove, 0));
         };
+        let (markers, merged_away) = crate::merge_duplicate_markers(&loaded);
+        if merged_away > 0 {
+            Self::save_markers(path, &markers, &known_guids(&loaded))?;
+        }
         let (comment, added) = crate::markers::markers_to_comment(snapshot.comment(), &markers);
         if added == 0 {
-            return Ok(MoveOutcome::NothingToMove);
+            let outcome = if merged_away > 0 {
+                MoveOutcome::Moved(path.to_path_buf())
+            } else {
+                MoveOutcome::NothingToMove
+            };
+            return Ok((outcome, merged_away));
         }
         let was_commented = !snapshot.comment().trim().is_empty();
         snapshot.set_comment(comment);
         Self::follow_commented_tag(&mut snapshot, was_commented);
-        Ok(MoveOutcome::Moved(Self::save(&snapshot, path)))
+        Ok((Self::saved_outcome(&snapshot, path), merged_away))
     }
 
     /// The commented tag follows a comment that appeared or went, as it does when the comment
@@ -161,7 +207,7 @@ impl FileTagger {
         let mut tags: Vec<String> = snapshot
             .tags()
             .iter()
-            .filter(|t| !t.eq_ignore_ascii_case(&tag))
+            .filter(|t| !super::same_tag_name(t, &tag))
             .cloned()
             .collect();
         if commented {
@@ -177,13 +223,41 @@ impl FileTagger {
         backend().reload_metadata(path)
     }
 
-    /// The outcome of a save that must rename `path`: a save that failed keeps the old path.
-    fn renamed(new_path: PathBuf, path: &Path) -> MoveOutcome {
-        if new_path == path {
+    /// Save `snapshot` to `path` and tell whether it took: `Failed` when what was read back
+    /// differs from what was wanted (a name taken, a rename or write that failed), so a move
+    /// that changed nothing is never reported as done (#503).
+    fn saved_outcome(snapshot: &FileSnapshot, path: &Path) -> MoveOutcome {
+        let (saved, read_back) = snapshot.save_and_reparse(path);
+        if saved.name_too_long {
+            MoveOutcome::NameTooLong(saved.path)
+        } else if crate::recovery::saved_what_was_wanted(
+            snapshot,
+            &read_back,
+            saved.points_in_comment,
+        ) {
+            MoveOutcome::Moved(saved.path)
+        } else {
+            log::warn!("markers: the comment of {path:?} was not saved");
+            MoveOutcome::Failed(saved.path)
+        }
+    }
+
+    /// The outcome of a save that must rename `path`: a save that failed keeps the old path, and
+    /// says so apart when a sidecar's name would have been too long (#533).
+    fn renamed(saved: Saved, path: &Path) -> MoveOutcome {
+        let new_path = saved.path;
+        if saved.name_too_long {
+            MoveOutcome::NameTooLong(new_path)
+        } else if new_path == path {
             MoveOutcome::Failed(new_path)
         } else {
             MoveOutcome::Moved(new_path)
         }
+    }
+
+    /// Whether saves reach the files on disk; see [`FileTaggerBackend::writes_files`].
+    pub fn writes_files() -> bool {
+        backend().writes_files()
     }
 
     /// Where the file at `path` is on disk; see [`FileTaggerBackend::disk_path`].
@@ -242,22 +316,18 @@ impl FileTagger {
         backend().save_markers(path, markers, known)
     }
 
-    /// Write the moments of an AI description into the file at `path` as markers in
-    /// [`crate::AI_MARKER_COLOR`], replacing the AI markers a previous run wrote (see
+    /// Write the moments of an AI description into the file at `path` as markers, replacing the
+    /// AI markers a previous run wrote that the editor left as they were (see
     /// [`crate::replace_ai_markers`]). Moments past the end of the clip are left out.
-    pub fn save_ai_markers(
-        path: &Path,
-        segments: &[crate::MarkerLine],
-    ) -> Result<(), MarkersError> {
+    pub fn save_ai_markers(path: &Path, new_ai: Vec<Marker>) -> Result<(), MarkersError> {
         let existing =
             Self::load_markers(path).ok_or_else(|| crate::metadata::cannot_hold_markers(path))?;
         let clip_length = crate::metadata::clip_length_ms(&Self::disk_path(path));
-        let in_clip: Vec<crate::MarkerLine> = segments
-            .iter()
-            .filter(|s| clip_length.is_none_or(|clip| s.start_ms <= clip))
-            .cloned()
+        let in_clip: Vec<Marker> = new_ai
+            .into_iter()
+            .filter(|m| clip_length.is_none_or(|clip| m.start_ms <= clip))
             .collect();
-        let (markers, dropped) = crate::markers::replace_ai_markers(&existing, &in_clip);
+        let (markers, dropped) = crate::markers::replace_ai_markers(&existing, in_clip);
         Self::save_markers(path, &markers, &dropped)
     }
 
@@ -273,9 +343,21 @@ impl FileTagger {
         backend().rotate_video(path, quarter_turns)
     }
 
-    /// Save a screenshot image for the given file and position.
-    pub fn save_screenshot(file_path: &Path, position_ms: u64, image_data: &[u8]) {
-        backend().save_screenshot(file_path, position_ms, image_data);
+    /// Save a screenshot image for the given file and position. An error says it was not
+    /// written (#424). No image (the player had no frame to give) writes nothing and is an
+    /// `InvalidData` error: an empty `.jpg` next to the clip is no frame (#430).
+    pub fn save_screenshot(
+        file_path: &Path,
+        position_ms: u64,
+        image_data: &[u8],
+    ) -> std::io::Result<()> {
+        if image_data.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "no frame was captured",
+            ));
+        }
+        backend().save_screenshot(file_path, position_ms, image_data)
     }
 
     /// Load the raw image bytes for a screenshot by position.
@@ -286,8 +368,9 @@ impl FileTagger {
 }
 
 /// Whether `new_path`, or one of the sidecars that travel with it (comment, subtitle,
-/// transcript), already exists — checked before any write a rename would otherwise make, since
-/// renaming onto an existing file (issue #84) or its sidecar would silently replace it.
+/// transcript, CAPT, description file, screenshot at a time the old clip has one), already
+/// exists — checked before any write a rename would otherwise make, since renaming onto an
+/// existing file (issue #84) or its sidecar would silently replace it.
 ///
 /// A `new_path` that differs from `old_path` only by case is never "taken": on Windows' case-
 /// insensitive, case-preserving filesystem it is the same file being renamed, not another one,
@@ -303,26 +386,157 @@ pub(crate) fn target_name_taken(old_path: &Path, new_path: &Path) -> bool {
     [
         new_path.to_path_buf(),
         crate::comment::comment_path(new_path),
-        crate::subtitles::subtitle_path(new_path),
         crate::subtitles::transcript_path(new_path),
+        crate::subtitles::capt_path(new_path),
+        crate::description::path(new_path),
     ]
     .iter()
+    .chain(crate::subtitles::subtitle_candidates(new_path).iter())
     .any(|p| p.exists())
+        || super::production_file_tagger::screenshot_positions(old_path)
+            .into_iter()
+            .any(|ms| super::production_file_tagger::screenshot_path(new_path, ms).exists())
+}
+
+/// Whether the folder of `path` would refuse its file name as too long. Asked of the file
+/// system, not guessed from the operating system: ext4 and APFS count 255 bytes of UTF-8, but an
+/// exFAT card or an NTFS drive on Linux or macOS counts 255 UTF-16 units (a Cyrillic name fits
+/// there that ext4 refuses). Looking a name up has no side effect and fails with
+/// `ENAMETOOLONG` (`InvalidFilename`) only where the name really is too long. On Windows every
+/// volume (NTFS, exFAT, FAT32) takes 255 UTF-16 units, so the name is also counted there.
+fn name_too_long(path: &Path) -> bool {
+    #[cfg(windows)]
+    if path
+        .file_name()
+        .is_some_and(|name| std::os::windows::ffi::OsStrExt::encode_wide(name).count() > 255)
+    {
+        return true;
+    }
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidFilename
+    )
+}
+
+/// The first sidecar of `old_path` (a screenshot, a subtitle file, the CAPT file or the saved
+/// transcript) whose name under `new_path` would be longer than a folder takes, or `None` when
+/// every one fits. Such a sidecar could not follow the clip: it would stay under the old name,
+/// lost to the clip (#526), so the clip keeps its name instead. Only sidecars that are there
+/// count. The comment file is not among them: a comment that cannot be written has its own
+/// notice (#416).
+pub(crate) fn sidecar_name_too_long(old_path: &Path, new_path: &Path) -> Option<PathBuf> {
+    if old_path == new_path {
+        return None;
+    }
+    let screenshots = super::production_file_tagger::screenshot_positions(old_path)
+        .into_iter()
+        .map(|ms| super::production_file_tagger::screenshot_path(new_path, ms));
+    let companions = crate::subtitles::companion_paths(old_path, new_path)
+        .filter(|(old, _)| old.is_file())
+        .map(|(_, new)| new);
+    screenshots.chain(companions).find(|p| name_too_long(p))
+}
+
+/// Move the sidecars that travel with a renamed clip (comment, subtitles, transcript,
+/// screenshots) from the
+/// names of `old_path` to those of `new_path`. The one list for the save that renames a clip and
+/// for its undo and redo, so they cannot drift apart; it matches the set `target_name_taken`
+/// and `sidecar_name_too_long` guard.
+///
+/// Every file that can move is moved; the result says which did and the first one that could not
+/// (another program holds it open, #622), so the caller can move them back or try again later.
+pub(crate) fn rename_sidecars(old_path: &Path, new_path: &Path) -> SidecarMove {
+    let mut moves = SidecarMove::default();
+    super::production_file_tagger::rename_screenshots(old_path, new_path, &mut moves);
+    crate::comment::rename_comment_file(old_path, new_path, &mut moves);
+    crate::subtitles::rename_subtitle_file(old_path, new_path, &mut moves);
+    moves
+}
+
+/// What moving a clip's side files did: the files moved (old path, new path) in order, and the
+/// first move the system refused.
+#[derive(Debug, Default)]
+pub(crate) struct SidecarMove {
+    moved: Vec<(PathBuf, PathBuf)>,
+    failed: Option<std::io::Error>,
+}
+
+impl SidecarMove {
+    /// Move one side file, recording what happened. `what` names it in the log.
+    pub(crate) fn rename(&mut self, what: &str, old: &Path, new: &Path) {
+        match rename_file(old, new) {
+            Ok(()) => self.moved.push((old.to_path_buf(), new.to_path_buf())),
+            Err(e) => {
+                log::warn!("{what}: failed to rename {old:?} → {new:?}: {e}");
+                self.failed.get_or_insert(e);
+            }
+        }
+    }
+
+    /// The first move the system refused, if any.
+    pub(crate) fn into_result(self) -> Result<(), (Vec<(PathBuf, PathBuf)>, std::io::Error)> {
+        match self.failed {
+            None => Ok(()),
+            Some(e) => Err((self.moved, e)),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static HELD: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tests: on this thread, a file at `path` cannot be moved, as when another program holds it
+/// open on Windows (#622).
+#[cfg(test)]
+pub(crate) fn hold_on_this_thread(path: &Path) {
+    HELD.with(|held| held.borrow_mut().push(path.to_path_buf()));
+}
+
+/// `std::fs::rename`, which in tests refuses a file held with [`hold_on_this_thread`].
+pub(crate) fn rename_file(old: &Path, new: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if HELD.with(|held| held.borrow().iter().any(|h| h == old)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "held open by another program (test)",
+        ));
+    }
+    std::fs::rename(old, new)
+}
+
+/// Move the side files in `moved` back to where they were, last first. False when one of them
+/// could not go back (it stays under the new name).
+pub(crate) fn move_back(moved: Vec<(PathBuf, PathBuf)>) -> bool {
+    let mut all = true;
+    for (old, new) in moved.into_iter().rev() {
+        if let Err(e) = rename_file(&new, &old) {
+            log::error!("could not move {new:?} back to {old:?}: {e}");
+            all = false;
+        }
+    }
+    all
 }
 
 /// Extension trait: save this snapshot then re-parse from the new path.
-/// Returns `(new_path, new_snapshot)`.
 pub trait SaveAndReparse {
-    fn save_and_reparse(&self, path: &Path) -> (PathBuf, FileSnapshot);
+    /// What the save did (its path after, see [`Saved`]) and the snapshot read back from there.
+    fn save_and_reparse(&self, path: &Path) -> (Saved, FileSnapshot);
 }
 
 impl SaveAndReparse for FileSnapshot {
-    fn save_and_reparse(&self, path: &Path) -> (PathBuf, FileSnapshot) {
-        let new_path = FileTagger::save(self, path);
-        let folder_info = FolderInfo::default();
-        let snapshot = FileTagger::parse(&new_path, &folder_info);
-        (new_path, snapshot)
+    fn save_and_reparse(&self, path: &Path) -> (Saved, FileSnapshot) {
+        let saved = FileTagger::save_reporting(self, path);
+        let snapshot = FileTagger::parse(&saved.path, &FolderInfo::default());
+        (saved, snapshot)
     }
+}
+
+/// The GUIDs of `markers`, which a save may replace or drop: a marker left out of the list
+/// leaves the file only when its GUID is among them.
+fn known_guids(markers: &[Marker]) -> HashSet<String> {
+    markers.iter().filter_map(|m| m.guid.clone()).collect()
 }
 
 #[cfg(test)]
@@ -343,11 +557,73 @@ mod tests {
         assert!(!target_name_taken(&old_path, &new_path));
     }
 
+    /// A `.capt` already standing at the new name blocks the rename, like the other sidecars.
+    #[test]
+    fn an_existing_capt_file_makes_the_new_name_taken() {
+        let dir = crate::test_support::fresh_dir("capt-taken");
+        let (old_path, new_path) = (dir.join("goat.mov"), dir.join("tag.goat.mov"));
+        assert!(!target_name_taken(&old_path, &new_path));
+        std::fs::write(crate::subtitles::capt_path(&new_path), "capt").expect("capt");
+        assert!(target_name_taken(&old_path, &new_path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A description file already standing at the new name blocks the rename too (#388).
+    #[test]
+    fn an_existing_description_file_makes_the_new_name_taken() {
+        let dir = crate::test_support::fresh_dir("describe-taken");
+        let (old_path, new_path) = (dir.join("goat.mov"), dir.join("tag.goat.mov"));
+        assert!(!target_name_taken(&old_path, &new_path));
+        std::fs::write(crate::description::path(&new_path), "{}").expect("description file");
+        assert!(target_name_taken(&old_path, &new_path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #526: only a sidecar that is there counts, and only when its new name is too long for
+    /// the folder (ext4 here: 255 bytes). A missing one, or one whose new name fits, does not.
+    #[cfg(unix)]
+    #[test]
+    fn only_an_existing_sidecar_whose_new_name_is_too_long_counts() {
+        let dir = crate::test_support::fresh_dir("sidecar-too-long");
+        // 240 bytes: `.soniox.json` makes 252 of the old name, 257 with `.pick`.
+        let stem = "я".repeat(120);
+        let old_path = dir.join(format!("{stem}.mov"));
+        let new_path = dir.join(format!("{stem}.pick.mov"));
+        let short = dir.join("clip.pick.mov");
+        assert_eq!(
+            sidecar_name_too_long(&old_path, &new_path),
+            None,
+            "none there"
+        );
+
+        std::fs::write(crate::subtitles::transcript_path(&old_path), "{}").expect("transcript");
+        assert_eq!(
+            sidecar_name_too_long(&old_path, &new_path),
+            Some(crate::subtitles::transcript_path(&new_path))
+        );
+        assert_eq!(sidecar_name_too_long(&old_path, &short), None, "fits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #430: no captured frame writes no file and says why.
+    #[test]
+    fn an_empty_frame_is_not_saved() {
+        let dir = crate::test_support::fresh_dir("empty-frame");
+        let clip = dir.join("clip.mov");
+        std::fs::write(&clip, b"clip").expect("clip");
+        let err = FileTagger::save_screenshot(&clip, 1_000, &[]).expect_err("refused");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            std::fs::read_dir(&dir).expect("dir").count(),
+            1,
+            "nothing written"
+        );
+    }
+
     /// Tags follow the folder's order; a file already in order is left alone.
     #[test]
     fn tags_are_sorted_in_the_folder_order() {
-        let folder = std::env::temp_dir().join(format!("frename-sort-test-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).expect("temp dir");
+        let folder = crate::test_support::fresh_dir("sort-test");
         let mut store = FolderTagStore::for_folder(&folder);
         // Orders after the built-in tags', Zeta first.
         store
@@ -375,6 +651,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    /// #642: a save of a clip nobody changed keeps its spelling; the batch action that
+    /// respaces names still renames it. (The space setting is off in tests.)
+    #[test]
+    fn only_respacing_renames_a_name_that_says_the_same() {
+        let path = Path::new("/frename-respace-test/Food. Goat. clip.mp4");
+        let kept = FileTagger::save(&FileSnapshot::parse("Food. Goat. clip.mp4"), path);
+        assert_eq!(kept, path);
+
+        let MoveOutcome::Moved(respaced) = FileTagger::respace_tags(path) else {
+            panic!("the batch action renames it");
+        };
+        assert!(respaced.ends_with("Food.Goat.clip.mp4"), "{respaced:?}");
+        assert!(matches!(
+            FileTagger::respace_tags(&respaced),
+            MoveOutcome::NothingToMove
+        ));
+    }
+
     /// Core tests run with the default in-memory backend, so paths need not exist.
     #[test]
     fn the_commented_tag_follows_the_comment_of_the_file() {
@@ -395,6 +689,21 @@ mod tests {
             MoveOutcome::NothingToMove
         );
 
+        // #494: in any alphabet, not only A–Z.
+        let path = Path::new(r"C:\frename-sync-test\Лес.clip.mp4");
+        let mut cyrillic = FileSnapshot::parse("Лес.clip.mp4");
+        cyrillic.set_comment("коза".to_string());
+        let path = FileTagger::save(&cyrillic, path);
+        let MoveOutcome::Moved(tagged_ru) = FileTagger::sync_commented_tag(&path, "Готово")
+        else {
+            panic!("the tag must be added");
+        };
+        assert_eq!(
+            FileTagger::sync_commented_tag(&tagged_ru, "готово"),
+            MoveOutcome::NothingToMove,
+            "the tag is there in other capitals"
+        );
+
         let mut cleared = FileTagger::parse(&tagged, &FolderInfo::default());
         cleared.set_comment(String::new());
         let tagged = FileTagger::save(&cleared, &tagged);
@@ -408,9 +717,7 @@ mod tests {
     /// Both directions of "Markers ⇄ comment", run twice: the second run changes nothing.
     #[test]
     fn comment_lines_and_markers_convert_both_ways_and_reruns_change_nothing() {
-        let dir =
-            std::env::temp_dir().join(format!("frename-markers-batch-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir("markers-batch");
         let file = dir.join("clip.mov");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
         std::fs::copy(fixture, &file).expect("copy fixture");
@@ -463,8 +770,7 @@ mod tests {
     /// them.
     #[test]
     fn ai_segments_become_white_ranged_markers_in_the_xmp() {
-        let dir = std::env::temp_dir().join(format!("frename-markers-ai-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir("markers-ai");
         let file = dir.join("clip.mov");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
         std::fs::copy(fixture, &file).expect("copy fixture");
@@ -514,8 +820,7 @@ AI: A walk.
     /// A second AI run replaces the markers of the first, and leaves the editor's alone.
     #[test]
     fn ai_markers_written_again_replace_the_previous_run() {
-        let dir = std::env::temp_dir().join(format!("frename-ai-markers-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir("ai-markers");
         let file = dir.join("clip.mov");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
         std::fs::copy(fixture, &file).expect("copy fixture");
@@ -529,8 +834,9 @@ AI: A walk.
         let mut mine = Marker::new(100);
         mine.name = "Mine".to_string();
         FileTagger::save_markers(&file, &[mine], &HashSet::new()).expect("mine");
-        FileTagger::save_ai_markers(&file, &[segment("First run")]).expect("first");
-        FileTagger::save_ai_markers(&file, &[segment("Second run")]).expect("second");
+        let ai = |name: &str| vec![crate::markers::ai_marker(&segment(name))];
+        FileTagger::save_ai_markers(&file, ai("First run")).expect("first");
+        FileTagger::save_ai_markers(&file, ai("Second run")).expect("second");
         let names: Vec<_> = FileTagger::load_markers(&file)
             .expect("markers")
             .into_iter()
@@ -565,8 +871,10 @@ AI: A walk.
     #[test]
     fn an_ai_description_alone_does_not_get_the_commented_tag() {
         let block = "AI: A walk.\n— Claude Haiku 4.5, 2026-09-26 —";
-        let path = Path::new(r"C:\frename-sync-ai-test\Food.clip.mp4");
-        let mut described = FileSnapshot::parse("Food.clip.mp4");
+        // Its own clip name: on Linux the backslashes are no folders, so the in-memory store keys
+        // the clip by its name alone, and another test's "Food.clip.mp4" would be this one (#436).
+        let path = Path::new(r"C:\frename-sync-ai-test\Walk.clip.mp4");
+        let mut described = FileSnapshot::parse("Walk.clip.mp4");
         described.set_comment(block.to_string());
         let path = FileTagger::save(&described, path);
         assert_eq!(
@@ -591,5 +899,101 @@ AI: A walk.
             ),
             "removing the editor's text with the block kept removes the tag"
         );
+    }
+
+    /// #533: a batch rename that would leave the saved transcript behind under a name too long
+    /// for the folder keeps the clip's name and says why, apart from any other refusal.
+    #[test]
+    fn a_rename_a_sidecar_name_would_not_fit_in_says_so() {
+        let dir = crate::test_support::fresh_dir("sync-name-too-long");
+        let name = format!("{}.mov", "A".repeat(240));
+        let path = dir.join(&name);
+        std::fs::write(&path, b"clip").expect("clip");
+        std::fs::write(crate::subtitles::transcript_path(&path), "{}").expect("transcript");
+        let mut commented = FileSnapshot::parse(&name);
+        commented.set_comment("goat".to_string());
+        let path = FileTagger::save(&commented, &path);
+
+        assert_eq!(
+            FileTagger::sync_commented_tag(&path, "Commented"),
+            MoveOutcome::NameTooLong(path.clone())
+        );
+        assert!(
+            crate::subtitles::transcript_path(&path).exists(),
+            "kept with it"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A move whose save is refused (the commented tag's new name is another clip's) changed
+    /// nothing, and says so: never `Moved`, which the batch list shows as Done (#503).
+    #[test]
+    fn a_move_whose_save_is_refused_is_failed_not_done() {
+        let _storage = crate::use_storage_on_this_thread(
+            crate::MetadataStorage {
+                comment: crate::CommentStorage::InVideo,
+                in_out: crate::InOutStorage::InVideo,
+            },
+            crate::MarkerStorage::InVideo,
+        );
+        let tag = crate::metadata::active_commented_tag().expect("commented tag on");
+        let file = clip_with_markers("refused-to-comment", &[named(100, "Lion")]);
+        let taken = file.with_file_name(format!("{tag}.clip.mov"));
+        std::fs::write(&taken, b"another clip").expect("taken name");
+
+        let outcome = FileTagger::markers_to_comment(&file).expect("move");
+        assert_eq!(outcome, MoveOutcome::Failed(file.clone()));
+        let comment = FileTagger::parse(&file, &FolderInfo::default())
+            .comment()
+            .to_string();
+        assert_eq!(comment, "", "nothing was written");
+
+        // The other way: a comment line the save cannot take off the clip.
+        let mut snapshot = FileTagger::parse(&file, &FolderInfo::default());
+        snapshot.set_comment("0:00.050 — Start".into());
+        snapshot.set_tags([tag.as_str()]);
+        std::fs::remove_file(&taken).expect("free the name");
+        let tagged = FileTagger::save(&snapshot, &file);
+        assert_ne!(tagged, file, "commented clip renamed");
+        std::fs::write(&file, b"another clip").expect("taken name");
+        let outcome = FileTagger::comment_to_markers(&tagged).expect("move");
+        assert_eq!(outcome, MoveOutcome::Failed(tagged.clone()));
+        let _ = std::fs::remove_dir_all(file.parent().expect("dir"));
+    }
+
+    fn clip_with_markers(name: &str, markers: &[Marker]) -> PathBuf {
+        let dir = crate::test_support::fresh_dir(name);
+        let file = dir.join("clip.mov");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
+        std::fs::copy(fixture, &file).expect("copy fixture");
+        FileTagger::save_markers(&file, markers, &HashSet::new()).expect("markers");
+        file
+    }
+
+    fn named(start_ms: u64, name: &str) -> Marker {
+        let mut m = Marker::new(start_ms);
+        m.name = name.to_string();
+        m
+    }
+
+    /// Issue #145: the owner's two lines on one frame become one marker in either direction, and
+    /// no number of rounds adds another.
+    #[test]
+    fn two_markers_on_one_frame_are_merged_by_both_move_actions() {
+        let both = [
+            named(63_558, "Субтитр: нет субтитра «Цельное дерево»"),
+            named(63_558, "нет субтитра «Цельное дерево»"),
+        ];
+        let file = clip_with_markers("dup-to-comment", &both);
+        FileTagger::markers_to_comment(&file).expect("move");
+        let markers = FileTagger::load_markers(&file).expect("markers");
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].name, "Субтитр: нет субтитра «Цельное дерево»");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+
+        let file = clip_with_markers("dup-from-comment", &both);
+        FileTagger::comment_to_markers(&file).expect("move");
+        assert_eq!(FileTagger::load_markers(&file).expect("markers").len(), 1);
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }

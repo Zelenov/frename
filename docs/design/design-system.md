@@ -183,6 +183,8 @@ Why these values:
   text) for tags not in the list; #53 implements it.
 - **Marker colors** (`theme::marker_color`): the nine Premiere Pro marker colors stay as they are:
   they must match Premiere, not the theme.
+  `marker.label.tint` 25 %: how much of its marker's color tints the marker label's fill over
+  `bg.raised` (§13.3.4; `MARKER_LABEL_TINT`).
 - **Video overlays** (subtitle caption, side list over the picture): black 62 % and a near-black
   72 % panel, so text reads over any picture. They are tokens (`overlay.caption`,
   `overlay.list`), used only over video.
@@ -197,8 +199,9 @@ Why these values:
 |---|---|---|---|
 | UI | **Inter** 4.1, Regular and SemiBold | `Inter-Regular.ttf`, `Inter-SemiBold.ttf` (≈ 830 KB) | Drawn for screens at 11–16 px; full Latin and Cyrillic; neutral, like the Segoe UI users know. |
 | File names, timecodes, keys in values | **JetBrains Mono NL** 2.304 Regular | `JetBrainsMonoNL-Regular.ttf` (≈ 210 KB) | 0/O and 1/l/I differ (DI p. 273); fixed width keeps timecodes still; the NL build has no ligatures, so `->` or `==` in a file name is shown as typed. |
+| UI in a CJK language | **Noto Sans CJK** (JP, KR, SC, TC), Regular and Bold, cut down to the glyphs the interface uses | `NotoSansCJK-{JP,KR,SC,TC}-{Regular,Bold}.otf` (≈ 80–290 KB each) | Replaces Inter for the whole UI while that language is shown (`ui::tokens::font()`), by family name: glyph fallback would pick a system Chinese face for Han text. Made by `scripts/subset-cjk.py`; a test fails when a text needs a glyph the subset lacks. File names, tags and comments in CJK are drawn by the system's fonts, as before. |
 
-Both are SIL OFL 1.1 and are bundled into the binary (`include_bytes!`), so Windows, Linux and
+All are SIL OFL 1.1 and are bundled into the binary (`include_bytes!`), so Windows, Linux and
 the CI screenshots draw the same letters. The licence files go next to the fonts
 (`assets/fonts/`). Static files, not the variable font: the family name is then just "Inter", and
 two weights are all the system uses (PUI: "regular and bold font weights only").
@@ -265,13 +268,16 @@ Rules:
 |---|---|---|
 | `control.height` | 28 | buttons, fields, dropdowns, segmented control |
 | `bar.height` | 32 | toolbars (folder controls, video controls); icon buttons in them are 32×32 |
-| `appbar.height` | 40 | #64 version A: frename's own title bar (§13.12) |
-| `appbar.height.under_title` | 36 | #64 version B: the app bar under the OS title bar (§13.12) |
+| `appbar.height` | 32 | frename's own title bar (§13.12): `TITLE_BAR_HEIGHT` |
+| `window.button.width` | 46 | its minimise, maximise and close buttons (`WINDOW_BUTTON_WIDTH`) |
+| `window.resize.edge` | 5 | the band along each window edge that resizes it (`RESIZE_EDGE`) |
+| `window.resize.corner` | 12 | how far along the edges a corner reaches (`RESIZE_CORNER`) |
 | `buttonbar.height` | 56 | window button bar (28 button + 2 × 14) |
 | `row.height` | 32 | list row, navigation item, menu item 28 |
 | `row.tall` | 44 | two-line row (recent folders, file list keeps its 52) |
 | `icon.button.small` | 24 | icon buttons inside rows and chips |
 | `check.size` | 16 | checkbox and radio |
+| `focus.ring.gap` | 2 | between a button, checkbox or radio and the 2 px focus ring around it (`FOCUS_RING_GAP`, §6 Focus) |
 | `nav.width` | 188 | Settings navigation column |
 | `label.width` | 160 | Settings label column |
 
@@ -303,8 +309,10 @@ destructive (BIR: "separate dangerous buttons with extra distance").
   and space group them (DI "Titled Sections"; AF ch. 17 "visual noise").
 - **Depth:** lighter is closer. Popups (menus, tooltips, dialogs) are `bg.overlay` with one shadow
   `0 8 24 black 50 %`; dragged chips keep their lift shadow. Nothing else has a shadow.
-- **Focus:** a focused field draws a 2 px `accent.text` border (iced draws a field's border inside its
-  bounds; only fields can take focus in iced 0.14, see §11).
+- **Focus:** a focused field or dropdown draws a 2 px `accent.text` border as its edge (iced draws a
+  field's border inside its bounds). A focused button, checkbox or radio gets the same 2 px ring
+  outside it, 2 px away (`FOCUS_RING_GAP`), so focusing never moves anything. iced 0.14 focuses only
+  fields; Settings keeps the focus of its other controls itself (§11).
 
 ## 7. Icons
 
@@ -329,10 +337,11 @@ destructive (BIR: "separate dangerous buttons with extra distance").
 | Today | Lucide | | Today | Lucide |
 |---|---|---|---|---|
 | ◀ ▶ (file) | `chevron-left` `chevron-right` | | ⏪ ⏩ | `rewind` `fast-forward` |
+| ⏮ ⏭ (frame steps, #162) | `step-back` `step-forward` | | | |
 | ⊙ | `locate-fixed` | | ▶ ⏸ | `play` `pause` |
 | 📂 | `folder-open` | | 📷 | `camera` |
 | ⚙ | `settings` | | 📍 | `map-pin` |
-| ☑ (batch) | `list-checks` (segmented control in #64) | | 🔊 | `volume-2` |
+| ☑ (batch) | `list-checks` (segmented control, built in #64) | | 🔊 | `volume-2` |
 | ⛶ ⊡ | `maximize-2` `minimize-2` | | ◆ (marker list) | `map-pin` (one symbol for markers everywhere) |
 | ✎ | `pencil` | | ✕ × (close, delete) | `x` |
 | ✓ | `check` | | ○ (save tag) | `plus` |
@@ -340,6 +349,7 @@ destructive (BIR: "separate dangerous buttons with extra distance").
 | 🗑 | `trash` (Lucide merged `trash-2` into it) | | 🔒 🔓 ↑ ↓ | `lock` `lock-open` `arrow-up` `arrow-down` |
 | ⏳ ◐◓◑◒ | `loader-circle` (turning) | | 🎬 📄 📭 | `clapperboard` `file` `folder-x` |
 | ✕ (load failed, 80 px) | `circle-x` 48 | | ⌨ (#62) | `keyboard` |
+| → (apply, the AI In/Out pill) | `arrow-right` | | | |
 
 ## 8. Components
 
@@ -347,7 +357,7 @@ destructive (BIR: "separate dangerous buttons with extra distance").
 
 Each component lists its sizes and its states: normal, hover, pressed, focused, disabled (and
 selected where it has one). iced 0.14 gives buttons, checkboxes and radios no keyboard focus
-(§11), so "focused" applies to fields today.
+(§11), so "focused" applies to fields, and in Settings to every control (§6 Focus).
 
 ### 8.1 Buttons
 
@@ -366,13 +376,34 @@ selected where it has one). iced 0.14 gives buttons, checkboxes and radios no ke
 | **danger-ghost** | no fill, `error` text and a 1 px `error` edge | The first step of a destructive action: *Remove…*. Clearly a button, but quieter than a filled one until confirmed (PUI "friction"; RUI "Semantics are secondary"). |
 | **danger** | `danger` fill, white SemiBold | Only inside the confirmation of a destructive action: *Remove key*. |
 | **icon** | 32×32 (toolbar) or 24×24 (row), transparent | Frequent toolbar actions with a known picture. Always a tooltip. |
-| **icon, latched** | `state.selected` fill, icon `accent.text` | A toggle that shows its state: subtitle list, marker list, fullscreen, batch mode today. |
+| **icon, latched** | `state.selected` fill drawn 2 px inside the box (two latched buttons side by side stay two), icon `accent.text`; hover and press tint the 2 px around the fill, as before the fill itself does not change | A toggle that shows its state: subtitle list, marker list, fullscreen, batch mode today. |
 
 - Height 28, padding 0×12, radius 4, text `body` (primary/danger SemiBold). Icon + text: 16 px
   icon, 6 px gap.
 - States: hover = `accent.hover` / `state.hover` overlay; pressed = `accent.pressed` /
   `state.pressed`; disabled = 40 % opacity, same size and place. A disabled button always has a
   visible reason nearby or in its tooltip (PUI "Avoid disabled buttons"; BIR: caption it).
+- **Focused** (Settings, §11): a 2 px `accent.text` ring with radius 6 (radius 4 + the gap) drawn
+  2 px outside the button, around its whole box, for every kind (danger and danger-ghost too: the
+  ring is the one focus color, the button keeps its own). Focused + hover shows both: the hover fill
+  inside, the ring outside. Tab never lands on a disabled button; one disabled while focused keeps
+  the ring (§11), around its 40 % look:
+
+```
+  ╭──────────────────────╮
+  │┌────────────────────┐│   ring at full strength, button at 40 %
+  ││ Update and restart ││   (disabled while a batch runs; Space and Enter do nothing)
+  │└────────────────────┘│
+  ╰──────────────────────╯
+```
+
+```
+  ╭────────────╮
+  │┌──────────┐│   2 px accent.text ring, 2 px gap
+  ││ Replace… ││   (the button's own edge and fill unchanged)
+  │└──────────┘│
+  ╰────────────╯
+```
 - **Close and Cancel** are secondary buttons, except on a *result* screen where nothing is left to
   commit (a finished batch job, #58): there Close is the primary button, and it is still the last
   one on the right (§9.2).
@@ -393,6 +424,22 @@ selected where it has one). iced 0.14 gives buttons, checkboxes and radios no ke
   tick. Label `body` on the right, 8 px gap; the label is clickable.
 - States: hover edge `text.secondary`; checked hover `accent.hover`; disabled: `border.subtle`
   edge, `text.disabled` label.
+- **Focused** (Settings, §11): the button ring (§8.1) around the box *and* its label, the whole
+  click target. A checkbox with a hint line under it rings only the checkbox line; the
+  hint stays outside. A checkbox of a fixed width (a Subtitles language, 120 wide) is ringed across
+  its whole cell, empty space included, since the whole cell takes the click. Focused + hover: the
+  hover edge on the box, the ring around it.
+
+```
+  ╭──────────────╮
+  │ ☐ Monochrome │          ← ring around box and label only
+  ╰──────────────╯
+    Tags you added show in a darker gray, …      ← the hint stays outside
+
+  ╭────────────╮
+  │ ☑ en       │ ☑ ru       ← a language cell: the ring spans the 120-wide cell
+  ╰────────────╯
+```
 - Positive wording that describes a lasting behaviour: *Check for updates when frename starts*,
   not *Don't check…*, not *Yes* (BIR «Чекбокс»; PUI "Use positive phrasing").
 - One style in the whole app. The three copies of `dark_checkbox_style` and the default iced
@@ -416,6 +463,18 @@ selected where it has one). iced 0.14 gives buttons, checkboxes and radios no ke
   lines.
 - The group's question is the row label on the left; the options do not repeat its words
   (BIR: "take it out of the brackets").
+- **Focused** (Settings, §11): each option is a Tab stop of its own, and Space picks it. The ring
+  (§8.1) goes around the whole option, its description included, since a click on the description
+  picks it too:
+
+```
+  ╭──────────────────────────────────────────╮
+  │ ○ Inside the video file                  │   ← focused, not selected
+  │   XMP, the Description column in Premiere│
+  ╰──────────────────────────────────────────╯
+   ◉ In a text file next to the video
+     clip.comment.txt
+```
 
 ### 8.4 Segmented control
 
@@ -452,6 +511,17 @@ in Settings apply at once either way; the button bar says so.
   grows over time (UI languages). A fixed set of fewer than 5 short options is a radio group (PUI:
   radios up to about 10; BIR).
 - Drop-downs choose values, never run commands (DI p. 378).
+- States: hover edge `text.secondary`; **open**: 1 px `accent.text` edge while its list shows;
+  **focused** (Settings, §11): a 2 px `accent.text` edge, as a focused field (§8.6), drawn as its
+  own edge, not a ring outside it. Focused wins over hover and open: the edge stays 2 px.
+
+```
+  ┏━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+  ┃ English               ⌄  ┃   2 px accent.text edge, chevron unchanged, no outer ring
+  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+```
+  Space moves a focused dropdown to its next option, wrapping (iced cannot open the list from
+  the keyboard).
 
 ### 8.8 Slider
 
@@ -467,7 +537,7 @@ full look is §13.3.4. #59 moves their colors to tokens; no stock slider is used
 - States: hover `state.hover`; **selected** `state.selected` (plus SemiBold or an `accent.text`
   icon where several things could look selected); **unavailable** (a recent folder that is not
   found): dimmed, not disabled: text in `text.disabled` with a "not found" note, still clickable, and
-  a click offers the fix inline ("Remove from the list? [Remove] [Keep]", #63).
+  a click offers the fix inline ("Not found. Remove it? [Remove] [Keep]", §13.4.5).
 - The whole row is the target (BIR: «Одна строка — это один объект»). Row actions (✕ remove)
   appear on hover and on the selected row, in a 24-px icon button at the right end (DI "Hover
   Tools": they must not shift the layout).
@@ -521,14 +591,17 @@ what is inside ("Comments", "Markers and ranges"); never "General", "Advanced", 
   key in the tooltip, so half a second.
 - **Placement:** away from the edge the control sits on: *below* for the app bar and top rows,
   *above* for the bottom bars (folder controls, video controls), *left* for controls at the right
-  edge of a panel. 6 px gap. Never over the thing it explains, and never under the pointer's path
-  to its neighbours (BIR «Движение и клик — один жест»).
+  edge of a panel; a file row's full name *right*, beside the list, and the marks inside the row
+  *left*, so the two never cover each other. 6 px gap. Never over the thing it explains, and never
+  under the pointer's path to its neighbours (BIR «Движение и клик — один жест»).
 - **Content:** the command's name in sentence case, then its keys as key caps: `Open a folder`
   `Ctrl` `O`. Only the keys that work in that place. The key shown comes from the shortcut
   registry of #62 once it exists.
 - Required on every icon-only control; optional on text buttons (only to say why one is
   disabled).
 - Never used for errors (BIR: errors go next to the field).
+- A drag preview (the chip over the trash) is drawn in the tooltip's box, at once, over every
+  tooltip (`ui::tooltip::drag_preview`, `Z::DragPreview`).
 
 ### 8.14 Menu and context menu
 
@@ -563,6 +636,33 @@ what is inside ("Comments", "Markers and ranges"); never "General", "Advanced", 
   `bg.raised`. One cap per key, no "+" between them.
 - **Timecode:** `mono` on `bg.raised`, radius 4, padding 0×6, optional 12-px `x` to clear. IN/OUT
   badges of the file name panel use it.
+- **Suggested timecode:** a timecode range someone else proposes, to take or leave: `sparkles` 12
+  in `accent.text`, who proposes it ("AI") in `caption` `accent.text`, the range in `mono`
+  `text.primary`, and an `arrow-right` 12 (apply, not a done mark) in `accent.text`, on the accent
+  tint (`accent.text` 16 %), radius 4, padding 0×6. The whole pill is the target (pointer cursor)
+  and applies it; its tooltip says what that does. It stays as long as the proposal differs from what is set.
+
+  ```
+  ┌──────────────────┐ ┌───────────────────┐ ┌──────────────────────────┐
+  │ IN 00:01       x │ │ OUT 00:20       x │ │ ✦ AI 00:03 – 00:12     → │
+  └──────────────────┘ └───────────────────┘ └──────────────────────────┘
+  ```
+- **Suggested tag:** a tag someone else proposes for the clip, to take or leave: `plus` 12 in
+  `accent.text`, the tag's name in `caption` SemiBold `text.primary` (never wraps), and how sure
+  the proposal is ("90%") in `caption` `text.secondary` (left out when the proposal has no
+  number), on the accent tint, radius 4, padding 0×6. The whole pill is the target (pointer
+  cursor) and adds the tag; its tooltip says so, with the sureness ("Add the tag "night" (90%
+  sure)") and, on the first one, the key that adds it. No hover change, like the suggested
+  timecode. It goes once the clip has the tag.
+- **Apply all:** after several proposals, `check` 12 and a short verb ("Add all") in `caption`
+  SemiBold `accent.text`, no surface of its own, padding 0×6; the target (pointer cursor) takes
+  every proposal at once, its tooltip says so with its key.
+
+  ```
+  ✦ AI tags  ┌─────────────┐ ┌─────────────┐  ✓ Add all   Ideas: kayak race, crowd
+             │ + night 90% │ │ + beach 70% │
+             └─────────────┘ └─────────────┘
+  ```
 
 ### 8.17 Modal dialog
 
@@ -598,6 +698,10 @@ where to go to do something (§1 principle 9): if a click can get there, the but
 
 Words in `accent.text`, no box, underlined on hover; a 12-px `external-link` icon after the words
 when it opens a web page or another program.
+
+**Focused (Settings, §11).** The §8.1 ring goes around the words and the icon; Space and Enter
+press it, as a click does (the *Open the releases page* link on the Updates page of a build that
+is updated by hand is a Tab stop).
 
 **The system.** One question decides: *is this the way forward, or a side trip?*
 
@@ -662,7 +766,8 @@ has only *Close*, and also closes on its own key (`Ctrl`+`/`) and Esc.
 - **Enter** runs the primary button only in a dialog or a panel whose primary is safe and can be
   undone or cancelled (*Describe 12 files* can be cancelled; its cost is shown first), and only when
   focus is not in a field. Never for *Update and restart* or a destructive button. Settings has no
-  window-level Enter: Enter only submits the focused field (a key field → *Save key*). **Esc** runs
+  window-level Enter: Enter submits the focused field (a key field → *Save key*) or presses the
+  button the focus ring is on (§11), nothing else. **Esc** runs
   Close/Cancel. A destructive confirmation makes the safe button the default (§10.2).
 - *"Primary action on the right, Cancel/Close always in the same place"* (#57) is read as: the
   buttons sit on the right; Close/Cancel is the fixed last one; the primary is next to it.
@@ -739,8 +844,8 @@ In order of preference (AF "Do, don't ask"; BIR «Привычка»; PUI "frict
 - **Once:** a message appears in one place. The batch result's title and its failed row do not
   both say "no credit left" (#58's complaint).
 - **Action button** when there is a fix, named by the fix (§8.21): *Add credit* (opens the
-  billing page), *Top up on Soniox* (the Soniox console), *Set the key…* / *Check the key…* (the
-  right Settings page, scrolled to the key row, the field focused).
+  billing page of the service that ran out: Anthropic or the Soniox console), *Set the key…* /
+  *Check the key…* (the right Settings page, scrolled to the key row, the field focused).
 
 ### 10.4 Empty states
 
@@ -762,8 +867,8 @@ words ("No markers yet", not "No items to display", BIR «Язык робото�
   "n of total", time left, Cancel (§8.15).
 - Skeleton of the result rather than a blank area where the layout is known (BIR: skeletons over
   splash screens).
-- Background work never blocks other windows; a batch job keeps the file list locked (as today) and
-  says so.
+- Background work never blocks other windows, and a batch job no longer blocks the editor (#249):
+  only the clip in work, the checks and the folder itself are held, and the window says so.
 - Never report success before it happened (BIR «Мгновенно, но без обмана»).
 
 ### 10.7 Feedback
@@ -790,13 +895,52 @@ registry and every surface follow:
 - **Reserved for #62's registry:** `Ctrl`+`,` opens Settings (the platform-standard key);
   `Ctrl`+`/` opens the cheat sheet. Settings uses `Ctrl`+`Tab` / `Ctrl`+`Shift`+`Tab` for its pages
   (the Windows convention for pages of a dialog) from #57 on.
-- **Focus** is visible: a 2 px `accent.text` border. iced 0.14 can focus only text fields and
-  editors; buttons, checkboxes and radios cannot take keyboard focus, and its focus operations run
-  over every open window at once, so Tab cannot be wired per window safely. In the main window every
-  daily command has a shortcut (#62). **Settings is the recorded exception:** its pages switch from
-  the keyboard and its fields take typing, but its checkboxes, radios and buttons need the mouse. It
-  is opened a few times a year; a row-focus model owned by Settings' own state (Tab moves a ring,
-  Space toggles) is filed as an idea rather than built into #57.
+- **Focus** is visible: a 2 px `accent.text` border (§6 Focus). iced 0.14 can focus only text fields
+  and editors; buttons, checkboxes and radios cannot take keyboard focus, and its focus operations
+  run over every open window at once, so iced's own Tab cannot be wired per window. In the main
+  window every daily command has a shortcut (#62).
+- **Settings keeps its own focus** (#167). Its state holds the control the focus is on; nothing
+  is focused when the window opens, after a click, or after a page change.
+  - **Tab / Shift+Tab** move the ring to the next / previous control of the page that takes a click
+    now, in visual order, then *Close*, wrapping around. Hidden and disabled controls are skipped
+    (*Save key* until a key is typed; *Update and restart* while a batch runs). The page scrolls to
+    show the focused control. Each radio option is a stop of its own.
+  - **A text field** takes real iced focus when the ring reaches it (only Settings' own fields are
+    focused or left, never the main window's), so typing goes in; typing into a field clicked with
+    the mouse moves the focus there, so Tab goes on from it.
+  - **Space** does what a click does: a checkbox toggles, a radio option is picked, a dropdown moves
+    to its next option (wrapping), a button is pressed. **Enter** presses a focused button only.
+    Both pass to a focused field instead (it types or submits).
+  - **When a press takes the control away**, the focus goes where the next step is. A key row's
+    own buttons (*Remove…*, *Keep*, *Replace…*, *Cancel*) change the row at once, before the focus
+    moves, so the new field is there to focus:
+
+    | Pressed | The focus goes to |
+    |---|---|
+    | *Remove…* | *Keep* (the safe answer, §10.2) |
+    | *Keep*, or Esc in the question | *Remove…* |
+    | *Replace…* | the new key field |
+    | *Cancel*, or Esc while replacing | *Replace…* |
+    | *Save key*, or Enter in the key field | stays there while the key is saved; *Replace…* once saved; on a failure it stays on *Save key* (or the field) |
+    | *Remove key* | *Remove…* (the question closes); the field for a new key once removed; on a failure it stays on *Remove…* |
+    | *Check for updates* (disabled while it checks) | *Check for updates when frename starts* |
+    | an offer (the button under a changed choice that opens its batch action) | the control after it on the page |
+
+    *Save key* and *Remove key* are settled when the credential store answers, and only while the
+    focus is still in that row. Esc moves the focus only while it is in that key row; without
+    keyboard focus it stays off.
+  - **A control disabled while focused** (*Update and restart* when a batch starts) keeps the ring
+    until Tab moves it; Space and Enter on it do nothing, as a click would not. Tab skips it.
+  - **A control that goes away otherwise** (a page change, an option hidden by another choice):
+    the ring is not drawn. A control that was in the order of the last Tab press (Settings keeps
+    that order) is continued from its place: Tab goes to the next control still shown,
+    Shift+Tab to the previous one. A control that is not shown and was not in that order (a page
+    change, a click took the ring away, a press moved the focus onto a control that is gone
+    again) restarts: the next Tab goes to the first control, Shift+Tab to the last. A control
+    still shown always continues from itself.
+  - **A click** takes the ring away; a click into a text field puts the focus on that field, so
+    Tab goes on from it.
+  - The button bar's *Close* never scrolls the page: it is outside it.
 
 ## 12. Text in the interface
 
@@ -835,7 +979,7 @@ Today, for comparison (screenshots of the app):
 | ![](design-system/before-main.png) | ![](design-system/before-markers.png) | ![](design-system/before-batch.png) |
 
 ```
-┌ title bar: #64 version A (own, 40) or B (OS + app bar 36), §13.12 ──────────────────────┐
+┌ title bar: frename's own, 32 (§13.12) ─────────────────────────────────────────────────┐
 │ VIDEO PANE (min 320)      ║ FILE LIST (200–720)   ║ TAGS AREA (min 320)                  │
 │ picture                   ║ search · filter       ║ tag search                           │
 │   side list (overlay)     ║ rows                  ║ starred strip                        │
@@ -895,28 +1039,44 @@ Today, for comparison (screenshots of the app):
 **Empty, loading and error states** of every region are listed in §13.7; each one says what is
 missing in words and offers the next step (§8.20). No region is ever blank or shows a lone glyph.
 
-**Locks.** While a batch job runs (§13.6.5) the open file is closed (its media unloads) and comes
-back when the job ends. Locked controls keep their place and are drawn disabled; a one-line status
-at the top of the file list says why ("Locked while Describe with AI runs").
+**Locks.** A batch job runs in the background (#249). Only what it needs is held, drawn
+disabled in its place; a one-line status at the top of the file list says why the checks are held
+("Checks are locked while Describe with AI runs"). When the job reaches the open file, that file
+is closed (its media unloads) for the length of its item and comes back by itself.
 
 | Locked while a job runs | Still works |
 |---|---|
-| file rows (select, open, check, rename), All, Invert, PageUp/PageDown | scrolling the list, the file search and the filter menu (they only hide rows) |
-| the action list and every control of the action page | Cancel, and the job's own progress |
-| Open a folder, the batch toggle, Settings' *Update and restart* | the rest of Settings |
-| the video pane (no file is open: its empty state) and F5 | – |
-| the batch panel's `x` (disabled, tooltip "Cancel the action first"; Esc cancels, §13.2) | – |
+| the row of the file in work (no click, no hover; its status column shows `lock`) | the other rows: select, open, play; tags, name, comment and markers of the open clip |
+| the checkboxes, All, Invert | scrolling the list, the file search and the filter menu |
+| the action list and every control of the action page | Cancel, and the job's own progress; closing the batch panel (`x`, Esc, the toolbar toggle) |
+| Open a folder, file actions that move or delete files, Undo and Redo, Settings' *Update and restart* | the rest of Settings |
+| the open clip's own edits, rotation and fullscreen, while it is the file in work | – |
 
-The **lock line** is a 28 px row at the top of the file list, above the search field, `bg.raised`,
-padding 0×8: `lock` 14 and the sentence in `secondary`. It pushes the list down (the rows keep
-their scroll position) and goes when the job ends. The batch page's button bar says the same on
-its left: "The folder is locked until it ends".
+What a lock does when pressed: nothing but a note over the video that says why ("Busy: Describe with AI"; for the clip in work "In use: Describe with AI"). Nothing held is silent.
 
-Working on the folder while a job runs (at least previewing files) is #29, not this spec.
+The **lock line** is a row at least 28 px high at the top of the file list, above the search field,
+`bg.raised`, padding 4×8 around a `secondary` line: `lock` 14 and the sentence. A sentence that
+wraps (Russian, a long action name, a narrow list) makes it taller instead of being cut off or
+covering the search (#382). It pushes the list down (the rows keep
+their scroll position) and goes when the job ends. The batch page's button bar says on its left:
+"You can keep working while it runs".
+
+The **job strip** is shown while a job runs and the batch panel is closed: above the toolbar of the
+file list, a divider line and a `bg.panel` block, padding 8, with the loader, the action's name
+(`strong`), "n of total files" and what it cost so far (`secondary`), a progress bar, and the file
+in work in `mono`, cut at the edge, and a `secondary` hint "Click for the panel and Cancel". With runs of one
+clip waiting behind the job (#249) the hint starts with "N waiting · ". A click brings the panel back.
+
+The running page lists those runs under the counters: a `strong` "N runs waiting" and one row each,
+the file name (`mono`, cut at the edge), the action's name in `secondary` and a secondary **Remove**
+button that takes the run out of the line. The two buttons in the corner of the comment box take a waiting
+run back when pressed again; their tooltip says so.
 
 **Notices** (short feedback such as "Frame saved") appear as inline status (§8.12) in their own
 slot of the video pane's controls bar (§13.3.5), never as popups: confirmations for 2 s, errors
-until the next action. All their texts are translated (today five are English-only).
+until the next action. All their texts are translated (today five are English-only). The one
+exception to the slot and the 2 s is the resume note (§13.3.5): a pill over the picture for 6 s,
+clickable.
 
 **Esc** does one thing per press: the first of these that applies.
 
@@ -957,6 +1117,14 @@ touches batch mode; steps 7–9 are **behaviour** for #58.
   controls bar shows the state.
 - **Layers** from bottom to top: picture → side list (§13.3.6) → marker label (§13.3.4) →
   tooltips. The fullscreen caption sits between the picture and the side list.
+- **Z-levels in code** (`ui::z`). Base: panels, the timeline canvas, splitters, the picture.
+  Stack layers (`stack!`): side list, caption, notices, hover actions; menus (More, filter, file
+  menu) with an `opaque` outside; the fullscreen video, always `opaque` so nothing under it gets
+  the hover. Overlays, which share one renderer layer unless they ask for their own (the renderer
+  draws every box of a layer before its text, so one overlay's text shows through another's box):
+  `Z::Anchored` (the marker label) < `Z::Tooltip` < `Z::DragPreview` (what follows a drag). An
+  overlay that has to be above another wraps its widget in `ui::z::layered(…, Z::…)`; a new overlay
+  picks its level.
 
 #### 13.3.3 Subtitle strip (windowed)
 - Present only when the clip has subtitles; fixed height 48 so the picture never jumps between
@@ -999,9 +1167,11 @@ part over the segment, because the yellow over the blue would hide where the pla
 | Shift (snap) | a 1 px `text.primary` guide at the snap target while Shift is held during a drag | nothing |
 
 **Marker label** (the head of the active marker):
-- A chip-like button: `bg.overlay`, 1.5 px edge in the marker's color, radius 6, padding 2×8, text
-  `tooltip` 12/16 in `text.primary`, then a 12 px `pencil` in `text.secondary`; an unnamed marker
-  shows "Add a name" in `text.secondary`.
+- A chip-like button: a pill (full radius) filled with `bg.raised` tinted by 25 % of the marker's
+  color, 1.5 px edge in the marker's color, no shadow, padding 2×8, text `tooltip` 12/16 in
+  `text.primary`, then a 12 px `pencil` in `text.secondary`; an unnamed marker shows "Add a name"
+  in `text.secondary`. Not the tooltip's box (`bg.overlay`, `border.subtle`, radius 6, shadow), so
+  when a tooltip opens next to it the two never read as two tooltips.
 - Centered over a pin or the middle of a range; kept 4 px inside the pane; the name is cut with "…"
   to fit the pane (windowed; §13.9) and never in fullscreen.
 - Hover: `state.hover`; click: opens the marker's row for renaming. A read-only marker's label has
@@ -1027,7 +1197,7 @@ click on a pin seeks there.
 playhead, counting from 500 ms before its start to 2 s after it (or its end, if later); among
 several, one already started wins over one coming up, then the latest start.
 
-**Marker keys** (they work even while a field has focus; they are ignored with Ctrl or Alt held;
+**Marker keys** (they work even while a field has focus; they are ignored with Ctrl or Alt held, except `Ctrl`+`F2`;
 F2's auto-repeat is ignored; what an open marker row blocks is listed under the table):
 
 | Key | What it does |
@@ -1039,6 +1209,7 @@ F2's auto-repeat is ignored; what an open marker row blocks is listed under the 
 | `F2` on a read-only marker | notice "That marker is read-only" and the marker list opens |
 | `F2` on a file that cannot hold markers | the marker list opens to say so |
 | `Shift`+`F2` | delete the nearest editable marker within 0.5 s; notice "Marker deleted" or "No marker here" |
+| `Ctrl`+`F2` | describe the marker the playhead is on (the lit row) with AI and open the marker list; auto-repeat ignored; notice "No marker here" or "That marker is read-only"; on a marker already being described it opens the marker list, nothing else |
 | `Shift`+`F1` / `Shift`+`F3` | jump to the previous / next marker start; "previous" skips a marker passed less than 750 ms ago |
 | the `map-pin` button | a click is `F2`; holding it draws a range like holding `F2` |
 
@@ -1056,18 +1227,19 @@ left to right, with the widths §13.9 folds by:
 
 | Group (width) | Buttons (icon, tooltip with keys) |
 |---|---|
-| Transport (96) | `rewind` "Back 10 s `F1`" · `play`/`pause` "Play `Space`" / "Pause `Space`" · `fast-forward` "Forward 10 s `F3`" |
+| Transport (160; 96 with the frame steps in More) | `rewind` "Back 10 s `F1`" · `step-back` "One frame back `Alt`+`←`" · `play`/`pause` "Play `Space`" / "Pause `Space`" · `step-forward` "One frame forward `Alt`+`→`" · `fast-forward` "Forward 10 s `F3`" |
 | In/out (64) | text `[` "Set the in point `[`" · text `]` "Set the out point `]`" (text, as #44 says) |
 | Mark (64) | `camera` "Save this frame `F12`" · `map-pin` "Add a marker `F2` (hold for a range)"; disabled with the reason "This file cannot hold markers" |
 | Free space (flexible) | empty; notices (§13.2) show here when it is at least 120 wide, cut with "…" and the full text in the tooltip |
-| Time (104, #59) | `00:10 / 00:30` in `mono` `text.secondary`; a fixed width so it never moves |
+| Time (152, #59) | `00:10 / 00:30` in `mono` `text.secondary` (a frame step that has waited over 300 ms, #196, dims it to `text.disabled` and turns the spinner of §8.15, 16 px `text.secondary`, at the right edge of the free space just before the readout; the readout's 152 px slot does not move; in the narrow band where the free space is under 24 px the spinner has no room, and where the readout is folded away the step goes through More without a sign of work; both go when the frame shows. Presses meanwhile are dropped on purpose); paused, the playhead shows milliseconds, `00:10.250 / 00:30` (the exact time of a stepped frame, #162); a fixed width (21 characters, the longest it shows for a clip under 10 h: `9:59:59.500 / 9:59:59`; one of 10 h or more overflows it) so it never moves |
 | Volume (96) | `volume-2` icon 16 in `text.secondary` (not a button), 8 px, a 72 px slider (§8.8); folded: a 32 px icon button `volume-2` that opens the slider in a popover |
 | Views (96) | `captions` "Subtitle list" (only with subtitles) · `map-pin` "Marker list" with "`Shift`+`F1` / `Shift`+`F3` jump between markers" on its second line · **More** `ellipsis` (only when something is folded) · `maximize-2`/`minimize-2` "Full screen `F5`" |
 
-- **Rotate** `rotate-ccw` / `rotate-cw` (added after this spec) live in **More**, so More is always
-  shown; they are used rarely and have their keys (`Ctrl`+`Alt`+`←` / `→`).
-- **Latched** (list shown, fullscreen): `state.selected` fill and the icon in `accent.text`
-  (§8.1), not only a blue glyph.
+- **Rotate** (64) `rotate-ccw` / `rotate-cw` (added after this spec) sit after Mark when the pane
+  has room and are the first to move into **More**; they are used rarely and have their keys
+  (`Ctrl`+`Alt`+`←` / `→`).
+- **Latched** (list shown, fullscreen): `state.selected` fill (inset 2 px, §8.1) and the icon in
+  `accent.text`, not only a blue glyph.
 - **Held** (`map-pin` while F2 or the button is held to draw a range): `state.pressed` fill and a
   pulsing 6 px `error` dot at its corner: recording.
 - **Play/pause** shows the action the button will do (the media exception of §8.1), and must
@@ -1076,8 +1248,30 @@ left to right, with the widths §13.9 folds by:
 - **Notice** (§13.2): an inline status in the free space, `text.secondary`, with an icon of its
   kind: `camera` "Frame saved", `trash` "Marker deleted", `circle-alert` in `error` "Markers not
   saved: the file is read-only or in use". It never pushes a button. When the free space is under
-  120 (the pane is under about 716 with every group shown), the notice shows instead as a pill over
+  120 (the pane is under about 916 with every group shown), the notice shows instead as a pill over
   the bottom-left of the picture (`bg.overlay`, radius 6, padding 4×8), with the same lifetime.
+  One notice is the app's own, not a confirmation: "Resumed at 12:34 · Home: start over" when a
+  clip opens where playback stopped last time (#161). It is always the pill over the picture,
+  whatever the free space (fullscreen too), and stays 6 s, long enough to act on; a click on it
+  (hand pointer) starts the clip over like `Home` does. The click is a shortcut: the key is in
+  the text. It belongs to its clip: opening another clip or closing this one takes it away (other
+  notices outlive that, #84). A newer notice within the 6 s replaces it like any other, and the
+  pill no longer starts anything; `Home` still goes to the start. While the note shows, `Home`
+  works from the tag and file searches too (the editor has usually just typed a tag), but not in
+  the comment box or a name being typed. `Home` does nothing while no video is shown, and a
+  file that is not a video opening lets the clip go after keeping where it was.
+
+  ![The resume note over a wide and a narrow video pane](design-system/resume-note.png)
+
+  *The note (§10 Notices) on a wide pane (left) and a narrow one (right), made with
+  `frename --demo` from `docs/screenshots/resume.toml` and `resume-narrow.toml`.* It is the
+  `floating_notice` pill: the `popup` surface (`bg.overlay`, subtle border, shadow), `text.body`,
+  padding 4×8, 8 from the picture's left and bottom edges. **Hover:** the pill does not change,
+  only the pointer becomes a hand; there is no fill or underline, which is why the text names
+  the key. **Narrow:** the pill is at most 280 wide (the tooltip width) and its text wraps inside
+  that, growing upward from the bottom-left corner, so a longer text (a translation) wraps onto
+  a second line where it does not fit and is never cut off. The screenshots show the English
+  text only.
 - **Narrow pane:** what gives way and when is in §13.9. The **More** button (`ellipsis`) sits just
   before fullscreen; its menu opens upward, lists each moved control with its icon, name and key,
   and marks a latched one with a `check`.
@@ -1099,6 +1293,16 @@ left to right, with the widths §13.9 folds by:
 - **Rows** are list rows (§8.9) on the overlay: `text.primary` / `text.secondary` keep their
   contrast on it (it is at least as dark as `bg.panel`). The gutter rule of §13.2 applies.
 
+- **Search** (#170): a `search` 24 px `overlay` icon button right of the tabs, before the narrow
+  pane's `x`, "Search `Ctrl` `F`", latched while the bar is open. The bar sits under the header, the
+  file search's bar (§13.4.1: 40 px, a 28 px field, `search` inside, `x` "Clear") with `arrow-up` /
+  `arrow-down` 24 px `overlay` buttons after the field ("Previous match" / "Next match"); the
+  placeholder follows the tab ("Find in subtitles" / "Find in markers"). The rows narrow to the
+  matches, the words marked (`accent.text` on its tint); the tab counts read "2 of 14" while a
+  search has words; no match: "Nothing found for “…”" and a **Clear the search** button. The picker,
+  the bar and the list keep their places in the column when one is missing, so the bar's focus
+  survives. `Enter` / `Shift+Enter` step, `Esc` clears the text, then closes the bar.
+
 **Subtitle rows**
 - Time in `mono` `text.secondary` on the first line, the cue text in `body` under it, up to 3 lines
   then "…"; the full text in a tooltip.
@@ -1110,22 +1314,94 @@ left to right, with the widths §13.9 folds by:
 **Marker rows**
 
 ```
- ● 0:06.120                                    ✕     ← dot · time · delete
-   City lights                                       ← name (body; "—" in text.secondary when empty)
+ ● 0:06.120                                  ✨ ✕     ← dot · time · describe with AI · delete
+   City lights                                        ← name (body; "—" in text.secondary when empty)
+   Lights come on along the river at dusk.            ← comment (secondary), when it has one
  ─────────────────────────────────────────────
- ● 0:14–0:18                                   ✓ ✕   ← open row: ✓ Done (Enter)
-   [Africa stays dark_______________]                ← name field (text field style)
+ ● 0:09                                          ✕    ← request on its way: no ✨
+   —
+   ◌ Describing… ⊗                                    ← loader, caption and ⊗ Stop, under the name
  ─────────────────────────────────────────────
- ● ● ● ● ● ● ● ●  |  ○ AI                      ✕     ← color picker replaces the first line
+ ● 0:14–0:18                                 ✓ ✨ ✕   ← open row: ✓ Done (Enter)
+   [Africa stays dark_______________]                 ← name field (text field style)
+ ─────────────────────────────────────────────
+ ● ● ● ● ● ● ● ●  |  ○ AI                       ✕     ← color picker replaces the first line
 ```
 
 - A click on the row (outside the dot and the time) opens it for renaming (the open row below); a click on
   the time jumps there.
 - First line: the **color dot** (14 px, a button; ring `text.secondary` on hover, `text.primary`
   when its picker is open), the **time** (`mono`, a ghost button that jumps there), a flexible
-  space, then row actions: `check` "Done `Enter`" (open row only) and `x` "Delete the marker" as
-  24 px icon buttons, shown on hover, on the lit row and on the open row (§8.9 "hover tools").
-- Second line: the name, `body`, wrapping.
+  space, then row actions: `check` "Done `Enter`" (open row only), `sparkles` "Describe with AI:
+  name the marker and add what happens" (with `Ctrl` `F2` on the lit row, which that key
+  describes) and `x` "Delete the marker" as 24 px icon buttons, shown on hover, on the lit row and
+  on the open row (§8.9 "hover tools").
+- Second line: the name, `body`, wrapping. Under it the marker's **comment**, when it has one
+  (an AI description, or Premiere's comment), `secondary`, wrapping, read-only.
+- **Describing** (#174): while a marker's request is on its way, a line under its name and
+  comment shows, whatever the pointer does, the turning `loader-circle` 12, "Describing…" in
+  `caption` `text.secondary` and `circle-x` "Stop describing" as a 24 px icon button (there, not
+  among the row's actions, so it never sits next to ✕ Delete); the row's `sparkles` is hidden. Several rows can
+  be describing at once. The answer names an unnamed marker (a name the editor gave stays) and adds
+  the description to the comment on a line of its own (an empty comment becomes it; a comment
+  that already has it is left alone, compared as one line, since a comment line joins its
+  lines): one undo step. Notices: "Marker described", "Not described: {reason}", "The marker
+  already has this description", "The marker is gone: its description was not added" (an undo
+  removed it meanwhile). The reasons are the batch action's own strings, shared
+  (`describe_ai::failure_reason`): "Video could not be read", "The clip is too long for AI (over
+  30 min)", the AI's reason (key rejected, no credit left, network error, no answer in time…).
+- **No key:** when the settings already said no key is saved, ✨ / `Ctrl+F2` send nothing:
+  notice "No Anthropic API key: set one in Settings" and Settings opens on Describe with AI. When
+  that was not known yet, the request finds it out and says so the same way, once even when
+  several requests find it out; the settings read the key again (they are its only reader) and
+  pass it on, so later clicks send nothing.
+- **Stopped:** ⊗ on the "Describing…" line (or deleting the marker, leaving the clip, opening
+  another folder) stops the request: the row is back to ✨ at once, and its answer, if it still comes, is dropped. ✨ again
+  starts a new request; a late answer of the stopped one never passes for it.
+- **Already describing:** the row has no ✨; `Ctrl+F2` on that marker sends nothing and no
+  notice, it only opens the marker list. `Ctrl+F2` opens it when a request starts or is already running
+  (in fullscreen too), so the row shows the progress and ⊗; when nothing is sent (no key, a batch
+  job) it does not.
+- **Describe all unnamed** (#208): above the rows, under the in/out line, a secondary button
+  `sparkles` "Describe N unnamed" (N is handed to the view; tooltip "Name and describe every
+  marker that has no name with AI, a few at a time…") while some editable markers have no name
+  and are not on their way; nothing when there are none.
+  - The tooltip adds the price: "One request each: under $0.01 a marker, about $0.05 for all." (with Haiku and 12 markers)
+    (clipscribe's estimate for a moment request with the chosen model: three frames, the
+    instructions and a typical answer; nothing is added when the model has no price). With more
+    than 10 markers (`CONFIRM_ABOVE`) a click does not send: the button gives way to a `caption`
+    "Describe 40 markers? One request each: about $0.40 in all." with a primary **Describe** and a
+    ghost **Cancel**; with ten or fewer a click sends at once.
+  - A click queues them in the list's order and sends three at a time
+    (`MAX_DESCRIBING_AT_ONCE`, a rate-limit and load guard; a ✨ click is not limited). A free
+    slot is counted from the requests really alive, a stopped one included until its answer is
+    back (it still reads the clip), so a stop never lets a fourth start.
+  - The rows of the others show the loader, "Waiting for its turn…" and ⊗. While some wait, or
+    two or more are on their way, the button gives way to a line: the turning loader, "Describing
+    N · M waiting" in `caption` and a ghost **Stop all** at the right (it stops requests on their
+    way too; their answers are dropped).
+  - Each answer is applied as for ✨, one undo step per marker. A marker named meanwhile is not
+    sent when its turn comes, and an answer never replaces a name.
+  - A failure, or a missing key found out, ends the run: the waiting ones stay unnamed, and the
+    notice is said once even when several in-flight requests fail. With the key known to be
+    missing nothing is queued: the notice and Settings of ✨. Leaving the clip or a batch job
+    empties the queue like the requests.
+- **Batch job:** Run stops the open clip's marker requests and waits until the last one is back
+  (it may be reading the clip's frames; clipscribe does not say when reading ends, so the wait
+  lasts until its answer, usually seconds). Meanwhile the batch panel's button bar shows the
+  turning `loader-circle` 12 and "Stopping the marker descriptions first… This is usually a few
+  seconds." with a secondary **Cancel** in place of Run; the job then starts by itself.
+  Cancel, leaving batch mode, another action, other checked files or another folder give up on
+  that run. No request starts while a job runs or waits.
+- **Leaving the clip** does not wait for its requests (they stop). A save that meets one still
+  reading the file (on Windows a rename or a write into the video then fails) is a refused save
+  like any other of a file in use: notice "Not saved: …" (when a marker request is still running, it says so: "the marker
+  description was still reading the clip"), the file keeps its name on disk, the
+  recovery journal keeps the edits, and markers that did not get written are kept, the file
+  marked, and written at the next save.
+- **Answer while the row is open for renaming:** the typed name is committed first, as its own
+  undo step; then the answer's step (a name typed there stays, being the editor's).
+- **Comment in the list:** at most 3 lines, then "…"; all of it while the row is open.
 - **Open row** (renaming): the name becomes a multi-line text field (§8.6) with the placeholder
   "Name"; Enter or Esc closes it.
 - **Color picker** (after a click on the dot): the first line becomes the 8 Premiere colors (Green,
@@ -1150,6 +1426,10 @@ left to right, with the widths §13.9 folds by:
 - Set with `[` / `]` (in rounds down to a whole second, out up); blocked in batch mode. Shown on the timeline (§13.3.4),
   in the file name card (§13.5.6) and in the file list row (§13.4.2).
 - Cleared with the `x` of their badge in the file name card, or undone.
+- Or taken from the AI: Describe with AI may suggest them (the clip's lead-in and lead-out cut
+  off, stored as the last line of the AI block, `Suggested In/Out: 00:00:03.200 –
+  00:00:11.800`). The file name card offers the suggestion (§13.5.6); a click sets both points as
+  `[` and `]` would (in rounded down, out up) in one undo step. Nothing is set without the click.
 
 #### 13.3.8 Fullscreen
 
@@ -1220,10 +1500,10 @@ chips are clipped mid-letter.
 | Normal | transparent |
 | Hover | `state.hover` (today no hover at all) |
 | Selected = open | `state.selected`, a 2 px `accent.text` bar on the left edge |
-| Selected, file closed by a running job | `state.selected` without the bar, `lock` 12 in the status column |
+| The file in work of a running job | the status column shows `lock` 12; when it is the selected one it is closed, drawn without the bar |
 | Renaming | started by a double-click on the row (off in batch mode); the row becomes a text field (§8.6) with the whole file name, the part before the extension selected; an error goes on the second line in `error` with `circle-alert` 12 (Name is empty · Not allowed: \ / : * ? " < > \| · Cannot end with a dot or space · A file with this name exists; today it shares the field's line); Enter renames, Esc cancels. A rename re-reads the tags and in/out points from the new name; it is one undo step (#139) |
 | Checked (batch) | the checkbox; no other change |
-| Locked (batch job running) | rows unchanged, pointer cursor off, checkboxes disabled (§13.2 "Locks") |
+| Locked (batch job running) | the row of the file in work: unchanged, pointer cursor off; the checkboxes of every row disabled (§13.2 "Locks") |
 
 The list is sorted by date modified, oldest first (unchanged); there is no sort control.
 
@@ -1231,9 +1511,7 @@ The list is sorted by date modified, oldest first (unchanged); there is no sort 
 32 px under the list, `bg.panel` with a 1 px `border.subtle` line on top; icon buttons:
 `chevron-left` "Previous file `PgUp`", `chevron-right` "Next file `PgDn`", `locate-fixed` "Show the
 open file in the list" — then 12 px — `folder-open` "Open a folder" (`Ctrl`+`O` is proposed for #62; today it has no key) with the
-recent-folders ▾ of #63 — and at the right end, until #64 moves them to the app bar, `settings` "Settings" with the
-update dot and the batch toggle `list-checks` "Batch actions" (latched in batch mode). At the
-minimum width the gaps become 4 px and the least used buttons go into **More** (§13.9).
+recent-folders `chevron-down` "Recent folders `Ctrl` `R`" (§13.4.5), latched while its list is open (Settings and the batch switch are in the app bar, §13.12; all five buttons fit the narrowest list, so the toolbar has no **More**.)
 Disabled buttons are truly disabled (today ◀ ▶ ⊙ look disabled but still take clicks).
 
 #### 13.4.4 Drag and drop
@@ -1241,6 +1519,31 @@ While a folder or file is dragged over the window, the whole window shows a drop
 window dimmed with `bg.window` at 80 %, a 2 px dashed `accent.text` edge inset 8 px and, in the middle, `folder-open` 48 with "Drop to open"
 (`title`). A drop of something that is neither a folder nor a video shows an error notice. Today
 there is no feedback while dragging (**behaviour**, #59).
+
+#### 13.4.5 Recent folders
+The last 10 folders opened (#63), newest first, each once; opening a folder moves it to the top.
+It is a menu (§8.14) 360 wide over the window, its bottom edge on the toolbar's line and its left
+edge 8 px in from the file list's, opened by the `chevron-down` button or `Ctrl`+`R` (also while a
+search field has the cursor), and the same rows in a column beside the intro on the empty screen
+(§13.7), where it scrolls when the window is short.
+
+- **Row:** 44 high (`RECENT_ROW_HEIGHT`), the §13.4.2 look for hover and the highlight (`state.selected`
+  and its bar). Line 1: the folder's name in `body`, and on the right when it was last used (every clip opened in it refreshes that) in
+  `caption` `text.secondary` ("5 min ago", "2 days ago"); line 2: the folder it is in, `caption`
+  `text.secondary`, cut from the front with "…" so the end of the path stays. A 24-px `x` "Remove
+  from the list" shows at the right of the row the pointer or the keys are on, and keeps its room
+  when hidden.
+- **Click or `Enter`:** opens the folder with the file that was open in it last time. The open
+  file's pending edits are saved first, as with every folder change.
+- **Missing folder:** its name and path are `text.disabled` and the time is replaced by "Not found".
+  A click (or `Enter`) does not open it: the row turns into the question "Not found. Remove it?"
+  with *Remove* (`Enter` does it too) and *Keep* (`Esc`). Nothing is removed without that
+  answer, because the drive may come back.
+- **Bottom:** a hairline and the item `trash` "Clear list". With no folders the menu says "No folders
+  opened yet".
+- **Keys:** `Ctrl`+`R` opens and closes; `↑` `↓` move the highlight and wrap, `Enter` chooses, `Esc`
+  closes (first it ends a question). While the list is open the other keys of the main window are
+  ignored, so nothing changes behind it.
 
 ### 13.5 Tags area
 
@@ -1306,8 +1609,9 @@ handle, comment. Columns are separated by the gaps of §5.
 
 | Key | What it does (tags area; all blocked in batch mode) |
 |---|---|
-| arrows | move the cursor (wrapping); proposed for #62: `Alt`+`←`/`→` moves the cursor tag in the folder order |
+| arrows | move the cursor (wrapping); `Alt`+`←`/`→` step the video one frame (#162), so #62's key for moving the cursor tag in the folder order is still to be chosen |
 | `Shift`+`Space` | check or uncheck the cursor tag (or the first match of the search) |
+| `F6` / `Shift`+`F6` | add the tag the AI suggests most / every suggested tag (§13.5.6); like the other F-keys, also while a search field has the focus; a held key adds once |
 | `Enter` | add an unsaved tag to the folder's tags; on a text that is no tag, create it |
 | `Delete` | delete the cursor tag from the folder (undoable) |
 | `Backspace` | anywhere in the window: removes the last letter of the tag search and focuses it (like typing) |
@@ -1362,14 +1666,82 @@ Both buttons, and the lock, are undoable (#139); a press that changes nothing pu
   `border.control` edge; while a chip is dragged over it: `DANGER_TINT` fill, `error` edge and icon,
   and "Untag" in `caption` SemiBold `error` under it (on the card's second line). A drop there untags the clip (undoable, like the middle click).
 - **Second line:** the IN and OUT timecodes (§8.16: `mono` in a `bg.overlay` pill with "IN"/"OUT" in
-  `caption` `text.secondary` inside, and `x` to clear), then the file name part without tags in
-  `mono`.
+  `caption` `text.secondary` inside, and `x` to clear), then the In/Out the AI suggests when the
+  clip's AI description has one and it differs from the IN and OUT (§8.16 suggested timecode,
+  "AI", tooltip "Set In and Out to what the AI suggests (rounded to whole seconds)"), then the
+  file name part without tags in `mono`.
+- **Third line, the tags the AI suggests** (#175), only while the clip's AI description suggests
+  one of the folder's own tags that the clip does not have yet, or has tag ideas:
+  - `sparkles` 12 and "AI tags" in `caption` `accent.text`; then one suggested tag pill (§8.16) per
+    tag, most likely first; then *Add all* (§8.16 apply all) when there are two or more; then the
+    ideas, "Ideas: kayak race, crowd" in `secondary`, with the tooltip "Tags the AI noticed that
+    this folder does not have. They are not added." Ideas are text only: they are never added to
+    the folder's tags.
+  - The line wraps when it does not fit the card (spacing 6 both ways).
+  - A click on a pill adds that tag to the clip, as checking it in the tag grid would (one undo
+    step); `F6` adds the first pill's tag. *Add all* (`Shift`+`F6`) adds every one as one undo
+    step. An added tag leaves the line (it is now a chip on the first line); undo brings it back.
+  - Only the folder's saved tags are offered: a suggested tag the folder no longer has is left
+    out, and an idea the folder has as a tag since is not shown as an idea.
+  - One suggestion: no *Add all*. Only ideas: "AI tags" and the ideas. Nothing left to offer: no
+    line at all.
+  - Like the other file name card edits, off in batch mode, and ignored while the clip's name is
+    being typed in its row (§13.4.2).
+
+  ```
+  ┌───────────────────────────────────────────────────────────────────────┐
+  │ [Pick] [Wide]                                                   [🗑] │
+  │ IN 00:01 x   ✦ AI 00:03 – 00:12 ✓   MVI_0410.mp4                     │
+  │ ✦ AI tags [+ night 90%] [+ beach 70%] ✓ Add all  Ideas: kayak race   │
+  └───────────────────────────────────────────────────────────────────────┘
+  ```
 - **No tags on the clip:** "No tags on this clip" in `secondary` where the chips go.
+- **Save status line** (#155), the card's last line, always shown while a clip is open: whether
+  the clip's edits are in its file or wait in the recovery journal (#140). It is the one place
+  that is about the open clip's own work (its name, tags, In/Out and the comment below it), it
+  costs one `caption` line and never asks for anything, so it is not a notice (§8.12: notices are
+  for something that just happened, the controls bar's slot is for confirmations that vanish) and
+  not a badge (nothing here is a fact to notice). It is an inline status in the compact size: an
+  icon 12 and a `caption` in `text.secondary`, 4 apart, the text wraps inside the card's width.
+  No tooltip, no click.
+
+  | State | When | Icon | Text |
+  |---|---|---|---|
+  | Saved | the clip's edits equal the file (just opened, saved, or undone back to it) | `circle-check` in `success` | "All changes saved" |
+  | In recovery | edits differ from the file and the journal holds exactly these edits | `circle-dashed` in `text.secondary` (not final yet) | "Saved to recovery, applied when you leave the clip" |
+  | none | edits differ from the file and the journal does not hold them yet (up to a second after an edit) or its write failed | – | an empty line of the same height |
+
+  The line says nothing rather than something untrue: "All changes saved" is never shown over an
+  edit, and there is no "saving" state of a second (the editor did not ask to see the journal's
+  rhythm). The line keeps its height when it says nothing (one `caption` line), so the card and
+  the trash in it, a drag target, do not move with an edit or when the journal catches up. A
+  text that wraps (a long translation in a narrow card) is the one case that changes the height:
+  the line is a minimum height, so the wrapped text grows the card instead of being cut off or
+  overlapping what is below. At the tags area's minimum width (320) the "in recovery" text wraps
+  to two lines in English and in Russian, so the card is one line taller then than with "All
+  changes saved"; at the default width both fit on one line.
+  There is no line while no clip is open and in batch mode (the card is not there). The state comes from `FolderWorkspace::save_status`, a comparison of
+  the open clip's edits with the journal's baseline and last write that touches no disk, so the
+  view can ask on every frame; the mapping from the two facts to the line is
+  `file_name_panel::save_status`. Screenshots: `docs/screenshots/save-status-saved.toml` and
+  `save-status-recovery.toml`.
 
 #### 13.5.7 Comment
 - A multi-line field (§8.6) with the placeholder "Comment", `maximize-2` "Give the comment the whole
   panel" / `minimize-2` "Back to the tags" as a 24 px icon button inside its top-right corner; the
-  field's own scrollbar keeps the gutter.
+  field's own scrollbar keeps the gutter. Three 24 px icon buttons stand left of it, 2 px apart:
+  `tag` "Suggest tags for this clip" (#250), `sparkles` "Describe this clip with AI" and
+  `captions` "Generate subtitles for this clip" (#249).
+  Pressed, a button is latched while its action waits for its turn or runs (tooltip "…: waiting
+  for its turn" / "…: running") and takes no press; without a key the settings open where it is set.
+- The text never runs under the corner (#370): it keeps a right margin as wide as the four
+  buttons (`COMMENT_CORNER_WIDTH`, from `COMMENT_CORNER_BUTTONS`). While the folder has notes for
+  the AI, the "Notes on" mark stands before the buttons; its width depends on the language, so
+  the corner then is a row of its own: the text starts below it and takes the whole width, and
+  the row has the field's fill, so text scrolled up goes under it out of sight. The expanded box
+  always has the corner as its own row. The row lies over the editor, so a click anywhere in
+  the box still places the cursor. The lowest box (`COMMENT_MIN_HEIGHT`) fits one line under
+  that row.
 - The **height handle** above it: an 8 px hit area with a 2 px `border.subtle` line, `border.control`
   and the resize cursor on hover; the height stays while the folder is open (today too) and is
   not saved.
@@ -1395,10 +1767,17 @@ Both buttons, and the lock, are undoable (#139); a press that changes nothing pu
   bottom of the panel (§9.2).
 
 #### 13.6.2 File list in batch mode
-- Header under the search field, 32 px: checkbox "All" (lined up with the row checkboxes), a ghost
-  button "Invert", a flexible space, and "12 checked" in `secondary`; when some checked files are
-  hidden by the search or a filter, "12 checked · 3 hidden" with the tooltip "3 checked files are
-  hidden by the search or a filter; the action runs on them too". Below 260 Invert moves into a
+- Header under the rows, over the toolbar (where the job strip shows while batch mode is off),
+  at least 32 px, so the rows keep
+  their place on screen when batch mode turns on or off; when it covers the open file (which
+  showed whole before), the list scrolls just enough to show it, measured once the header is
+  laid out (#682). While a job runs, the lock line over the search still moves the rows. Checkbox "All" (the same box as the rows', at the
+  same x), a ghost button "Invert", a flexible space, and "12 checked" in `secondary`; when
+  some checked files are hidden by the search or a filter, "12 checked · 3 hidden" with the
+  tooltip "3 checked files are hidden by the search or a filter; the action runs on them too".
+  When All, Invert and the count do not fit on one line (a narrow list, a long language), the
+  count goes on a line of its own under them, flush right, and the header grows taller instead of
+  drawing over the rows (#468). Below 260 Invert moves into a
   **More** button.
 - **All** and **Invert** act on the listed files only; unchecking All clears every check, hidden
   ones too. Hidden checked files are included in the job: the Run label's count and the plan say
@@ -1426,11 +1805,12 @@ in `text.secondary`:
 | | `rotate-ccw` | Reset cache and reload | |
 | Paid services | `sparkles` | Describe with AI | Anthropic |
 | | `captions` | Generate subtitles | Soniox |
+| | `clapperboard` | Prepare clips (#17) | Soniox + Anthropic |
 
-As built there are ten actions in three groups: *Move between places* (Move comments, Move
+As built there are eleven actions in three groups: *Move between places* (Move comments, Move
 in/out points, Markers ⇄ comment), *Fix
 names and videos* (Rotate videos with `rotate-cw`, Tag commented, Fix tags by priority, Apply tag
-spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate subtitles).
+spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate subtitles, Prepare clips).
 
 - Rows as the Settings navigation (§14): 32 px, the selected one `state.selected` with the bar and
   SemiBold; hover `state.hover`. Icons `text.secondary`, the selected row's `text.primary`; badges
@@ -1441,8 +1821,9 @@ spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate su
   issue adds it. The choice is a setting, not an option on the page (settings choose, actions
   use). The page's first option row repeats it with the model: "Service: Anthropic · Claude Haiku
   4.5 *Change*". With no service set up yet, the badge is `badge.warning` "No key", and the page
-  shows the notice with *Set the key…*. The badge never lists several services: the one that will
-  bill is the only fact the list needs. When the row is too narrow for both, the name is cut with
+  shows the notice with *Set the key…*. The badge never lists several services, except Prepare
+  clips, which bills two (Soniox for the subtitles, the model's company for the description) and
+  reads "Soniox + Anthropic": the one action whose cost has two bills. When the row is too narrow for both, the name is cut with
   "…" before the badge goes, and the badge goes before the icon (§13.9).
 - **Why icons for all:** an icon is for recognition (BIR «Пиктограммы»): after a week the editor
   finds "Describe with AI" by its sparkles without reading. One action with an icon and eight
@@ -1451,6 +1832,19 @@ spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate su
 - `Ctrl`+`Tab` / `Ctrl`+`Shift`+`Tab` move to the next / previous action (as between Settings pages).
 - While a job runs, the list is disabled (`text.disabled`, no hover) and the running action keeps
   its selection.
+
+#### 13.6.3a Prepare clips (#17)
+The page of the whole-folder pipeline follows §13.6.4 in this order: the title and what it does;
+what it changes (`captions` "Writes subtitle files next to the videos", `message-square-text`
+"Writes into the comments"); **Steps** (two checkboxes: "Make the subtitles first (Soniox)",
+"Describe the clips with AI"); **Stop spending at** (a text field, placeholder "No cap (US
+dollars)", `error` border when it holds no positive number); when the last run of the folder
+stopped, an `info` notice "The last run stopped with N clips left" with *Check them*; the plan
+(Subtitles, Description, Cost; then a `secondary` note that each step skips what is done); the key
+notices of the steps that are on. The run button reads "Prepare N clips · about $x". The result page
+adds, after the files written, **Similar footage**: a `title` and a `secondary` line, then one row per
+group (up to 12, the largest first): its label in `body`, "N clips" in `secondary`, and a
+`secondary` button *Check these clips*. Design notes: `docs/design/folder-pipeline.md`.
 
 #### 13.6.4 Action pages
 Every page has the same parts, in this order:
@@ -1483,7 +1877,7 @@ Every page has the same parts, in this order:
 | Fix tags by priority | renames files | none; a line "Order: as in the tag list" with the link *Show the tag list* (leaves batch mode) | Reorder tags in 12 names | nothing checked |
 | Apply tag spacing | renames files | row "Spacing" with the current choice and the link *Change* | Rename 12 files | nothing checked |
 | Reset cache and reload | changes only frename's records | none | Reload 12 files | nothing checked |
-| Describe with AI | writes into comments (and markers) | rows: Model (the model and *Change*), Language (*Change*), checkbox "Describe again the videos that have a description"; plan rows and "Without subtitles: 4" (they are described from the picture only); skipped line in `secondary` ("Skipped: 3 already described, 1 over 30 min") | Describe 12 videos · about $0.35 | estimating: a spinner line "Reading clip lengths… 40 of 120" over the plan rows drawn as empty skeletons, Run "Describe videos", reason "Waiting for the estimate"; no key (error notice "No Anthropic API key yet" + *Set the key…*); key rejected (+ *Check the key…*); nothing to send |
+| Describe with AI | writes into comments (and markers) | rows: Model (the model and *Change*), Language (*Change*), Tag suggestions (*Change*: "From the folder's 24 tags", "On, but this folder has no tags yet" or "Off"; the estimate counts the tags sent and the suggestions that come back), checkbox "Describe again the videos that have a description"; plan rows and "Without subtitles: 4" (they are described from the picture only); skipped line in `secondary` ("Skipped: 3 already described, 1 over 30 min") | Describe 12 videos · about $0.35 | estimating: a spinner line "Reading clip lengths… 40 of 120" over the plan rows drawn as empty skeletons, Run "Describe videos", reason "Waiting for the estimate"; no key (error notice "No Anthropic API key yet" + *Set the key…*); key rejected (+ *Check the key…*); nothing to send |
 | Generate subtitles | writes `.srt` files | rows: Languages (from Settings, as a line, *Change*), Cue length, checkbox "Replace existing subtitles"; plan rows: videos, length, cost with its source ("from your account" / "typical price"; "cost unknown" when neither is known), time; `secondary` lines: what is skipped and why, "The audio is sent to Soniox", "Uploads are deleted from Soniox afterwards (the log lists any that could not be)", and that the clips get the "subtitled" tag when Settings says so | Transcribe 12 videos · about $0.07 (or "Build 3 subtitles, free") | key missing or rejected (notice + *Set the key…* / *Check the key…*); nothing to transcribe |
 
 Today seven actions share one generic "Run on N files". What explains a disabled Run today: the red
@@ -1503,11 +1897,11 @@ The action page is replaced by the job (the list and the header stay):
   for Claude", "saving", "transcribing").
 - **Live figures:** changed · unchanged · not done, as in the result (§13.6.7), updating as files
   finish; after a stop, "not reached" is its own figure, never added to "not done".
-- **Button bar:** `secondary` Cancel `Esc` at the right. After a press: "Stopping after this file…"
+- **Button bar:** `secondary` Cancel at the right (`Esc` closes the panel, the job goes on). After a press: "Stopping after this file…"
   with a spinner, disabled.
 - **Closing the app** during a job cancels it and closes after the current file.
 - In the file list (§13.6.6) each file shows its state, and a status line on top of the list:
-  `lock` "Locked while Describe with AI runs".
+  `lock` "Checks are locked while Describe with AI runs".
 
 #### 13.6.6 Per-file status in the file list
 The check column shows the file's state during and after a job (replacing the tinted checkboxes,
@@ -1534,7 +1928,7 @@ The job's page stays until Close:
    - stopped by the user: `circle-minus` info notice "Stopped after 7 of 12 files" (the files not
      reached are not listed: they did not fail; "Run again" covers them);
    - stopped by an error: error notice "Stopped: the Anthropic account has no credit left" with the
-     fix (*Add credit* for Anthropic billing, *Top up on Soniox* for an empty Soniox balance or
+     fix (*Add credit* for an empty Anthropic or Soniox balance or
      budget, *Check the key…* for a rejected key) — the reason is not repeated below;
    - finished with some failures: warning notice "Done with problems: 3 of 12 files not done".
 2. **Figures:** three figures in a row — changed, unchanged, not done — and a fourth, "not reached"
@@ -1600,6 +1994,7 @@ Colors that belong to the content, not to the chrome, and are tokens too (§3.3)
 | `overlay.list` | black 72 % | side list over the picture |
 | `overlay.caption` | black 62 % | fullscreen caption pill |
 | `marker.*` | the 9 Premiere colors of `theme::marker_color` | pins, bands, dots, label edges |
+| `marker.label.tint` | 25 % of the marker color over `bg.raised` | marker label fill |
 | `tag.palette.*` | the 16 colors of `tag_colors.rs` | chips |
 | `tag.text` | black | chip labels and icons (70 % for icons) |
 | `tag.star` | black 70 % (on the chip) | star; the gold star of today reads poorly on yellow chips |
@@ -1646,17 +2041,21 @@ minimum.
 
 **Video pane** (min 320, no max)
 
-The controls bar folds by the widths of §13.3.5: padding 16 + Transport 96 + In/out 64 + Mark 64
-+ Time 104 + Volume 96 + Views 96 + five gaps of 12 = **596** with everything shown. Each step
-below takes away what the previous width no longer fits:
+The controls bar folds by the widths of §13.3.5 (`video_controls/fold.rs`, whose test pins these
+numbers): padding 16 + Transport 160 + In/out 64 + Mark 64 + Rotate 64 + Time 152 + Volume 96 +
+Views 96 + seven gaps of 12 (the free space counts as one more item of the row) = **796** with
+everything shown and a clip with subtitles. Each step below takes away what the previous width no
+longer fits:
 
 | Pane width | Controls bar | Needs |
 |---|---|---|
-| ≥ 596 | all groups (§13.3.5) | 596 |
-| 480–595 | the time readout hides (the timeline's hover tooltip still shows times) | 596 − 104 − 12 = 480 |
-| 416–479 | also the volume slider folds into its icon button | 480 − 64 = 416 |
-| 372–415 | also the Mark group (`camera`, `map-pin`) moves into **More** (More appears just before fullscreen) | 416 − 64 − 12 + 32 = 372 |
-| 320–371 | also the subtitle and marker list buttons move into **More**; transport, in/out, the volume icon, More and fullscreen stay | 372 − 64 = 308 |
+| ≥ 796 | all groups (§13.3.5) | 796 |
+| 752–795 | ↺ ↻ move into **More** (More appears just before fullscreen) | 796 − 64 − 12 + 32 = 752 |
+| 688–751 | also the frame steps (`step-back`, `step-forward`) move into **More**, before the readout hides: stepping, the readout shows the frame's time | 752 − 64 = 688 |
+| 524–687 | also the time readout hides (the timeline's hover tooltip still shows times) | 688 − 152 − 12 = 524 |
+| 460–523 | also the volume slider folds into its icon button | 524 − 64 = 460 |
+| 384–459 | also the Mark group (`camera`, `map-pin`) moves into **More** | 460 − 64 − 12 = 384 |
+| 320–383 | also the subtitle and marker list buttons move into **More**; transport, in/out, the volume icon, More and fullscreen stay | 384 − 64 = 320 |
 
 Without subtitles (no subtitle list button) each threshold is 32 lower. Notices use the free space
 when it is at least 120, otherwise the pill over the picture (§13.3.5).
@@ -1679,8 +2078,12 @@ Never hidden: play/pause, back/forward 10 s, `[` `]`, fullscreen, the timeline.
 |---|---|---|
 | ≥ 320 | all parts (§13.4.2) | full |
 | 260–319 | chips that do not fit become `+N`; in/out timecodes hide (they are in the name's tooltip) | full |
-| 200–259 | the first chip only if the name still gets 80 px, otherwise only `+N`; the marker count stays | the Filter button keeps its icon and badge; the toolbar's gaps become 4 px and `locate-fixed` and the batch toggle go into **More** |
+| 200–259 | the first chip only if the name still gets 80 px, otherwise only `+N`; the marker count stays | the Filter button keeps its icon and badge; the toolbar folds as below |
 | > 720 | the column stops growing; the splitter stops | – |
+
+The toolbar (§13.4.3) is padding 16 + files 96 (◀ ▶ locate) + open 64 (📂 ▾) + one gap of 12 =
+**188**, under the list's minimum of 200, so every button is always in the bar (since #64 moved Settings and the
+batch switch to the app bar there is nothing to fold).
 
 ![File list sizes](design-system/sizes-file-list.png)
 
@@ -1730,10 +2133,12 @@ fails. The keys are today's (#62 owns the list).
 | Open a folder | 📂, drop a folder, recent folders (#63), a path on the command line; the last session reopens at start | OS picker; the file list | the list fills; the app bar shows the folder (#64) | empty folder: empty state in the list; cannot read it: error notice, the old folder stays; missing recent folder: dimmed row with a remove offer |
 | Walk the clips | PageUp / PageDown, click | file list, video pane | row selected and scrolled into view; video loads | load failed: `circle-x` 48 and the reason in the video pane |
 | Tag a clip | type part of a name, arrows, Shift+Space | tag search, tag grid | checkbox ticks; the chip appears in the file name panel and the list row | no match: the search offers to create the tag (Enter) |
+| Take a tag the AI suggests | click a suggested tag, F6, Add all / Shift+F6 | file name card (§13.5.6) | the chip appears; the pill leaves the AI tags line | – |
 | Rename | double-click a row, Enter / Esc | inline field in the row | the row shows the new name | error line under the field (why + what to do); the field keeps the text |
 | Comment | click the comment box, type | comment editor | saved on leave; comment line in the list row; "Commented" tag checked if Settings says so | – |
 | Mark in / out | `[` `]` | video controls, file name panel | IN/OUT timecodes appear; segment on the bar | – |
-| Markers | F2 (F2 F2 to name, hold for a range), Shift+F1/F3, Shift+F2 (§13.3.4) | timeline, marker list | pin appears with its label | not saved: `circle-alert` at the row's right end and an error notice |
+| Markers | F2 (F2 F2 to name, hold for a range), Shift+F1/F3, Shift+F2, Ctrl+F2 to describe with AI (§13.3.4, §13.3.6) | timeline, marker list | pin appears with its label | not saved: `circle-alert` at the row's right end and an error notice |
+| Search the side lists | Ctrl+F, type, Enter / Shift+Enter or the arrows, Esc (§13.3.6) | side list over the picture | list narrowed, matches marked, tab counts "2 of 14" | no match: "Nothing found" with Clear |
 | Run a batch action | batch mode, pick an action, primary button | batch panel | progress with n of total, time left, Cancel | stopped or failed: one notice with the reason and a fix button; files not done listed once |
 | Change a setting | ⚙, Ctrl+Tab between pages | Settings window | applies at once | key save failed: error line under the key row |
 | Update | the dot on ⚙ | Settings → Updates | status line; *Update and restart* | check failed: error line with the reason |
@@ -1751,74 +2156,74 @@ batch screens §13.6):
 These are directions, not specs: each issue writes its own details and may change them within
 these rules.
 
-### 13.12 App bar (#64): two versions
+### 13.12 App bar (#64): frename's own title bar
 
-⚙ and the mode switch leave the file list's toolbar for a bar of their own (§18 item 3). There are
-two versions: **A** is the one to build; **B** is what is built if A cannot keep every native
-window behaviour on Windows (#64's rule). Both hold the same controls in the same order, so
-everything below the bar, and every other section of this document, is the same for both.
+> **Built: version A, at 32 px** (the owner: "as little height as possible"). It replaced version B
+> (a 36 px app bar under the OS title bar, 68 px of chrome in all), which is kept below for the
+> record. The window has no OS title bar (`decorations: false`, the Windows shadow kept with
+> `undecorated_shadow`); the bar is `features::title_bar`, drawn by the app over the three columns.
 
-**The controls, in both versions**
+![The title bar, single file and batch mode](design-system/appbar-built.png)
 
-| Place | Control | Notes |
+```
+┌──────────────────────────────────────────────────────────────────────────────────────────┐
+│ 12 Lisbon 2026-09 · D:\Footage    (drag space)    [▣ Single file|☷ Batch 14] 12 ⚙ 12 ─ □ ✕ │
+└──────────────────────────────────────────────────────────────────────────────────────────┘
+  32 px, bg.window; the panes start under it on bg.panel (no line between them)
+```
+
+**Left to right**
+
+| Place | What | Notes |
 |---|---|---|
-| left, fixed | mode switch: segmented control (§8.4) `file-video-camera` "Single file" · `list-checks` "Batch" | a fixed place: it never moves when the folder name changes. In batch mode the Batch segment is latched and carries the number of checked files as a `badge.accent` ("Batch 12"). Tooltip: "Batch actions on the checked files". Keys: #62 |
-| after it (A only) | folder name (`body.strong`) and its parent path (`caption` `text.secondary`) | plain text, part of the drag area; tooltip: the full path. In B the OS title bar says it |
-| right | `keyboard` "Keyboard shortcuts `Ctrl`+`/`" (#62) · `settings` "Settings" with the update dot (§14.1) | 32×32 icon buttons; the dot keeps its meaning ("an update is ready") |
+| left, flexible | folder name (`body.strong`), 8 px, the folder it is in (`caption`, `text.secondary`) | 12 px from the window's edge; plain text, part of the drag space; the object's name first (AF ch. 14). One line, never wrapped: a long path is cut by the drag space's edge. No folder open: empty |
+| fills the rest | drag space | every pixel that is not a control |
+| right | mode switch: segmented control (§8.4) `file-video-camera` "Single file" · `list-checks` "Batch" | 28 px high, centred in the bar. In batch mode Batch is selected and carries the number of checked files. The Batch segment always keeps room for as many digits as the folder has files, so the switch never changes width when the mode or the count changes (it is right-aligned: a wider switch would move). No folder open: the switch's place is empty |
+| right | 12 px, `settings` "Settings" with the update dot (§14.1) | 32×32 icon button; tooltip as before ("Update available: …", "What's new in …") |
+| right edge | 12 px, minimise · maximise / restore · close | 46×32 each, 12 px Lucide glyphs (`minus`, `square`, `copy` for restore, `x`), square corners; hover white 6 %, pressed 12 %; close hovers `danger` with a white glyph. Tooltips: "Minimize", "Maximize", "Restore", "Close" |
 
-Not in the bar: Open a folder and the recent folders (#63) stay in the file list's toolbar with the
-other file controls; the file name stays in the tags area's card.
+**Behaviour**
 
-#### Version A — frename draws its own title bar (#64 option 1)
+- **Drag space:** press and move moves the window (`window::drag`, which keeps Aero Snap to the
+  screen edges and `Win`+arrows). The move starts on the first movement after the press, not on
+  the press itself, or a double-click would never arrive. Double-click maximises or restores
+  (`window::toggle_maximize`); right-click opens the system window menu
+  (`window::show_system_menu`).
+- **Close** goes the way the OS close button went (`CloseRequested`): the open file is saved and a
+  running job stopped first.
+- **Maximised:** the bar touches the screen's top edge (Fitts); maximise shows restore.
+- **Fullscreen video** (in the window, or the OS fullscreen of §13.3.8): the bar is not shown; an
+  empty space keeps its place in the widget tree, so the panes keep their scroll positions.
+- **Height:** 32 is the OS title bar's own height on Windows 11 and the least that holds the 28 px
+  switch and the 32 px icon buttons: the bar costs nothing over the OS title bar it replaces.
+- **Pointer positions:** the file menu's right-press position is taken relative to the workspace
+  under the bar, so the menu opens at the pointer.
+- **Resize edges:** a window without the system's frame has no resize edges of its own, on any
+  OS (winit hit-tests nothing). A transparent layer over the whole window gives them back: a 5 px
+  band along each edge (`window.resize.edge`, the top one over the bar) and 12 px corners
+  (`window.resize.corner`), each with its resize cursor, starting `window::drag_resize` on press.
+  Left out while the window is maximised or fullscreen. The bands lie over the outer 5 px of
+  whatever touches the window's edge (a scrollbar's outer pixels, the close button's top-right
+  corner): a press there resizes, as on the system's own frame.
+- **Menus:** the bar is outside the workspace's click-elsewhere layer, so any press on it (the
+  drag space, the switch, Settings, a window button) closes the file menu and the recent folders'
+  list.
+- **No folder open** (§13.7): the bar shows only Settings and the window buttons.
 
-![Version A](design-system/appbar-a.png)
+**Not built yet** (each its own issue if wanted): the Windows 11 snap layouts flyout on hover over
+maximise (`Win`+`Z` opens it); with an auto-hiding taskbar, a maximised window covers the whole
+monitor (winit gives it the work area, which is the whole monitor then), so the taskbar no longer
+slides in at the screen's edge; dimming the bar while the window is inactive; the macOS traffic-light inset and the Linux
+header-bar conventions. The Settings window keeps the OS title bar.
 
-- **The window's only title bar**, 40 px (`appbar.height`), `bg.window`, no line under it (the
-  panes start below it on `bg.panel`, which is enough of an edge). Chrome costs 40 px: 8 more than
-  today's OS title bar, and the file toolbar loses two buttons.
-- **Left to right:** 12 px · app icon 16 (`clapperboard` in `text.secondary`; a click opens the
-  window menu, as the OS icon does) · 12 px · mode switch · 16 px · folder name and path ·
-  flexible drag space (at least 120) · Keyboard shortcuts · Settings · 8 px · caption buttons.
-- **Caption buttons** copy the OS so they are recognised, not redesigned: 46×40 each, 10 px
-  glyphs with 1 px lines (minimise, maximise / restore, close — drawn, not Lucide), hover white
-  8 %, pressed white 12 %; close hovers `#C42B1C` with a white glyph (the Windows value, not
-  `danger`). Tooltips are the OS's words ("Minimize", "Maximize", "Restore Down", "Close").
-- **The drag area** is every pixel of the bar that is not a control, the folder name included:
-  press and drag moves the window (`window::drag`, which also gives Aero Snap to the screen edges),
-  double-click maximises or restores (`window::toggle_maximize`), right-click opens the window
-  menu (`window::show_system_menu`).
-- **Resizing:** the window keeps its resize edges; along the top, a 4 px strip above the bar
-  resizes it when the window is not maximised (`window::drag_resize`). Maximised, the bar touches
-  the screen's top edge, where its buttons are easiest to hit (BIR on Fitts's law).
-- **Inactive window:** the bar's text and icons at 55 %; colors and places stay.
-- **Narrow window** (900): the parent path goes first, then the folder name is cut with "…" (full
-  path in the tooltip) so the drag space never drops below 120. The switch, Keyboard, Settings and
-  the caption buttons never go.
-- **Fullscreen video:** the bar hides with the rest of the chrome (§13.3.8).
-- **macOS:** the OS keeps its own traffic lights on the left (iced's `titlebar_transparent` +
-  `fullsize_content_view`, so tiling and full screen stay native); the bar starts 72 px in and has
-  no caption buttons. **Linux:** the bar is the header bar the desktop expects; caption buttons on
-  the right.
-- **Windows 11 snap layouts** (the flyout when hovering maximise) is the one behaviour iced 0.14
-  does not give: winit offers no way to tell Windows that the maximise button is there (the
-  `WM_NCHITTEST` answer `HTMAXBUTTON`). Version A therefore needs a small Windows-only hook on the
-  window procedure that answers it for the maximise button's rectangle. `Win`+`Z` opens snap
-  layouts either way.
-
-**What must be proven before A is chosen** (#64's prototype, checked by the owner on Windows 10
-and 11): snap layouts on hover; Aero Snap by dragging to the edges and corners; resize from every
-edge and corner; double-click; the window menu (and `Alt`+`Space`); moving between monitors with
-different scaling; minimise / restore animations; the taskbar title and thumbnail. One failure
-and B is built.
-
-#### Version B — a thin app bar under the OS title bar (#64 option 2)
+#### Version B, not built — a thin app bar under the OS title bar (#64 option 2)
 
 ![Version B](design-system/appbar-b.png)
 
 - **The OS title bar stays** and says where the user is: "2026-09 Lisbon — frename" (the object's
   name first, AF ch. 14; today it shows the open file's whole path). Every native behaviour is the
   OS's own.
-- **The app bar** under it: 36 px (`appbar.height.under_title`: the 28 px switch and 4 px above and
+- **The app bar** under it: 36 px (the 28 px switch and 4 px above and
   below), `bg.window`, a 1 px `border.subtle` line under it, padding 0×8. The mode switch at the
   left, Keyboard shortcuts and Settings at the right; nothing else, so nothing in it is ever cut.
 - **Cost:** 32 + 36 = 68 px of chrome, 36 more than today, taken from the video and the tags on a
@@ -1843,7 +2248,9 @@ only replaces the OS title bar with A's bar.
 - **Closes** with *Close*, Esc, or the OS ✕. Esc first leaves a focused field (iced does that
   itself) and first cancels an open remove confirmation (= *Keep*), per §9.4.
 - **Keys:** `Ctrl`+`Tab` / `Ctrl`+`Shift`+`Tab` move to the next / previous page (plain arrows would
-  switch pages while typing: iced fields do not take Up/Down). No window-level Enter (§9.2).
+  switch pages while typing: iced fields do not take Up/Down). `Tab` / `Shift`+`Tab` move between the
+  controls of a page, `Space` presses the focused one, `Enter` a focused button (§11). No
+  window-level Enter (§9.2).
   Main-window keys do not act here except the video F-keys, whose leak #62 fixes. With a dropdown
   open, Esc closes the window rather than the list (iced 0.14 limit, §9.4).
 - **Opened on a page:** ⚙ opens the last page shown in this session (*Interface* the first time), or
@@ -1858,9 +2265,9 @@ only replaces the OS title bar with A's bar.
 |---|---|
 | **Interface** (`languages`) | Language · Tag colors (*Monochrome*) · Video (*Play videos automatically when opened*) |
 | **Saving** (`folder`) | File names (*Space after each tag*) · Comments · Markers and ranges · In/out points |
-| **Describe with AI** (`sparkles`; Russian list label «Описание от AI», heading «Описать с помощью AI») | Anthropic API key · Model · Description language |
+| **Describe with AI** (`sparkles`; Russian list label «Описание от AI», heading «Описать с помощью AI») | Anthropic API key · Model · Description language · Moments · Tag suggestions (Tab order: the key row, Model, Description language, each of the two Moments options, Tag suggestions) |
 | **Subtitles** (`captions`) | Soniox API key · Cue length · Languages (cue length first: the language list is long and hid it) |
-| **Updates** (`refresh-cw`) | Version (version, status, *Check for updates*, *Update and restart*, *Check for updates when frename starts*) · Settings from an older frename (installed only) |
+| **Updates** (`refresh-cw`) | Version (version, status, *Check for updates*, *Update and restart*, *Check for updates when frename starts*) · Settings from an older frename (installed only) (Tab order: *Check for updates*, *Update and restart* when shown, *Check for updates when frename starts*, *Import…*, Close; on a build updated by hand: the releases link, then Close; in the Store build: *Import…*, then Close) |
 
 Why these groups: *Saving* holds the four settings that decide what frename writes into files
 and names, which is what an editor thinks about together; *Interface* holds what changes only how
@@ -1911,8 +2318,15 @@ No "General" (BIR). The version is on *Updates* ("About" would hold only it).
   - *Keyring unavailable:* warning notice with today's text and hint.
   - A failed save or removal: error line under the row.
 - **Model** (AI): dropdown 300 wide with the prices; help "Haiku is the cheapest; Sonnet and Opus
-  notice more." **Description language:** dropdown 300. The page's ⓘ (on the key row): "Used by
-  Describe with AI in batch mode."
+  notice more." **Description language:** dropdown 300. **Moments:** radios *Only what stands
+  out* — "Also suggests where to set In and Out (the AI pill next to IN and OUT)"; *Cover the
+  whole clip* — "A moment for every part, quiet ones too; no In and Out suggestion". Default: only
+  what stands out (clipscribe's `MomentsMode::Important`, the only mode with a suggested In/Out,
+  §13.5.6); the choice is used by the next run, a running job keeps its own. **Tag suggestions:** checkbox "Also
+  suggest tags from the folder's tags" (on by default) with the hint "In the same request, the AI
+  says which of the folder's tags fit each clip. A suggested tag is added only when you click it."
+  The page's ⓘ (on the
+  key row): "Used by Describe with AI in batch mode and on markers (✨, Ctrl+F2)."
 - **Languages** (Subtitles): checkboxes of a fixed width that wrap into as many columns as fit (three
   at the default size, two at the minimum); a status line under them while loading, locked or
   failed; help "The languages spoken in the footage, as hints." **Cue length:** radios *Short* —
@@ -1927,8 +2341,9 @@ No "General" (BIR). The version is on *Updates* ("About" would hold only it).
 - **Settings from an older frename** (installed only): *Import from an old frename folder…*
   (secondary), help "Bring the settings of a frename you ran from a zip folder.", and the import's
   status line.
-- **Button bar:** "Changes apply right away. Ctrl+Tab moves between pages." on the left, so the
-  page key is visible (§11: every shortcut is shown); *Close* (secondary) on the right.
+- **Button bar:** "Changes apply right away. Tab moves between options, Ctrl+Tab between pages."
+  on the left, so the keys are visible (§11: every shortcut is shown); *Close* (secondary) on the
+  right.
 
 ### As built
 
@@ -2082,7 +2497,7 @@ main window does not change in #57 and the README has no Settings screenshot.
   rules they follow.
 - A light theme. The tokens are named by role, so one could be added, but nothing asks for it.
 - User-adjustable font size or density.
-- Keyboard focus for buttons and checkboxes (iced 0.14 limit, §11).
+- Keyboard focus for buttons and checkboxes outside Settings (iced 0.14 limit, §11).
 - Animation beyond iced's own hover changes, except three: the turning spinner, the pulsing
   recording dot on a held `map-pin`, and the fade of a notice that times out.
 
@@ -2135,6 +2550,8 @@ main window does not change in #57 and the README has no Settings screenshot.
      hook) is the one to build if #64's prototype keeps every native behaviour; otherwise
      **version B** (a thin bar under the OS title bar). Both are drawn and specified in §13.12,
      with the same controls in the same order.
+     **Built:** version A at 32 px, with the switch and Settings at the right next to the window
+     buttons; the snap layouts hook is left for later (§13.12).
 4. **Toggle switches for settings that apply at once (Windows 11 style)?** No, one checkbox look
    (§8.5).
 5. **Remember the last Settings page across restarts?** No, only within a session; it is a small
@@ -2143,7 +2560,7 @@ main window does not change in #57 and the README has no Settings screenshot.
 7. **Chip height:** 28 in the grid and card (the checkbox, label, star and action need it), 20 in
    file list rows (§13.4.2).
 8. **Keyboard focus for Settings' checkboxes and buttons?** Not in #57 (§11); filed as #92: a
-   focus ring owned by Settings' state.
+   focus ring owned by Settings' state. Built in #167.
 
 ## 19. Sources
 
@@ -2161,7 +2578,7 @@ main window does not change in #57 and the README has no Settings screenshot.
 - Илья Бирман. *Пользовательский интерфейс*. Бюро Горбунова, 2017 — «Привычка», «Модальность»,
   «Взгляд новичка», «Обратная связь», «Прицеливание», «Близость», «Формы», «Сетка», «Язык».
 - WCAG 2.2: contrast (1.4.3, 1.4.11), target size (2.5.8).
-- Inter 4.1 (rsms/inter, OFL 1.1); JetBrains Mono 2.304 (JetBrains/JetBrainsMono, OFL 1.1);
+- Inter 4.1 (rsms/inter, OFL 1.1); JetBrains Mono 2.304 (JetBrains/JetBrainsMono, OFL 1.1); Noto Sans CJK (Adobe / Google, OFL 1.1);
   Lucide (lucide-icons/lucide, ISC).
 - Mockup method: the `frontend-design` skill (anthropics/skills) for the design pass and its
   self-critique, and the `ui-ux-pro-max` skill (nextlevelbuilder/ui-ux-pro-max-skill) checklists

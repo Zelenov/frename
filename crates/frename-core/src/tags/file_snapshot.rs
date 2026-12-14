@@ -27,7 +27,7 @@ fn name_in_out_re() -> &'static Regex {
 
 /// Whether a dot-part of a name is an in or out point as older versions wrote it
 /// (`in_00_01_05`, `out_00_02_10`, a valid time).
-fn is_name_in_out_part(part: &str) -> bool {
+pub(crate) fn is_name_in_out_part(part: &str) -> bool {
     let Some(caps) = name_in_out_re().captures(part) else {
         return false;
     };
@@ -42,8 +42,10 @@ fn is_name_in_out_part(part: &str) -> bool {
 static SPACE_AFTER_TAGS: AtomicBool = AtomicBool::new(false);
 
 /// Choose whether file names put a space after each tag: `Food. Goat. clip.mp4` instead of
-/// `Food.Goat.clip.mp4`. Names are read the same way either way; files take the new form
-/// when they are next saved.
+/// `Food.Goat.clip.mp4`. Names are read the same way either way; a file takes the new form
+/// when its tags change (a name typed in the name box is kept as typed), or through the batch
+/// action that respaces names: a clip nobody changed keeps its spelling (#642,
+/// [`FileSnapshot::file_name_to_save`]).
 pub fn set_space_after_tags(space: bool) {
     SPACE_AFTER_TAGS.store(space, Ordering::Relaxed);
 }
@@ -108,6 +110,25 @@ impl FileSnapshot {
     }
     pub fn tags(&self) -> &[String] {
         &self.tags
+    }
+    /// Whether `self` and `other` are the same clip once their tags are left out: the same name
+    /// and the same extension, its case aside. A file renamed outside frename that only changed
+    /// its tags is found again this way; two files that merely share a name, such as
+    /// `pick.clip.mkv` and `review.clip.mp4`, are not.
+    pub fn same_clip_without_tags(&self, other: &FileSnapshot) -> bool {
+        self.untagged_key(false) == other.untagged_key(false)
+    }
+
+    /// The clip without its tags as a key that is equal for [`Self::same_clip_without_tags`]:
+    /// the name, and the extension in lower case. With `ignore_case`, the name is in lower case
+    /// too, for file systems that ignore it (Windows).
+    pub fn untagged_key(&self, ignore_case: bool) -> (String, String) {
+        let name = if ignore_case {
+            self.name_without_extension().to_lowercase()
+        } else {
+            self.name_without_extension().to_string()
+        };
+        (name, self.extension().to_lowercase())
     }
     pub fn name_without_extension(&self) -> &str {
         &self.name_without_extension
@@ -183,6 +204,28 @@ impl FileSnapshot {
         self.file_name_with(space_after_tags())
     }
 
+    /// The name to save this snapshot under: the spelling it was read from
+    /// ([`Self::initial_file_name`]: the name on disk, or the one typed in the name box) when
+    /// that still says the same (the same tags, name and extension; only the spacing after a
+    /// tag's dot, a stray dot or extra spaces differ), so a clip nobody changed keeps its name
+    /// on disk and a typed name is written as typed (#642); [`Self::file_name`] otherwise,
+    /// and when there is no such spelling.
+    pub fn file_name_to_save(&self) -> String {
+        let wanted = self.file_name();
+        let spelled = &self.initial_file_name;
+        if !spelled.is_empty() && *spelled != wanted && Self::parse(spelled).file_name() == wanted {
+            spelled.clone()
+        } else {
+            wanted
+        }
+    }
+
+    /// Set the spelling this snapshot was read from (see [`Self::file_name_to_save`]); empty
+    /// means none, so it is saved as [`Self::file_name`] builds it ("Apply tag spacing").
+    pub fn set_initial_file_name(&mut self, name: impl Into<String>) {
+        self.initial_file_name = name.into();
+    }
+
     /// [`Self::file_name`] with the tag spacing given explicitly.
     pub fn file_name_with(&self, space_after_tags: bool) -> String {
         let tag_separator = if space_after_tags { ". " } else { "." };
@@ -211,7 +254,7 @@ impl FileSnapshot {
     /// the name (`clip.in_00_00_07.out_00_00_12.mp4`) stay part of the name, so they are
     /// neither tags nor in/out points and the name round-trips unchanged. Such a part placed
     /// among the tags by hand is not a tag either: it joins the name, right after it, so that
-    /// file is renamed the next time it is saved.
+    /// file gets the built name when its tags change (see [`Self::file_name_to_save`]).
     pub fn parse(raw_name: &str) -> Self {
         let parts: Vec<&str> = raw_name
             .split('.')
@@ -254,6 +297,33 @@ impl FileSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #642: a snapshot is saved under the spelling it was read from while that says the
+    /// same; a changed one, or one without a spelling, gets the name built now.
+    #[test]
+    fn a_name_is_saved_as_it_was_spelled_while_it_says_the_same() {
+        for spelled in [
+            "Food. Goat. clip.mp4",
+            "Food.  Goat..clip.mp4",
+            "Food.Goat.clip.mp4",
+        ] {
+            let mut snapshot = FileSnapshot::parse(spelled);
+            assert_eq!(snapshot.file_name_to_save(), spelled, "{spelled}");
+            snapshot.set_initial_file_name("");
+            assert_eq!(
+                snapshot.file_name_to_save(),
+                snapshot.file_name(),
+                "{spelled}"
+            );
+        }
+        let mut changed = FileSnapshot::parse("Food. Goat. clip.mp4");
+        changed.set_tags(["Food"]);
+        assert_eq!(changed.file_name_to_save(), changed.file_name());
+        // Another case is another name.
+        let mut upper = FileSnapshot::parse("Food.Goat.clip.mp4");
+        upper.set_tags(["FOOD", "Goat"]);
+        assert_eq!(upper.file_name_to_save(), "FOOD.Goat.clip.mp4");
+    }
 
     #[test]
     fn a_space_after_each_tag_is_written_on_request_and_read_either_way() {

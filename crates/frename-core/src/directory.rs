@@ -77,7 +77,12 @@ impl<S: AppStateStore + Clone> Directory<S> {
                 log::error!("Failed to scan directory: {e}");
                 e
             })?;
-        store.set_last_folder_and_file(&FolderAndFile::new(directory, None::<PathBuf>));
+        let names: Vec<String> = files
+            .iter()
+            .filter_map(|f| f.file_path().file_name())
+            .map(|name| name.to_string_lossy().to_string())
+            .collect();
+        store.tidy_after_listing(directory, &names);
         log::info!("Directory scan complete: {} files found", files.len());
         Ok(Self::with_files(directory, files, store))
     }
@@ -246,28 +251,28 @@ impl<S: AppStateStore + Clone> Directory<S> {
     fn matches_name_filter(&self, file: &File) -> bool {
         let name = file.file_path().file_name().and_then(|n| n.to_str());
         let comment = (!file.snapshot().comment_loading()).then(|| file.comment());
-        self.name_filter_words.iter().all(|word| {
-            name.is_some_and(|n| search::contains_ignore_case(n, word))
-                || comment.is_some_and(|c| search::contains_ignore_case(c, word))
-        })
+        let texts: Vec<&str> = name.into_iter().chain(comment).collect();
+        search::matches_all_of(&texts, &self.name_filter_words)
     }
 
     /// Why a file matches the search when its name alone does not: the line of its comment with
-    /// the words in it, cut to show the first hit within `lead_chars` characters. `None` without
-    /// a search, when the name has every word, or while the comment is loading.
-    pub fn comment_fragment(&self, file: &File, lead_chars: usize) -> Option<CommentFragment> {
+    /// the words in it, cut so the first hit starts within `lead`, each character `width(c)`
+    /// wide. `None` without a search, when the name has every word, or while the comment is
+    /// loading.
+    pub fn comment_fragment(
+        &self,
+        file: &File,
+        lead: f32,
+        width: impl Fn(char) -> f32,
+    ) -> Option<CommentFragment> {
         if self.name_filter_words.is_empty() || file.snapshot().comment_loading() {
             return None;
         }
         let name = file.file_path().file_name().and_then(|n| n.to_str())?;
-        let by_name = self
-            .name_filter_words
-            .iter()
-            .all(|word| search::contains_ignore_case(name, word));
-        if by_name {
+        if search::matches_all(name, &self.name_filter_words) {
             return None;
         }
-        search::fragment(file.comment(), &self.name_filter_words, lead_chars)
+        search::fragment(file.comment(), &self.name_filter_words, lead, width)
     }
 
     /// Whether a file is part of the listed set under the current filters.
@@ -365,14 +370,9 @@ impl<S: AppStateStore + Clone> Directory<S> {
             file.id()
         } else {
             let remembered = FileSnapshot::parse(last_viewed);
-            let base_name = remembered.name_without_extension();
-            let extension = remembered.extension();
             self.files_by_id
                 .values()
-                .find(|f| {
-                    f.snapshot().name_without_extension() == base_name
-                        && f.snapshot().extension().eq_ignore_ascii_case(extension)
-                })?
+                .find(|f| f.snapshot().same_clip_without_tags(&remembered))?
                 .id()
         };
         self.select_by_id(id)
@@ -414,7 +414,8 @@ impl<S: AppStateStore + Clone> Directory<S> {
     // File mutation (rename / update)
     // -----------------------------------------------------------------------
 
-    /// Update both the path and snapshot of the file identified by `id`. O(1).
+    /// Update both the path and snapshot of the file identified by `id`. O(1). Where playback
+    /// stopped in it and the subtitle file picked for it go along to the new path.
     /// Returns true if the file was found.
     pub fn rename_file(&mut self, id: FileId, new_path: &Path, snapshot: &FileSnapshot) -> bool {
         match self.files_by_id.get_mut(&id) {
@@ -423,6 +424,8 @@ impl<S: AppStateStore + Clone> Directory<S> {
                 file.set_file_path(new_path);
                 file.set_file_snapshot(snapshot);
                 if old_path != new_path {
+                    self.store.move_playback_position(&old_path, new_path);
+                    self.store.move_subtitle_choice(&old_path, new_path);
                     log::info!(
                         "Directory: renamed {} → {} ({} tag(s))",
                         old_path.display(),
@@ -461,7 +464,9 @@ impl<S: AppStateStore + Clone> Directory<S> {
     // Private helpers
     // -----------------------------------------------------------------------
 
-    fn persist_session(&self) {
+    /// Save this folder and its selected file as the session the next start opens. `open` does not:
+    /// the app calls this once it shows the folder, so a scan it drops saves nothing (#481).
+    pub fn persist_session(&self) {
         self.store.set_last_folder_and_file(&FolderAndFile::new(
             self.path.as_ref(),
             self.selected_file().map(|f| f.file_path().to_path_buf()),
@@ -536,14 +541,24 @@ fn scan_files(directory: &Path) -> Result<Vec<File>, std::io::Error> {
     Ok(files)
 }
 
-/// Whether a file of this kind belongs in the folder list: videos only.
+/// Whether a file of this kind belongs in the folder list: videos only. macOS writes an
+/// AppleDouble `._clip.mov` (its metadata, not a video) next to every clip on exFAT and FAT drives
+/// and camera cards, so those never count as clips (#524).
 fn is_listed_kind(path: &Path) -> bool {
+    let apple_double = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with("._"));
+    if apple_double {
+        return false;
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
     FileKind::from_extension(ext) == FileKind::Video
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::search;
     use std::path::{Path, PathBuf};
     use std::time::SystemTime;
 
@@ -562,12 +577,108 @@ mod tests {
             "photo.HEIC",
             "clip.soniox.json",
             "noext",
+            "._clip.mov",
+            "._A001.MP4",
         ] {
             assert!(
                 !is_listed_kind(&Path::new(r"C:\shoot").join(name)),
                 "{name} must be hidden"
             );
         }
+    }
+
+    /// A migrated database of its own and a folder on disk, for one test.
+    fn database_and_folder(name: &str) -> (crate::AppDatabase, PathBuf) {
+        use crate::Initializable;
+        let base = std::env::temp_dir().join(format!("frename-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let folder = base.join("folder");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let db = crate::AppDatabase::with_path(base.join("frename.db"));
+        db.initialize().expect("migrate");
+        (db, folder)
+    }
+
+    /// Issue #161: a rename done in frename carries where playback stopped along.
+    #[test]
+    fn a_rename_carries_the_playback_position_along() {
+        use crate::AppStateStore;
+        let (db, folder) = database_and_folder("dir-playback-rename");
+        let clip = folder.join("MVI_0410.mp4");
+        db.set_playback_position(&clip, std::time::Duration::from_secs(40));
+        let file = File::from_path(&clip, SystemTime::UNIX_EPOCH);
+        let id = file.id();
+        let mut dir = Directory::with_files(&folder, vec![file], db.clone());
+        let mut snapshot = dir.file_by_id(id).expect("file").snapshot().clone();
+        snapshot.set_tags(["pick"]);
+        let renamed = folder.join(snapshot.file_name());
+        dir.rename_file(id, &renamed, &snapshot);
+        assert_eq!(db.get_playback_position(&clip), None);
+        assert_eq!(
+            db.get_playback_position(&renamed),
+            Some(std::time::Duration::from_secs(40))
+        );
+    }
+
+    /// Issue #242: a rename done in frename carries the picked subtitle file along.
+    #[test]
+    fn a_rename_carries_the_subtitle_choice_along() {
+        use crate::{AppStateStore, SubtitleFormat};
+        let (db, folder) = database_and_folder("dir-subtitle-rename");
+        let clip = folder.join("MVI_0410.mp4");
+        db.set_subtitle_choice(&clip, SubtitleFormat::Srt);
+        let file = File::from_path(&clip, SystemTime::UNIX_EPOCH);
+        let id = file.id();
+        let mut dir = Directory::with_files(&folder, vec![file], db.clone());
+        let mut snapshot = dir.file_by_id(id).expect("file").snapshot().clone();
+        snapshot.set_tags(["pick"]);
+        let renamed = folder.join(snapshot.file_name());
+        dir.rename_file(id, &renamed, &snapshot);
+        assert_eq!(db.get_subtitle_choice(&clip), None);
+        assert_eq!(db.get_subtitle_choice(&renamed), Some(SubtitleFormat::Srt));
+    }
+
+    /// Issue #161: opening a folder forgets positions of its gone files and follows a rename done
+    /// outside frename.
+    #[test]
+    fn opening_a_folder_tidies_its_playback_positions() {
+        use crate::AppStateStore;
+        let (db, folder) = database_and_folder("dir-playback-tidy");
+        std::fs::write(folder.join("skip.MVI_0410.mp4"), b"").expect("clip");
+        let secs = std::time::Duration::from_secs;
+        db.set_playback_position(&folder.join("MVI_0410.mp4"), secs(40));
+        db.set_playback_position(&folder.join("gone.mp4"), secs(50));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime
+            .block_on(Directory::open(&folder, db.clone()))
+            .expect("open");
+        assert_eq!(
+            db.get_playback_position(&folder.join("skip.MVI_0410.mp4")),
+            Some(secs(40))
+        );
+        assert_eq!(db.get_playback_position(&folder.join("gone.mp4")), None);
+    }
+
+    /// Issue #524: a drive that has been on a Mac has an AppleDouble `._A001.mov` next to every
+    /// clip. Opening the folder lists only the clip.
+    #[test]
+    fn apple_double_files_are_not_listed() {
+        let (db, folder) = database_and_folder("dir-apple-double");
+        std::fs::write(folder.join("A001.mov"), b"").expect("clip");
+        std::fs::write(folder.join("._A001.mov"), vec![0u8; 4096]).expect("apple double");
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        let dir = runtime
+            .block_on(Directory::open(&folder, db))
+            .expect("open");
+        let names: Vec<_> = dir
+            .all_files()
+            .map(|f| f.file_path().file_name().expect("name").to_owned())
+            .collect();
+        assert_eq!(names, ["A001.mov"]);
     }
 
     /// Directory of `file_0.mp4` … `file_n.mp4`, all without tags.
@@ -668,6 +779,33 @@ mod tests {
         let mut dir = directory_with(&["holiday.mp4", "work.mp4", "Holiday_2.mp4"]);
         dir.set_name_filter("holiday".to_string());
         assert_eq!(listed_names(&dir), vec!["holiday.mp4", "Holiday_2.mp4"]);
+    }
+
+    /// The side lists (#170) match with the same rule: the file list and `matches_all` agree on
+    /// the same texts and queries (Cyrillic folded by case, `ё` and diacritics not folded).
+    #[test]
+    fn the_file_list_and_the_side_lists_match_alike() {
+        let names = ["Коза на лугу.mp4", "cafe.mp4", "Козёл.mp4", "A Goat.mp4"];
+        for query in [
+            "ЛУГУ коза",
+            "café",
+            "cafe",
+            "козел",
+            "козёл",
+            "goat a",
+            "mp4",
+        ] {
+            let mut dir = directory_with(&names);
+            dir.set_name_filter(query.to_string());
+            let listed = listed_names(&dir);
+            let words = search::words(query);
+            let by_rule: Vec<&str> = names
+                .iter()
+                .copied()
+                .filter(|name| search::matches_all(name, &words))
+                .collect();
+            assert_eq!(listed, by_rule, "query {query:?}");
+        }
     }
 
     #[test]
@@ -786,13 +924,23 @@ mod tests {
         comment_file_at(&mut dir, 1, "First line\nThe goat runs");
         dir.set_name_filter("goat".to_string());
         let by_name = dir.files_in_order().next().expect("goat_a").clone();
-        assert_eq!(dir.comment_fragment(&by_name, 20), None, "its name says it");
+        assert_eq!(
+            dir.comment_fragment(&by_name, 20.0, |_| 1.0),
+            None,
+            "its name says it"
+        );
         let by_comment = dir.files_in_order().nth(1).expect("b").clone();
-        let fragment = dir.comment_fragment(&by_comment, 20).expect("a fragment");
+        let fragment = dir
+            .comment_fragment(&by_comment, 20.0, |_| 1.0)
+            .expect("a fragment");
         assert_eq!(fragment.text, "The goat runs");
         assert_eq!(&fragment.text[fragment.highlights[0].clone()], "goat");
         dir.set_name_filter(String::new());
-        assert_eq!(dir.comment_fragment(&by_comment, 20), None, "no search");
+        assert_eq!(
+            dir.comment_fragment(&by_comment, 20.0, |_| 1.0),
+            None,
+            "no search"
+        );
     }
 
     /// Typing stays instant with a big folder: a few thousand clips with real-sized comments.

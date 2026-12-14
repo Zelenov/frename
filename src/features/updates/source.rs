@@ -12,6 +12,9 @@ use super::Release;
 /// Where releases are published. Drafts (branch builds) and prereleases are not offered.
 const REPOSITORY: &str = "https://github.com/Zelenov/frename";
 
+/// The page to download new versions from, for the builds that cannot update themselves.
+pub const RELEASES_PAGE: &str = "https://github.com/Zelenov/frename/releases/latest";
+
 fn manager() -> Result<UpdateManager, velopack::Error> {
     UpdateManager::new(GithubSource::new(REPOSITORY, None, false), None, None)
 }
@@ -25,11 +28,38 @@ pub fn check() -> Result<Option<Release>, String> {
     }
 }
 
+/// Where a release's `version.md` is kept: the file at its tag holds the notes of every version up
+/// to that release, so one request covers the versions between the installed one and it.
+const RAW_NOTES: &str = "https://raw.githubusercontent.com/Zelenov/frename";
+
+/// The `version.md` of the release `version` (`0.176.0`). The newest releases are tagged `v0.176`,
+/// and the branch is the fallback for a tag that is not there (yet).
+pub fn fetch_notes(version: &str) -> Result<String, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(20)))
+        .build()
+        .into();
+    let tag = format!("v{}", crate::package::short_version(version));
+    let mut last = String::new();
+    for reference in [tag.as_str(), "main"] {
+        let url = format!("{RAW_NOTES}/{reference}/version.md");
+        match agent
+            .get(&url)
+            .call()
+            .and_then(|mut response| response.body_mut().read_to_string())
+        {
+            Ok(text) => return Ok(text),
+            Err(e) => last = e.to_string(),
+        }
+    }
+    Err(last)
+}
+
 /// Download `release` into the package, reporting progress in percent.
 pub fn download(release: &Release, progress: Sender<i16>) -> Result<(), String> {
     let manager = manager().map_err(|e| describe(&e))?;
     if other_frename_running(&manager) {
-        return Err("Close the other frename window first".to_string());
+        return Err(fl!("updates-close-other-window"));
     }
     manager
         .download_updates(&release.0, Some(progress))
@@ -50,14 +80,14 @@ fn describe(error: &velopack::Error) -> String {
     match error {
         velopack::Error::Network(network) => match network.as_ref() {
             velopack::NetworkError::Http(ureq::Error::StatusCode(_)) => {
-                "GitHub did not respond, try later".to_string()
+                fl!("updates-reason-github")
             }
-            _ => "no connection".to_string(),
+            _ => fl!("updates-reason-no-connection"),
         },
         velopack::Error::Io(io) if io.kind() == std::io::ErrorKind::PermissionDenied => {
-            "the folder is read-only".to_string()
+            fl!("updates-reason-read-only")
         }
-        velopack::Error::NotInstalled(_) => "updates work in the installed version".to_string(),
+        velopack::Error::NotInstalled(_) => fl!("updates-reason-not-installed"),
         other => other.to_string(),
     }
 }

@@ -23,14 +23,19 @@ pub enum ButtonKind {
     Link,
     /// A navigation item or a list row; `true` when it is the one selected.
     Nav(bool),
-    /// An icon button: transparent; `true` when it is latched on (§8.1).
-    Icon(bool),
+    /// An icon button: transparent. Latched on, `IconButton` draws the fill itself, a little
+    /// inside the box, so two latched buttons side by side stay two (§8.1).
+    Icon,
     /// An icon button over the video, where `HOVER` does not show.
     OverlayIcon,
     /// A segment of a segmented control; `true` when it is the current one (§8.4).
     Segment(bool),
     /// An item of a menu (§8.14): no fill until the pointer or the keys are on it.
     MenuItem,
+    /// A window button of the title bar (minimize, maximize): square corners.
+    WindowButton,
+    /// The close window button: red under the pointer.
+    WindowClose,
 }
 
 impl ButtonKind {
@@ -62,7 +67,7 @@ impl ButtonKind {
                 clear,
             ),
             ButtonKind::Secondary => (layer(BG_RAISED), TEXT, BORDER_CONTROL),
-            ButtonKind::Ghost | ButtonKind::Icon(false) => (layer(clear), TEXT, clear),
+            ButtonKind::Ghost => (layer(clear), TEXT, clear),
             ButtonKind::DangerGhost => (
                 match status {
                     Hovered | Pressed => DANGER_TINT,
@@ -72,7 +77,8 @@ impl ButtonKind {
                 ERROR,
             ),
             ButtonKind::Link => (clear, ACCENT_TEXT, clear),
-            ButtonKind::Nav(true) | ButtonKind::Icon(true) => (SELECTED, TEXT, clear),
+            ButtonKind::Nav(true) => (SELECTED, TEXT, clear),
+            ButtonKind::Icon => (layer(clear), TEXT, clear),
             ButtonKind::Nav(false) => (layer(clear), TEXT_SECONDARY, clear),
             ButtonKind::OverlayIcon => (
                 match status {
@@ -90,6 +96,10 @@ impl ButtonKind {
                 TEXT,
                 clear,
             ),
+            ButtonKind::WindowClose if matches!(status, Hovered | Pressed) => {
+                (DANGER, TEXT_ON_FILL, clear)
+            }
+            ButtonKind::WindowButton | ButtonKind::WindowClose => (layer(clear), TEXT, clear),
             ButtonKind::Segment(true) => (SELECTED, TEXT, BORDER_CONTROL),
             ButtonKind::Segment(false) => (layer(BG_RAISED), TEXT_SECONDARY, BORDER_CONTROL),
         }
@@ -117,7 +127,12 @@ pub fn button(kind: ButtonKind) -> impl Fn(&Theme, Status) -> Style + Clone {
                 } else {
                     LINE
                 },
-                radius: RADIUS_S.into(),
+                radius: if matches!(kind, ButtonKind::WindowButton | ButtonKind::WindowClose) {
+                    0.0
+                } else {
+                    RADIUS_S
+                }
+                .into(),
             },
             shadow: Shadow::default(),
             snap: true,
@@ -155,9 +170,6 @@ mod tests {
             style(ButtonKind::Secondary, Status::Active).border.width,
             LINE
         );
-        assert_eq!(
-            style(ButtonKind::Icon(false), Status::Active).border.width,
-            0.0
-        );
+        assert_eq!(style(ButtonKind::Icon, Status::Active).border.width, 0.0);
     }
 }

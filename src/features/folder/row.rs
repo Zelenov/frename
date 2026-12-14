@@ -25,15 +25,19 @@ const ROW_PADDING: Padding = Padding {
     right: 0.0,
 };
 
-/// How many characters of a matching comment line show before the first hit.
-const FRAGMENT_LEAD_CHARS: usize = 12;
+/// How much of a matching comment line shows before the first hit: about twelve Latin
+/// characters, measured, so a line of wide characters keeps its hit in view too (#411).
+const FRAGMENT_LEAD: f32 = 12.0 * CAPTION_CHAR_WIDTH;
 
 /// What a row needs to know about its file, besides the file itself.
 pub struct RowState<'a> {
     pub index: usize,
     pub selected: bool,
-    /// A job runs: the row neither opens nor checks its file.
+    /// A job runs: the row's check is locked. The row still opens its file (#249), except the
+    /// one in work (`busy`).
     pub locked: bool,
+    /// The job is working on this file now.
+    pub busy: bool,
     /// Why the file failed in the last job, when it did and the action said.
     pub failure: Option<&'a str>,
 }
@@ -61,10 +65,7 @@ pub fn view<'a>(
             props.spinner_frame,
         ));
     }
-    let lead = lead.push(status_cell(
-        file.has_subtitles(),
-        state.selected && state.locked,
-    ));
+    let lead = lead.push(status_cell(file.has_subtitles(), state.busy));
     let lead_width = STATUS_COLUMN + if batch.is_some() { CHECK_COLUMN } else { 0.0 };
 
     let body: Element<'a, Message> = match rename {
@@ -94,7 +95,7 @@ pub fn view<'a>(
             // While searching, a file found by its comment shows the hit instead of the first line.
             let fragment = props
                 .directory
-                .and_then(|dir| dir.comment_fragment(file, FRAGMENT_LEAD_CHARS));
+                .and_then(|dir| dir.comment_fragment(file, FRAGMENT_LEAD, text::caption_advance()));
             let comment_line = row![
                 space().width(lead_width),
                 comment_line(snapshot, fragment, props.spinner_frame, comment_width)
@@ -111,9 +112,10 @@ pub fn view<'a>(
         .height(Length::Fill)
         .center_y(Length::Fill);
 
-    // A job's rows keep their look but take no clicks, and nothing hovers; the open file closed
-    // by the job keeps its fill without the bar (its status column shows the lock).
-    let item: Element<'a, Message> = if state.locked {
+    // The row of the file in work keeps its look but takes no clicks, and nothing hovers; the
+    // open file closed by the job keeps its fill without the bar (its status column shows the
+    // lock). The other rows open their files as always.
+    let item: Element<'a, Message> = if state.busy {
         container(body)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -141,20 +143,27 @@ pub fn view<'a>(
     let item = container(item)
         .width(Length::Fill)
         .height(FOLDER_ROW_HEIGHT);
-    // The full name, since a long one is cut.
-    tooltip::tip_text(item, snapshot.file_name(), Position::Bottom)
+    // The full name as on disk (#647), since a long one is cut: beside the list on the right, not
+    // over the next row on the way to it (§8.13). The tooltips of the marks inside the row open on
+    // the left, so they never cover this one, which shows at the same time, however narrow the
+    // list.
+    tooltip::tip_text(item, snapshot.file_name_to_save(), Position::Right)
 }
 
 /// The status column: `captions` when a subtitle file is next to the video; the lock when the job
 /// closed this, the open file.
 fn status_cell<'a>(has_subtitles: bool, closed_by_job: bool) -> Element<'a, Message> {
     let content: Option<Element<'a, Message>> = if closed_by_job {
-        Some(icon(Icon::Lock, ICON_S, TEXT_SECONDARY).into())
+        Some(tooltip::tip_text(
+            icon(Icon::Lock, ICON_S, TEXT_SECONDARY),
+            fl!("folder-closed-by-job"),
+            Position::Left,
+        ))
     } else if has_subtitles {
         Some(tooltip::tip_text(
             icon(Icon::Captions, ICON_MARK, TEXT_SECONDARY),
             fl!("folder-has-subtitles"),
-            Position::Bottom,
+            Position::Left,
         ))
     } else {
         None
@@ -227,7 +236,7 @@ fn check_cell<'a>(
         _ if outcome == Outcome::Working => tooltip::tip_text(
             spinner(spinner_frame, ICON_M, ACCENT_TEXT),
             fl!("folder-outcome-working"),
-            Position::Right,
+            Position::Left,
         ),
         Some((glyph, color, tip)) => {
             let mark = mouse_area(icon(glyph, ICON_M, color));
@@ -237,10 +246,10 @@ fn check_cell<'a>(
                 mark.on_press(Message::ToggleChecked(id))
                     .interaction(mouse::Interaction::Pointer)
             };
-            tooltip::tip_text(mark, tip, Position::Right)
+            tooltip::tip_text(mark, tip, Position::Left)
         }
         None => {
-            let check = form::checkbox("", batch.is_checked(id));
+            let check = form::check_box(batch.is_checked(id));
             let check = if locked {
                 check
             } else {
@@ -280,7 +289,7 @@ fn not_saved_mark<'a>() -> Element<'a, Message> {
     tooltip::tip_text(
         icon(Icon::CircleAlert, ICON_MARK, ERROR),
         fl!("folder-markers-not-saved"),
-        Position::Bottom,
+        Position::Left,
     )
 }
 
@@ -296,15 +305,10 @@ fn comment_line<'a>(
         return spinner(spinner_frame, ICON_S, TEXT_SECONDARY).into();
     }
     if let Some(fragment) = fragment {
-        return text::caption_marked(
-            &fragment.text,
-            &fragment.highlights,
-            width,
-            CAPTION_CHAR_WIDTH,
-        );
+        return text::caption_marked(&fragment.text, &fragment.highlights, width);
     }
     let first = snapshot.comment().lines().next().unwrap_or_default();
-    text::caption(text::fit(first, width, CAPTION_CHAR_WIDTH).into_owned())
+    text::caption(text::fit_caption(first, width).into_owned())
         .wrapping(Wrapping::None)
         .into()
 }

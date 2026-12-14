@@ -10,10 +10,11 @@ mod tests {
 
     use crate::db::fake_app_storage::FakeAppStorage;
     use crate::undo::{
-        AddMarkerCommand, CreateTagCommand, DeleteMarkerCommand, DeleteTagCommand, History,
-        NavigateFileCommand, PasteTagsCommand, RenameFileCommand, ReorderTagCommand,
-        SaveTagCommand, SetCommentCommand, SetMarkerColorCommand, SetMarkerNameCommand,
-        SetMarkerSpanCommand, StarTagCommand, SyncTagOrderCommand, ToggleTagCommand, UndoContext,
+        AddMarkerCommand, CheckTagsCommand, CreateTagCommand, DeleteMarkerCommand,
+        DeleteTagCommand, History, NavigateFileCommand, PasteTagsCommand, RenameFileCommand,
+        ReorderTagCommand, SaveTagCommand, SetCommentCommand, SetMarkerColorCommand,
+        SetMarkerNameCommand, SetMarkerSpanCommand, SetMarkerTextCommand, SetSegmentCommand,
+        StarTagCommand, SyncTagOrderCommand, ToggleTagCommand, UndoContext,
     };
     use crate::{Directory, File, FileId, FileSnapshot, Marker, MarkerColor, StoredTag, TagList};
     use uuid::Uuid;
@@ -67,6 +68,7 @@ mod tests {
         tag_list.reorder_tag_to_index(id_a, 1);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_a,
+            name: String::new(),
             from_index: fi,
             to_index: 1,
         }));
@@ -106,12 +108,14 @@ mod tests {
         tag_list.reorder_tag_to_index(id_a, 2);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_a,
+            name: String::new(),
             from_index: 0,
             to_index: 2,
         }));
         tag_list.reorder_tag_to_index(id_b, 1);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_b,
+            name: String::new(),
             from_index: 0,
             to_index: 1,
         }));
@@ -129,6 +133,7 @@ mod tests {
         // Push new action → redo stack cleared
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_a,
+            name: String::new(),
             from_index: 0,
             to_index: 1,
         }));
@@ -150,6 +155,7 @@ mod tests {
         for _ in 0..3 {
             history.push(Box::new(ReorderTagCommand {
                 moved_id: id_a,
+                name: String::new(),
                 from_index: 0,
                 to_index: 0,
             }));
@@ -157,6 +163,7 @@ mod tests {
         // Push one more — should drop the oldest
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_a,
+            name: String::new(),
             from_index: 0,
             to_index: 0,
         }));
@@ -225,6 +232,7 @@ mod tests {
         let mut history = History::new(50);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_action,
+            name: String::new(),
             from_index: 0,
             to_index: 2,
         }));
@@ -257,6 +265,7 @@ mod tests {
         let mut history = History::new(50);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_action,
+            name: String::new(),
             from_index: 0,
             to_index: 2,
         }));
@@ -305,6 +314,7 @@ mod tests {
         let mut history = History::new(50);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_summer,
+            name: String::new(),
             from_index: 2,
             to_index: 0,
         }));
@@ -336,6 +346,7 @@ mod tests {
         tag_list.reorder_tag_to_index(id_action, 2);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_action,
+            name: String::new(),
             from_index: 0,
             to_index: 2,
         }));
@@ -347,6 +358,7 @@ mod tests {
         tag_list.reorder_tag_to_index(id_summer, 0);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_summer,
+            name: String::new(),
             from_index: 1,
             to_index: 0,
         }));
@@ -397,6 +409,7 @@ mod tests {
         let mut history = History::new(50);
         history.push(Box::new(ReorderTagCommand {
             moved_id: id_action,
+            name: String::new(),
             from_index: 0,
             to_index: 1,
         }));
@@ -456,6 +469,32 @@ mod tests {
         assert_eq!(directory.selected_index(), Some(0));
     }
 
+    /// #611: an undone move that renamed the clip leaves it with edits not on disk; the redo of
+    /// that step puts them back. A move whose save renamed nothing leaves nothing unsaved.
+    #[test]
+    fn an_undone_move_that_renamed_the_clip_leaves_it_unsaved() {
+        let dir_path = PathBuf::from("C:/test");
+        let file_a = FileId::new();
+        let file_b = FileId::new();
+        let command = |path_after: &str| {
+            Box::new(NavigateFileCommand {
+                file_id: file_a,
+                to_file_id: file_b,
+                path_before: dir_path.join("a.mp4"),
+                path_after: dir_path.join(path_after),
+                snapshot_before: FileSnapshot::new(vec!["pick".into()], "a", ".mp4", "a.mp4"),
+                snapshot_after: FileSnapshot::new(vec!["pick".into()], "a", ".mp4", "pick.a.mp4"),
+            })
+        };
+        let mut history: History<FakeAppStorage, FakeAppStorage> = History::new(50);
+        assert_eq!(history.undo_leaves_unsaved(), None, "empty");
+        history.push(command("a.mp4"));
+        assert_eq!(history.undo_leaves_unsaved(), None, "no rename");
+        history.push(command("pick.a.mp4"));
+        assert_eq!(history.undo_leaves_unsaved(), Some(file_a));
+        assert_eq!(history.redo_saves_again(), None);
+    }
+
     #[test]
     fn navigate_command_redo_re_applies_selection() {
         let dir_path = PathBuf::from("C:/test");
@@ -500,6 +539,165 @@ mod tests {
         assert_eq!(directory.selected_index(), Some(1));
     }
 
+    // --- CheckTagsCommand ---
+
+    #[test]
+    fn checking_several_tags_is_one_step() {
+        let store = make_store_with_tags(&["Action", "Beach", "Night"]);
+        let snapshot = snapshot_with_tags(&["Action"]);
+        let mut tag_list = TagList::new(store, snapshot);
+        let mut dir = empty_directory();
+        let beach = tag_list.tag_id_by_name("beach").unwrap();
+        let night = tag_list.tag_id_by_name("Night").unwrap();
+        tag_list.toggle_by_id(beach);
+        tag_list.toggle_by_id(night);
+        let mut history = History::new(50);
+        history.push(Box::new(CheckTagsCommand {
+            tag_ids: vec![beach, night],
+        }));
+        let checked = |list: &TagList<FakeAppStorage>| {
+            ["Action", "Beach", "Night"].map(|name| {
+                list.get_tag(list.tag_id_by_name(name).unwrap())
+                    .unwrap()
+                    .is_checked()
+            })
+        };
+        {
+            let mut ctx = UndoContext {
+                directory: &mut dir,
+                tag_list: &mut tag_list,
+            };
+            history.undo(&mut ctx).unwrap();
+        }
+        assert_eq!(
+            checked(&tag_list),
+            [true, false, false],
+            "one undo, both off"
+        );
+        {
+            let mut ctx = UndoContext {
+                directory: &mut dir,
+                tag_list: &mut tag_list,
+            };
+            history.redo(&mut ctx).unwrap();
+        }
+        assert_eq!(checked(&tag_list), [true, true, true]);
+    }
+
+    #[test]
+    fn the_folders_own_tags_are_the_saved_ones() {
+        let store = make_store_with_tags(&["Action", "Beach"]);
+        let snapshot = snapshot_with_tags(&["Action", "only-in-the-name"]);
+        let tag_list = TagList::new(store, snapshot);
+        let mut names = tag_list.saved_tag_names();
+        names.sort();
+        assert_eq!(names, ["Action", "Beach"]);
+        assert!(tag_list.tag_id_by_name("ONLY-IN-THE-NAME").is_some());
+        assert!(tag_list.tag_id_by_name("missing").is_none());
+    }
+
+    /// A step put back at its mark goes under the steps pushed after the mark: undone after
+    /// them, redone before them.
+    #[test]
+    fn a_step_pushed_at_its_mark_goes_under_the_steps_pushed_since() {
+        let store = make_store_with_tags(&["A", "B"]);
+        let snapshot = snapshot_with_tags(&["A", "B"]);
+        let mut tag_list = TagList::new(store, snapshot);
+        let mut dir = empty_directory();
+        let id_a = tag_list.checked_tag_id_at(0).unwrap();
+        let id_b = tag_list.checked_tag_id_at(1).unwrap();
+        let checked = |list: &TagList<FakeAppStorage>, id| list.get_tag(id).unwrap().is_checked();
+
+        let mut history = History::new(50);
+        let mark = history.mark();
+        // B is unchecked after the mark and pushed at once; A's uncheck was made first but is
+        // only recorded now, at its mark.
+        tag_list.toggle_by_id(id_a);
+        tag_list.toggle_by_id(id_b);
+        history.push(Box::new(ToggleTagCommand {
+            tag_id: id_b,
+            was_checked: true,
+            unsaved: None,
+        }));
+        history.push_at_mark(
+            mark,
+            Box::new(ToggleTagCommand {
+                tag_id: id_a,
+                was_checked: true,
+                unsaved: None,
+            }),
+        );
+
+        let mut step = |history: &mut History<_, _>, undo: bool, list: &mut TagList<_>| {
+            let mut ctx = UndoContext {
+                directory: &mut dir,
+                tag_list: list,
+            };
+            if undo {
+                history.undo(&mut ctx).unwrap();
+            } else {
+                history.redo(&mut ctx).unwrap();
+            }
+        };
+        step(&mut history, true, &mut tag_list);
+        assert!(
+            checked(&tag_list, id_b) && !checked(&tag_list, id_a),
+            "B first"
+        );
+        step(&mut history, true, &mut tag_list);
+        assert!(checked(&tag_list, id_a), "then A");
+        assert!(!history.can_undo());
+        step(&mut history, false, &mut tag_list);
+        assert!(
+            !checked(&tag_list, id_a) && checked(&tag_list, id_b),
+            "redo: A first"
+        );
+        step(&mut history, false, &mut tag_list);
+        assert!(!checked(&tag_list, id_b));
+    }
+
+    /// `clear` empties the stacks but keeps counting: a mark taken before it still puts its
+    /// step under the steps pushed after the clear.
+    #[test]
+    fn a_mark_taken_before_a_clear_still_counts_the_steps_after_it() {
+        let store = make_store_with_tags(&["A", "B"]);
+        let snapshot = snapshot_with_tags(&["A", "B"]);
+        let mut tag_list = TagList::new(store, snapshot);
+        let mut dir = empty_directory();
+        let id_a = tag_list.checked_tag_id_at(0).unwrap();
+        let id_b = tag_list.checked_tag_id_at(1).unwrap();
+        let toggle = |id| {
+            Box::new(ToggleTagCommand {
+                tag_id: id,
+                was_checked: true,
+                unsaved: None,
+            })
+        };
+
+        let mut history = History::new(50);
+        for _ in 0..3 {
+            history.push(toggle(id_a));
+        }
+        let mark = history.mark();
+        history.clear();
+        assert!(!history.can_undo() && !history.can_redo());
+        tag_list.toggle_by_id(id_a);
+        tag_list.toggle_by_id(id_b);
+        history.push(toggle(id_b));
+        history.push_at_mark(mark, toggle(id_a));
+
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).unwrap();
+        assert!(
+            ctx.tag_list.get_tag(id_b).unwrap().is_checked(),
+            "B, pushed last, first"
+        );
+        assert!(!ctx.tag_list.get_tag(id_a).unwrap().is_checked());
+    }
+
     // --- ToggleTagCommand ---
 
     #[test]
@@ -517,6 +715,7 @@ mod tests {
         history.push(Box::new(ToggleTagCommand {
             tag_id: id,
             was_checked,
+            unsaved: None,
         }));
 
         {
@@ -544,6 +743,7 @@ mod tests {
         history.push(Box::new(ToggleTagCommand {
             tag_id: id,
             was_checked: true,
+            unsaved: None,
         }));
 
         {
@@ -635,7 +835,7 @@ mod tests {
 
         let id = tag_list.checked_tag_id_at(0).unwrap();
         // Capture before deleting
-        let (name, color_index, was_stored, was_starred, was_checked, sort_order) =
+        let (name, color_index, was_stored, was_starred, was_checked, sort_order, selected_order) =
             tag_list.capture_delete_data(id).unwrap();
         tag_list.remove_stored_tag_by_id(id).unwrap();
         assert!(tag_list.get_tag(id).is_none());
@@ -649,6 +849,7 @@ mod tests {
             was_starred,
             was_checked,
             sort_order,
+            selected_order,
         }));
 
         {
@@ -662,6 +863,41 @@ mod tests {
     }
 
     #[test]
+    fn undo_delete_tag_restores_the_place_in_the_file_name() {
+        // Grid order C, A, B; the file name reads A.C.
+        let store = make_store_with_tags(&["C", "A", "B"]);
+        let snapshot = snapshot_with_tags(&["A", "C"]);
+        let mut tag_list = TagList::new(store, snapshot);
+        let mut dir = empty_directory();
+        let names = |t: &TagList<FakeAppStorage>| t.file_snapshot().tags().to_vec();
+        assert_eq!(names(&tag_list), ["A", "C"]);
+
+        let id = tag_list.checked_tag_id_at(1).unwrap();
+        let (name, color_index, was_stored, was_starred, was_checked, sort_order, selected_order) =
+            tag_list.capture_delete_data(id).unwrap();
+        tag_list.remove_stored_tag_by_id(id).unwrap();
+        assert_eq!(names(&tag_list), ["A"]);
+
+        let mut history = History::new(50);
+        history.push(Box::new(DeleteTagCommand {
+            tag_id: id,
+            tag_name: name,
+            color_index,
+            was_stored,
+            was_starred,
+            was_checked,
+            sort_order,
+            selected_order,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).unwrap();
+        assert_eq!(names(&tag_list), ["A", "C"]);
+    }
+
+    #[test]
     fn redo_delete_tag_removes_tag_again() {
         let store = make_store_with_tags(&["Action"]);
         let snapshot = snapshot_with_tags(&["Action"]);
@@ -669,7 +905,7 @@ mod tests {
         let mut dir = empty_directory();
 
         let id = tag_list.checked_tag_id_at(0).unwrap();
-        let (name, color_index, was_stored, was_starred, was_checked, sort_order) =
+        let (name, color_index, was_stored, was_starred, was_checked, sort_order, selected_order) =
             tag_list.capture_delete_data(id).unwrap();
         tag_list.remove_stored_tag_by_id(id).unwrap();
 
@@ -682,6 +918,7 @@ mod tests {
             was_starred,
             was_checked,
             sort_order,
+            selected_order,
         }));
 
         {
@@ -832,6 +1069,82 @@ mod tests {
             history.redo(&mut ctx).unwrap();
         }
         assert!(tag_list.get_tag(id).unwrap().is_stored());
+    }
+
+    /// Issue #273: after save, undo and redo of a new tag the unsaved tags still lead the
+    /// filtered order (the tag grid puts them in their own group).
+    #[test]
+    fn unsaved_tags_lead_the_grid_after_undo_and_redo_of_a_save() {
+        let store = make_store_with_tags(&["pick", "wide"]);
+        let mut tag_list = TagList::new(store, snapshot_with_tags(&["wide", "Zork"]));
+        let mut dir = empty_directory();
+        let id = tag_list.create_new_tag("Mew").unwrap();
+        tag_list.save_tag(id).unwrap();
+        let color_index = tag_list.get_tag(id).unwrap().color_index();
+        let mut history = History::new(50);
+        history.push(Box::new(SaveTagCommand {
+            tag_id: id,
+            color_index,
+        }));
+
+        let unsaved_count = |tl: &TagList<FakeAppStorage>| {
+            tl.filtered_display_tag_ids()
+                .iter()
+                .take_while(|&&t| !tl.get_tag(t).unwrap().is_stored())
+                .count()
+        };
+        let unsaved_total = |tl: &TagList<FakeAppStorage>| {
+            tl.filtered_display_tag_ids()
+                .iter()
+                .filter(|&&t| !tl.get_tag(t).unwrap().is_stored())
+                .count()
+        };
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).unwrap();
+        assert_eq!(unsaved_count(ctx.tag_list), 2, "Mew and Zork");
+        history.redo(&mut ctx).unwrap();
+        assert_eq!(unsaved_total(ctx.tag_list), 1);
+        assert_eq!(
+            unsaved_count(ctx.tag_list),
+            1,
+            "Zork leads, before the stored tags"
+        );
+    }
+
+    /// Issue #97: saving a tag that is stored already changes nothing, so no step is recorded
+    /// and undo leaves the tag stored.
+    #[test]
+    fn saving_a_stored_tag_again_is_not_a_step() {
+        let store = FakeAppStorage::new();
+        let mut tag_list = TagList::new(store, FileSnapshot::default());
+        let mut dir = empty_directory();
+        let id = tag_list.create_new_tag("NewTag").unwrap();
+        let mut history = History::new(50);
+
+        // A real save is a step.
+        assert!(tag_list.save_tag_once(id).unwrap());
+        let color_index = tag_list.get_tag(id).unwrap().color_index();
+        history.push(Box::new(SaveTagCommand {
+            tag_id: id,
+            color_index,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).unwrap();
+        assert!(!ctx.tag_list.get_tag(id).unwrap().is_stored());
+        history.redo(&mut ctx).unwrap();
+        assert!(ctx.tag_list.get_tag(id).unwrap().is_stored());
+
+        // Saving it again reports "already saved": the caller pushes nothing.
+        history = History::new(50);
+        assert!(!ctx.tag_list.save_tag_once(id).unwrap());
+        assert!(!history.can_undo());
+        assert!(ctx.tag_list.get_tag(id).unwrap().is_stored());
     }
 
     // --- StarTagCommand ---
@@ -1021,12 +1334,14 @@ mod tests {
             guid: guid.clone(),
             old: MarkerColor::Green,
             new: MarkerColor::Red,
+            was_ai: false,
         }));
         tag_list.update_marker(&guid, |m| m.duration_ms = 1_500);
         history.push(Box::new(SetMarkerSpanCommand {
             guid: guid.clone(),
             old: (0, 0),
             new: (0, 1_500),
+            was_ai: false,
         }));
 
         run(&mut history, &mut tag_list, true);
@@ -1055,12 +1370,14 @@ mod tests {
             guid: guid.clone(),
             old: (41_000, 6_000),
             new: (40_000, 7_000),
+            was_ai: false,
         }));
         tag_list.update_marker(&guid, |m| m.duration_ms = 0);
         history.push(Box::new(SetMarkerSpanCommand {
             guid: guid.clone(),
             old: (40_000, 7_000),
             new: (40_000, 0),
+            was_ai: false,
         }));
         let span = |tag_list: &TagList<FakeAppStorage>| {
             tag_list.marker(&guid).map(|m| (m.start_ms, m.duration_ms))
@@ -1124,8 +1441,7 @@ mod tests {
         use crate::{FileTagger, Rotation};
 
         let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wide.mov");
-        let dir = std::env::temp_dir().join(format!("frename-undo-rotate-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir("undo-rotate");
         let path = dir.join("clip.mov");
         std::fs::copy(fixture, &path).expect("copy");
 
@@ -1180,6 +1496,41 @@ mod tests {
         assert!(!history.redo_switches_file());
     }
 
+    /// #602: only a move whose save renamed the clip left renames a file when redone; the app
+    /// unloads the player first for that one.
+    #[test]
+    fn a_move_says_whether_its_redo_renames_a_file() {
+        for (after, renames) in [("a.mp4", false), ("pick.a.mp4", true)] {
+            let dir = crate::test_support::fresh_dir(&format!("undo-redo-renames-{renames}"));
+            let (a, b) = (dir.join("a.mp4"), dir.join("b.mp4"));
+            let path_after = dir.join(after);
+            std::fs::write(&path_after, []).expect("the clip as saved");
+            std::fs::write(&b, []).expect("the clip moved to");
+            let a_file = File::from_path(a.clone(), SystemTime::UNIX_EPOCH);
+            let b_file = File::from_path(b, SystemTime::UNIX_EPOCH);
+            let (a_id, b_id) = (a_file.id(), b_file.id());
+            let mut directory =
+                Directory::with_files(&dir, vec![a_file, b_file], FakeAppStorage::new());
+            let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+            let mut history: History<FakeAppStorage, FakeAppStorage> = History::new(50);
+            history.push(Box::new(NavigateFileCommand {
+                file_id: a_id,
+                to_file_id: b_id,
+                path_before: a,
+                path_after,
+                snapshot_before: FileSnapshot::default(),
+                snapshot_after: FileSnapshot::default(),
+            }));
+            assert!(!history.redo_renames_file(), "nothing to redo yet");
+            let mut ctx = UndoContext {
+                directory: &mut directory,
+                tag_list: &mut tag_list,
+            };
+            history.undo(&mut ctx).expect("undo");
+            assert_eq!(history.redo_renames_file(), renames, "{after}");
+        }
+    }
+
     // --- Issue #139: rename, comment, marker name, sync ---
 
     #[test]
@@ -1221,6 +1572,253 @@ mod tests {
         assert_eq!(tag_list.comment(), "a note");
     }
 
+    /// A tag that is only in the file name (not one of the folder's tags) keeps its id when a
+    /// later step (a comment) builds the tag list again, so the step that removed it is still
+    /// undone and the steps under it stay reachable (#619).
+    #[test]
+    fn removing_a_name_only_tag_is_undone_after_a_comment_step() {
+        let mut tag_list = TagList::new(FakeAppStorage::new(), snapshot_with_tags(&["rough"]));
+        let mut dir = empty_directory();
+        let id = tag_list.tag_id_by_name("rough").expect("the name's tag");
+        assert!(tag_list.toggle_by_id(id));
+        let mut history = History::new(50);
+        history.push(Box::new(ToggleTagCommand::new(&tag_list, id, true)));
+        let before = tag_list.file_snapshot();
+        tag_list.set_comment("a note".to_string());
+        let after = tag_list.file_snapshot();
+        history.push(Box::new(SetCommentCommand {
+            snapshot_before: before,
+            snapshot_after: after,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the comment");
+        let second = history.undo(&mut ctx);
+        assert!(second.is_ok(), "the removed tag comes back");
+        assert!(tag_list
+            .tag_id_by_name("rough")
+            .and_then(|id| tag_list.get_tag(id))
+            .is_some_and(|t| t.is_checked()));
+    }
+
+    /// The same after leaving the clip and Ctrl+Z of the move: the clip is opened again, which
+    /// builds its tag list anew (#619).
+    #[test]
+    fn removing_a_name_only_tag_is_undone_after_the_clip_was_opened_again() {
+        let mut tag_list = TagList::new(FakeAppStorage::new(), snapshot_with_tags(&["rough"]));
+        let mut dir = empty_directory();
+        let id = tag_list.tag_id_by_name("rough").expect("the name's tag");
+        assert!(tag_list.toggle_by_id(id));
+        let mut history = History::new(50);
+        history.push(Box::new(ToggleTagCommand::new(&tag_list, id, true)));
+        // Left and opened again (an undo of the move reopens it from its row).
+        let mut tag_list = TagList::new(FakeAppStorage::new(), tag_list.file_snapshot());
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        let undo = history.undo(&mut ctx);
+        assert!(undo.is_ok(), "the removed tag comes back");
+    }
+
+    /// A name-only tag put back after the clip was opened again takes its old place in the name,
+    /// and Ctrl+Y takes it out again (#619).
+    #[test]
+    fn a_name_only_tag_comes_back_in_its_place_and_redo_removes_it() {
+        let mut tag_list = TagList::new(
+            FakeAppStorage::new(),
+            snapshot_with_tags(&["first", "rough", "last"]),
+        );
+        let mut dir = empty_directory();
+        let id = tag_list.tag_id_by_name("rough").expect("the name's tag");
+        assert!(tag_list.toggle_by_id(id));
+        let mut history = History::new(50);
+        history.push(Box::new(ToggleTagCommand::new(&tag_list, id, true)));
+        let mut tag_list = TagList::new(FakeAppStorage::new(), tag_list.file_snapshot());
+        assert_eq!(tag_list.file_snapshot().tags(), ["first", "last"]);
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the tag comes back");
+        assert_eq!(
+            ctx.tag_list.file_snapshot().tags(),
+            ["first", "rough", "last"]
+        );
+        history.redo(&mut ctx).expect("and goes again");
+        assert_eq!(ctx.tag_list.file_snapshot().tags(), ["first", "last"]);
+    }
+
+    /// A name-only tag still in the name after the list was built again (a later comment undone)
+    /// has a new id: the step finds it by its name, and undo and redo keep working (#619).
+    #[test]
+    fn a_name_only_tag_still_in_the_name_is_found_after_a_rebuild() {
+        let mut tag_list = TagList::new(FakeAppStorage::new(), snapshot_with_tags(&["rough"]));
+        let mut dir = empty_directory();
+        let id = tag_list.tag_id_by_name("rough").expect("the name's tag");
+        assert!(tag_list.toggle_by_id(id));
+        let mut history = History::new(50);
+        history.push(Box::new(ToggleTagCommand::new(&tag_list, id, true)));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("back in the name");
+        // Built again from the name, which holds the tag: a new id.
+        let snapshot = ctx.tag_list.file_snapshot();
+        ctx.tag_list.reinitialize_from_snapshot(snapshot);
+        assert_ne!(ctx.tag_list.tag_id_by_name("rough"), Some(id));
+        history.redo(&mut ctx).expect("found by its name");
+        assert!(ctx.tag_list.file_snapshot().tags().is_empty());
+    }
+
+    /// A folder tag that differs only in capitals ("Rough") does not keep the clip's own "rough"
+    /// from coming back (#619).
+    #[test]
+    fn a_name_only_tag_comes_back_beside_a_folder_tag_in_other_capitals() {
+        let store = FakeAppStorage::new()
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "Rough", 1, false), 0);
+        let mut tag_list = TagList::new(store.clone(), snapshot_with_tags(&["rough"]));
+        let mut dir = empty_directory();
+        let id = tag_list
+            .tag_id_named_exactly("rough")
+            .expect("the name's own tag");
+        assert!(tag_list.toggle_by_id(id));
+        let mut history = History::new(50);
+        history.push(Box::new(ToggleTagCommand::new(&tag_list, id, true)));
+        let mut tag_list = TagList::new(store, tag_list.file_snapshot());
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the tag comes back");
+        assert_eq!(ctx.tag_list.file_snapshot().tags(), ["rough"]);
+    }
+
+    /// #627: moving a name-only tag in the name, then a later step that builds the list again
+    /// (an undone comment): Ctrl+Z of the move finds the tag by its name and moves it back.
+    #[test]
+    fn a_reorder_of_a_name_only_tag_is_undone_after_a_rebuild() {
+        let mut tag_list = TagList::new(
+            FakeAppStorage::new(),
+            snapshot_with_tags(&["a", "rough", "b"]),
+        );
+        let mut dir = empty_directory();
+        let id = tag_list.tag_id_by_name("rough").expect("the name's tag");
+        let from = tag_list.checked_index_of(id).expect("checked");
+        tag_list.reorder_tag_to_index(id, 0);
+        let to = tag_list.checked_index_of(id).expect("checked");
+        let mut history = History::new(50);
+        history.push(Box::new(ReorderTagCommand::new(&tag_list, id, from, to)));
+        assert_eq!(tag_list.file_snapshot().tags(), ["rough", "a", "b"]);
+        let before = tag_list.file_snapshot();
+        tag_list.set_comment("a note".to_string());
+        let after = tag_list.file_snapshot();
+        history.push(Box::new(SetCommentCommand {
+            snapshot_before: before,
+            snapshot_after: after,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history
+            .undo(&mut ctx)
+            .expect("the comment, which builds the list again");
+        assert_ne!(ctx.tag_list.tag_id_by_name("rough"), Some(id));
+        history.undo(&mut ctx).expect("the move, found by name");
+        assert_eq!(ctx.tag_list.file_snapshot().tags(), ["a", "rough", "b"]);
+    }
+
+    /// #627: deleting a "+" tag, then a comment; Ctrl+Z twice (the second builds the list again,
+    /// giving the tag a new id) and Ctrl+Y twice: the redo of the delete finds the tag by name.
+    #[test]
+    fn the_redo_of_a_deleted_name_only_tag_finds_it_after_a_rebuild() {
+        let mut tag_list = TagList::new(
+            FakeAppStorage::new(),
+            snapshot_with_tags(&["rough", "last"]),
+        );
+        let mut dir = empty_directory();
+        let before_delete = tag_list.file_snapshot();
+        let id = tag_list.tag_id_by_name("rough").expect("the name's tag");
+        let (name, color, stored, starred, checked, sort, selected) =
+            tag_list.capture_delete_data(id).expect("data");
+        tag_list.remove_stored_tag_by_id(id).expect("deleted");
+        let mut history = History::new(50);
+        history.push(Box::new(DeleteTagCommand {
+            tag_id: id,
+            tag_name: name,
+            color_index: color,
+            was_stored: stored,
+            was_starred: starred,
+            was_checked: checked,
+            sort_order: sort,
+            selected_order: selected,
+        }));
+        let before = tag_list.file_snapshot();
+        tag_list.set_comment("a note".to_string());
+        let after = tag_list.file_snapshot();
+        history.push(Box::new(SetCommentCommand {
+            snapshot_before: before,
+            snapshot_after: after,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the comment");
+        history.undo(&mut ctx).expect("the delete");
+        // Back in the name (its place after a rebuild is #636).
+        let mut tags = ctx.tag_list.file_snapshot().tags().to_vec();
+        tags.sort();
+        let mut expected = before_delete.tags().to_vec();
+        expected.sort();
+        assert_eq!(tags, expected);
+        // Built again from the name, which holds the tag again: a new id.
+        let snapshot = ctx.tag_list.file_snapshot();
+        ctx.tag_list.reinitialize_from_snapshot(snapshot);
+        assert_ne!(ctx.tag_list.tag_id_by_name("rough"), Some(id));
+        history
+            .redo(&mut ctx)
+            .expect("the delete again, found by name");
+        assert_eq!(ctx.tag_list.file_snapshot().tags(), ["last"]);
+    }
+
+    /// #627: a name-only "commented" is removed; after the clip is opened again a comment saves
+    /// "commented" as a folder tag (with comments in the video). Undoing the comment, then the
+    /// removal, finds the tag by its name and checks it again.
+    #[test]
+    fn a_removed_tag_that_became_a_folder_tag_is_brought_back() {
+        let store = FakeAppStorage::new();
+        let mut tag_list = TagList::new(store.clone(), snapshot_with_tags(&["commented", "last"]));
+        let mut dir = empty_directory();
+        let id = tag_list
+            .tag_id_by_name("commented")
+            .expect("the name's tag");
+        assert!(tag_list.toggle_by_id(id));
+        let mut history = History::new(50);
+        history.push(Box::new(ToggleTagCommand::new(&tag_list, id, true)));
+        let mut tag_list = TagList::new(store, tag_list.file_snapshot());
+        let before = tag_list.file_snapshot();
+        tag_list.set_comment("a note".to_string());
+        tag_list.set_checked_by_name("commented", true);
+        let after = tag_list.file_snapshot();
+        history.push(Box::new(SetCommentCommand {
+            snapshot_before: before,
+            snapshot_after: after,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut dir,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the comment");
+        history.undo(&mut ctx).expect("the removal, found by name");
+        let tags = ctx.tag_list.file_snapshot().tags().to_vec();
+        assert!(tags.iter().any(|t| t == "commented"), "{tags:?}");
+    }
+
     #[test]
     fn marker_name_command_undoes_and_redoes_the_name() {
         let mut tag_list = marker_list();
@@ -1233,12 +1831,46 @@ mod tests {
             guid: guid.clone(),
             old: String::new(),
             new: "hello".to_string(),
+            was_ai: false,
         }));
 
         run(&mut history, &mut tag_list, true);
         assert_eq!(tag_list.marker(&guid).unwrap().name, "");
         run(&mut history, &mut tag_list, false);
         assert_eq!(tag_list.marker(&guid).unwrap().name, "hello");
+    }
+
+    #[test]
+    fn marker_text_command_undoes_and_redoes_the_name_and_comment_together() {
+        let mut tag_list = marker_list();
+        let mut marker = Marker::new(0);
+        marker.comment = "mine".to_string();
+        // An AI marker: the change makes it the editor's, the undo the AI's again (#388).
+        marker.ai = true;
+        let guid = marker.guid.clone().unwrap();
+        tag_list.add_marker(marker);
+        let new = ("Lion".to_string(), "mine\nA lion walks past.".to_string());
+        tag_list.update_marker(&guid, |m| {
+            ((m.name, m.comment), m.ai) = (new.clone(), false)
+        });
+        let mut history = History::new(50);
+        history.push(Box::new(SetMarkerTextCommand {
+            guid: guid.clone(),
+            old: (String::new(), "mine".to_string()),
+            new: new.clone(),
+            was_ai: true,
+        }));
+
+        run(&mut history, &mut tag_list, true);
+        let undone = tag_list.marker(&guid).unwrap();
+        assert_eq!(
+            (undone.name.as_str(), undone.comment.as_str(), undone.ai),
+            ("", "mine", true)
+        );
+        run(&mut history, &mut tag_list, false);
+        let redone = tag_list.marker(&guid).unwrap();
+        assert_eq!((redone.name.clone(), redone.comment.clone()), new);
+        assert!(!redone.ai);
     }
 
     #[test]
@@ -1301,5 +1933,343 @@ mod tests {
         tag_list.restore_order_state(state).unwrap();
         assert_eq!(tag_list.file_snapshot().tags(), ["Action", "Comedy", "Zed"]);
         assert_eq!(tag_list.filtered_display_tag_ids().len(), 3);
+    }
+
+    #[test]
+    fn setting_both_in_out_points_is_one_undo_step() {
+        let mut tag_list = marker_list();
+        let mut history = History::new(50);
+        tag_list.set_segment_start_secs(Some(1.0));
+        let old = tag_list.file_snapshot().segment();
+        let new = crate::Segment {
+            start: Some(3.0),
+            end: Some(12.0),
+        };
+        tag_list.set_segment_start_secs(new.start);
+        tag_list.set_segment_end_secs(new.end);
+        history.push(Box::new(SetSegmentCommand { old, new }));
+
+        run(&mut history, &mut tag_list, true);
+        assert_eq!(
+            tag_list.file_snapshot().segment(),
+            crate::Segment {
+                start: Some(1.0),
+                end: None,
+            },
+            "one undo brings back both points as they were"
+        );
+        run(&mut history, &mut tag_list, false);
+        assert_eq!(tag_list.file_snapshot().segment(), new);
+    }
+
+    // --- NavigateFileCommand renames on a real folder ---
+
+    /// A folder with `names` as files (content = the name), and a command that renamed
+    /// `before` to `after`. Returns the folder, the directory and the command.
+    fn rename_fixture(
+        label: &str,
+        before: &str,
+        after: &str,
+    ) -> (
+        PathBuf,
+        Directory<FakeAppStorage>,
+        NavigateFileCommand,
+        FileId,
+    ) {
+        let dir_path = crate::test_support::fresh_dir(&format!("undo-{label}"));
+        let file = File::from_path(dir_path.join(after), SystemTime::UNIX_EPOCH);
+        let id = file.id();
+        let directory = Directory::with_files(&dir_path, vec![file], FakeAppStorage::new());
+        let snap = FileSnapshot::new(vec![], "x", "mp4", before);
+        let cmd = NavigateFileCommand {
+            file_id: id,
+            to_file_id: id,
+            path_before: dir_path.join(before),
+            path_after: dir_path.join(after),
+            snapshot_before: snap.clone(),
+            snapshot_after: snap,
+        };
+        (dir_path, directory, cmd, id)
+    }
+
+    fn write(path: &std::path::Path, text: &str) {
+        std::fs::write(path, text).expect("write");
+    }
+
+    /// #421: a tag the file name already holds but a new tag could not have (`AC:DC`) is
+    /// unchecked by mistake; Ctrl+Z puts it back, though checking it anew is refused.
+    #[test]
+    fn undo_puts_back_a_tag_the_file_name_held() {
+        let dir_path = crate::test_support::fresh_dir("undo-held-bad-tag");
+        let file = File::from_path(dir_path.join("AC:DC.clip.mp4"), SystemTime::UNIX_EPOCH);
+        let mut directory = Directory::with_files(&dir_path, vec![file], FakeAppStorage::new());
+        let mut tag_list =
+            TagList::new(FakeAppStorage::new(), FileSnapshot::parse("AC:DC.clip.mp4"));
+        let id = tag_list.tag_id_by_name("AC:DC").expect("tag from the name");
+        assert!(tag_list.get_tag(id).unwrap().is_checked());
+        assert!(tag_list.toggle_by_id(id), "unchecking works");
+        assert!(!tag_list.toggle_by_id(id), "checking it anew is refused");
+        let mut history = History::new(50);
+        history.push(Box::new(crate::undo::ToggleTagCommand {
+            tag_id: id,
+            was_checked: true,
+            unsaved: None,
+        }));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("undo");
+        assert!(ctx.tag_list.get_tag(id).unwrap().is_checked(), "put back");
+    }
+
+    /// #526: undo of a rename back to a longer name that a frame taken since would not fit is
+    /// refused, changing nothing, instead of leaving the frame behind under the short name.
+    #[cfg(unix)]
+    #[test]
+    fn undo_of_a_rename_refuses_to_leave_a_frame_behind() {
+        let long = format!("{}.pick.mov", "Б".repeat(113));
+        let short = format!("{}.mov", "Б".repeat(113));
+        let (dir_path, mut directory, cmd, _) = rename_fixture("undo-too-long", &long, &short);
+        write(&dir_path.join(&short), "clip");
+        let frame = dir_path.join(format!("{short}.snap.00-00-05-000.jpg"));
+        write(&frame, "jpeg");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        let err = history.undo(&mut ctx).expect_err("must refuse");
+        assert!(
+            matches!(err, crate::undo::UndoError::NameTooLong(_)),
+            "{err}"
+        );
+        assert!(dir_path.join(&short).exists(), "not renamed");
+        assert!(frame.exists(), "the frame stays with it");
+    }
+
+    #[test]
+    fn undo_of_a_rename_refuses_to_overwrite_another_clip() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("undo-clobber", "foo.mp4", "foo.GOAT.mp4");
+        write(&dir_path.join("foo.GOAT.mp4"), "clip A");
+        // Clip B was renamed onto the name clip A left free.
+        write(&dir_path.join("foo.mp4"), "clip B");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        let err = history.undo(&mut ctx).expect_err("must refuse");
+        assert!(matches!(err, crate::undo::UndoError::NameTaken(_)), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir_path.join("foo.mp4")).unwrap(),
+            "clip B"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir_path.join("foo.GOAT.mp4")).unwrap(),
+            "clip A"
+        );
+        // The refused step is not lost: it can be tried again, and nothing moved to redo.
+        assert!(history.can_undo());
+        assert!(!history.can_redo());
+    }
+
+    #[test]
+    fn a_refused_undo_works_once_the_name_is_free() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("undo-retry", "foo.mp4", "foo.GOAT.mp4");
+        write(&dir_path.join("foo.GOAT.mp4"), "clip A");
+        write(&dir_path.join("foo.mp4"), "clip B");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        assert!(history.undo(&mut ctx).is_err());
+        std::fs::remove_file(dir_path.join("foo.mp4")).unwrap();
+        history.undo(&mut ctx).expect("name is free now");
+        assert_eq!(
+            std::fs::read_to_string(dir_path.join("foo.mp4")).unwrap(),
+            "clip A"
+        );
+        assert!(history.can_redo());
+    }
+
+    #[test]
+    fn redo_of_a_rename_refuses_to_overwrite_another_clip() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("redo-clobber", "foo.mp4", "foo.GOAT.mp4");
+        write(&dir_path.join("foo.mp4"), "clip A");
+        // Something else took the name the redo would give clip A.
+        write(&dir_path.join("foo.GOAT.mp4"), "clip C");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        // Put the command on the redo stack without touching the files: undo needs the
+        // renamed file's name free, so move clip C away for that step and back.
+        std::fs::rename(dir_path.join("foo.GOAT.mp4"), dir_path.join("c.tmp")).unwrap();
+        std::fs::rename(dir_path.join("foo.mp4"), dir_path.join("foo.GOAT.mp4")).unwrap();
+        history.undo(&mut ctx).expect("undo");
+        write(&dir_path.join("foo.GOAT.mp4"), "clip C");
+
+        let err = history.redo(&mut ctx).expect_err("must refuse");
+        assert!(matches!(err, crate::undo::UndoError::NameTaken(_)), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(dir_path.join("foo.GOAT.mp4")).unwrap(),
+            "clip C"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir_path.join("foo.mp4")).unwrap(),
+            "clip A"
+        );
+        assert!(history.can_redo());
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_rename_move_the_comment_along() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("comment-moves", "foo.mp4", "foo.GOAT.mp4");
+        let (before, after) = (dir_path.join("foo.mp4"), dir_path.join("foo.GOAT.mp4"));
+        write(&after, "clip A");
+        crate::comment::save_comment(&after, "nice take");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+
+        history.undo(&mut ctx).expect("undo");
+        assert_eq!(crate::comment::load_comment(&before), "nice take");
+        assert!(!crate::comment::comment_path(&after).exists());
+
+        history.redo(&mut ctx).expect("redo");
+        assert_eq!(crate::comment::load_comment(&after), "nice take");
+        assert!(!crate::comment::comment_path(&before).exists());
+    }
+
+    #[test]
+    fn undo_refuses_when_the_comment_name_is_taken() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("comment-taken", "foo.mp4", "foo.GOAT.mp4");
+        let (before, after) = (dir_path.join("foo.mp4"), dir_path.join("foo.GOAT.mp4"));
+        write(&after, "clip A");
+        crate::comment::save_comment(&after, "comment of A");
+        // No clip is called foo.mp4, but a comment is left under its name.
+        crate::comment::save_comment(&before, "stray comment");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+
+        let err = history.undo(&mut ctx).expect_err("must refuse");
+        assert!(matches!(err, crate::undo::UndoError::NameTaken(_)), "{err}");
+        assert!(after.exists(), "the clip stays where it was");
+        assert_eq!(crate::comment::load_comment(&before), "stray comment");
+        assert_eq!(crate::comment::load_comment(&after), "comment of A");
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_rename_move_every_sidecar_the_save_moves() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("all-sidecars", "foo.mp4", "foo.GOAT.mp4");
+        let (before, after) = (dir_path.join("foo.mp4"), dir_path.join("foo.GOAT.mp4"));
+        write(&after, "clip A");
+        crate::comment::save_comment(&after, "nice take");
+        let sidecars = |video: &std::path::Path| {
+            let mut all = crate::subtitles::subtitle_candidates(video);
+            all.push(crate::subtitles::transcript_path(video));
+            all.push(crate::description::path(video));
+            all
+        };
+        for p in sidecars(&after) {
+            write(&p, "sidecar");
+        }
+        let snap = |clip: &str| dir_path.join(format!("{clip}.snap.00-00-10-936.jpg"));
+        write(&snap("foo.GOAT.mp4"), "jpg");
+        // Another clip whose name starts with this one keeps its screenshot.
+        let other = snap("foo.GOAT.mp4.bak");
+        write(&other, "other");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+
+        history.undo(&mut ctx).expect("undo");
+        assert!(before.exists() && !after.exists());
+        assert!(crate::comment::comment_path(&before).exists());
+        for (old, new) in sidecars(&after).iter().zip(sidecars(&before).iter()) {
+            assert!(new.exists() && !old.exists(), "{old:?} -> {new:?}");
+        }
+        assert!(snap("foo.mp4").exists() && !snap("foo.GOAT.mp4").exists());
+        assert!(other.exists());
+
+        history.redo(&mut ctx).expect("redo");
+        assert!(after.exists() && !before.exists());
+        assert!(crate::comment::comment_path(&after).exists());
+        for (old, new) in sidecars(&before).iter().zip(sidecars(&after).iter()) {
+            assert!(new.exists() && !old.exists(), "{old:?} -> {new:?}");
+        }
+        assert!(snap("foo.GOAT.mp4").exists() && !snap("foo.mp4").exists());
+        assert!(other.exists());
+    }
+
+    #[test]
+    fn undo_refuses_when_a_screenshot_name_is_taken() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("snap-taken", "foo.mp4", "foo.GOAT.mp4");
+        let after = dir_path.join("foo.GOAT.mp4");
+        write(&after, "clip A");
+        let snap = |clip: &str| dir_path.join(format!("{clip}.snap.00-00-01-000.jpg"));
+        write(&snap("foo.GOAT.mp4"), "A");
+        write(&snap("foo.mp4"), "stray");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        let err = history.undo(&mut ctx).expect_err("must refuse");
+        assert!(matches!(err, crate::undo::UndoError::NameTaken(_)), "{err}");
+        assert!(after.exists());
+        assert_eq!(std::fs::read(snap("foo.mp4")).unwrap(), b"stray");
+        assert_eq!(std::fs::read(snap("foo.GOAT.mp4")).unwrap(), b"A");
+    }
+
+    #[test]
+    fn a_rename_of_a_clip_without_screenshots_moves_nothing_else() {
+        let (dir_path, mut directory, cmd, _) =
+            rename_fixture("no-snaps", "foo.mp4", "foo.GOAT.mp4");
+        write(&dir_path.join("foo.GOAT.mp4"), "clip A");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("undo");
+        assert!(dir_path.join("foo.mp4").exists());
     }
 }

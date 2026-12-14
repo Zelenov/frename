@@ -17,6 +17,7 @@ use crate::ui::palette::TagPalette;
 use crate::ui::tokens::*;
 use crate::ui::tooltip::{self, Position};
 use crate::ui::{form, scroll, style, text};
+use crate::widgets::bounds_reporter::BoundsReporter;
 use crate::widgets::search_bar::{self, SearchBar, FILE_SEARCH_BAR_INPUT_ID};
 
 use super::row::{self as file_row, RowState};
@@ -35,6 +36,8 @@ pub struct ListProps<'a, 'm> {
     pub spinner_frame: usize,
     /// The batch state while batch mode is on: rows get the check column.
     pub batch: Option<&'a BatchState>,
+    /// The file a running job works on, also with batch mode off: its row is marked.
+    pub busy: Option<FileId>,
     /// Files whose markers could not be written.
     pub markers_not_saved: &'a HashMap<FileId, Vec<Marker>>,
     /// The filter menu is open over the list.
@@ -51,8 +54,8 @@ const STRIP_PADDING: Padding = Padding {
     right: SPACE_S,
 };
 
-/// Render the file list: the lock line while a job runs, the search bar, the batch header in
-/// batch mode, and the rows (or what is missing).
+/// Render the file list: the lock line while a job runs, the search bar, the rows (or what is
+/// missing), and the batch header under them in batch mode.
 pub fn view<'a>(props: ListProps<'a, '_>) -> Element<'a, Message> {
     let body = match props.directory {
         _ if props.loading => opening(props.spinner_frame),
@@ -67,20 +70,32 @@ pub fn view<'a>(props: ListProps<'a, '_>) -> Element<'a, Message> {
     if let Some(dir) = props.directory.filter(|_| !props.loading) {
         top = top.push(search(dir, props.filter_menu_open));
         top = top.push(searching_comments(dir));
-        // The batch header joins the top column rather than the outer one, so the list keeps
-        // its place in the widget tree and with it its scroll position when batch mode turns
-        // on or off.
-        if let Some(batch) = props.batch {
-            top = top.push(batch_header(dir, batch, locked_by.is_some()));
-        }
     }
+    // The batch header goes under the rows, over the toolbar: the rows above it keep their place
+    // on screen when batch mode turns on or off (#682). It comes last in the column, so the list
+    // keeps its place in the widget tree and with it its scroll position.
+    let header = props
+        .directory
+        .filter(|_| !props.loading)
+        .zip(props.batch)
+        .map(|(dir, batch)| batch_header(dir, batch, locked_by.is_some(), props.width));
     // The filter menu floats over the rows. The layers are always there (a space when the menu
     // is closed), so the list keeps its place in the widget tree and its scroll position.
     let menu: Element<'a, Message> = match props.directory {
         Some(dir) if props.filter_menu_open && !props.loading => filter::menu(dir),
         _ => space().into(),
     };
-    container(column![top, stack![body, menu]])
+    // The rows' height, for scrolling the open file into view: the header and the lines over
+    // the list change it without a scroll report (#694). Only while the rows' area is shown:
+    // the spinner of a folder opening fills the search bar's and the header's room too.
+    let height: Element<'a, Message> = if props.directory.is_some() && !props.loading {
+        BoundsReporter::new(|bounds| Message::ListHeight(bounds.height))
+            .passive()
+            .into()
+    } else {
+        space().into()
+    };
+    container(column![top, stack![body, menu, height]].push(header))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(style::panel)
@@ -114,8 +129,9 @@ fn list<'a>(props: &ListProps<'a, '_>, dir: &'a Directory) -> Element<'a, Messag
         );
     }
     let selected = dir.selected_index();
-    // A running job locks the list: no other file may open while files are written.
+    // A running job locks the checks, and the row of the file in work; the other files open.
     let locked = props.batch.is_some_and(|b| b.is_running());
+    let busy = props.busy;
     let failures: HashMap<FileId, &str> = props
         .batch
         .map(|b| {
@@ -133,6 +149,7 @@ fn list<'a>(props: &ListProps<'a, '_>, dir: &'a Directory) -> Element<'a, Messag
                 index,
                 selected: selected == Some(index),
                 locked,
+                busy: busy == Some(file.id()),
                 failure: failures.get(&file.id()).copied(),
             },
         )
@@ -189,7 +206,7 @@ fn searching_comments(dir: &Directory) -> Option<Element<'_, Message>> {
     })
 }
 
-/// The line over the list while a job runs: why the rows take no clicks (§13.2 "Locks").
+/// The line over the list while a job runs: why the checks take no clicks (§13.2 "Locks").
 fn lock_line<'a>(batch: &BatchState) -> Element<'a, Message> {
     let action = batch.job_action().unwrap_or(batch.action()).label();
     container(
@@ -200,9 +217,14 @@ fn lock_line<'a>(batch: &BatchState) -> Element<'a, Message> {
         .spacing(SPACE_S)
         .align_y(Alignment::Center),
     )
-    .padding(STRIP_PADDING)
+    // A text that wraps (a long action name, another language, a narrow list) makes the line
+    // taller instead of drawing over the search (#382).
+    .padding(Padding {
+        top: LOCK_LINE_PADDING_Y,
+        bottom: LOCK_LINE_PADDING_Y,
+        ..STRIP_PADDING
+    })
     .width(Length::Fill)
-    .center_y(LOCK_LINE_HEIGHT)
     .style(style::raised)
     .into()
 }
@@ -218,6 +240,7 @@ fn batch_header<'a>(
     dir: &'a Directory,
     batch: &'a BatchState,
     locked: bool,
+    width: f32,
 ) -> Element<'a, Message> {
     let listed = dir.listed_count();
     let listed_checked = dir
@@ -234,41 +257,97 @@ fn batch_header<'a>(
     let invert = button::ghost(fl!("folder-invert"))
         .on_press_maybe((!locked).then_some(Message::InvertChecks));
     let count = batch.checked_count() as i64;
-    let hidden = hidden_checked(batch.checked_count(), listed_checked);
-    let checked: Element<'a, Message> = if hidden == 0 {
-        text::secondary(fl!("folder-checked", count = count)).into()
+    let hidden = hidden_checked(batch.checked_count(), listed_checked) as i64;
+    let label = if hidden == 0 {
+        fl!("folder-checked", count = count)
     } else {
-        let hidden = hidden as i64;
+        fl!("folder-checked-hidden", count = count, hidden = hidden)
+    };
+    // The count goes on a line of its own, under All and Invert, when the one line does not
+    // fit the list: a narrow list or a long language makes the header taller instead of drawing
+    // over the rows and the next panel (#468, as the lock line, #382).
+    let one_line = header_fits(width, &fl!("folder-all"), &fl!("folder-invert"), &label);
+    // A count too long even for its own line wraps there, right-aligned too.
+    let count_text = text::secondary(label).align_x(Alignment::End);
+    let tipped: Element<'a, Message> = if hidden == 0 {
+        count_text.into()
+    } else {
         tooltip::tip_text(
-            text::secondary(fl!("folder-checked-hidden", count = count, hidden = hidden)),
+            count_text,
             fl!("folder-checked-hidden-tip", hidden = hidden),
-            Position::Bottom,
+            // The header is under the rows: the tip opens over them, not over the toolbar.
+            Position::Top,
         )
     };
-    // The box sits where the rows' boxes sit: centred in the same first column.
-    let inset = (CHECK_COLUMN - CHECK_SIZE) / 2.0;
-    container(
-        row![
-            container(all).padding(Padding {
-                left: inset,
+    // Flush right in the room left; the tip opens over the words only.
+    let checked = container(tipped)
+        .width(Length::Fill)
+        .align_x(Alignment::End);
+    let controls = row![
+        // The All box sits where the rows' boxes sit.
+        container(all)
+            .padding(Padding {
+                left: CHECK_INSET,
                 ..Padding::ZERO
-            }),
-            invert,
-            space::horizontal(),
-            checked,
-        ]
-        .spacing(SPACE_S)
-        .align_y(Alignment::Center),
-    )
-    .padding(STRIP_PADDING)
-    .width(Length::Fill)
-    .center_y(ROW_HEIGHT)
+            })
+            .center_y(ROW_HEIGHT),
+        invert,
+    ]
+    .spacing(SPACE_S)
+    .align_y(Alignment::Center);
+    let content: Element<'a, Message> = if one_line {
+        row![controls, checked]
+            .spacing(SPACE_S)
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        column![controls, checked]
+            .padding(Padding {
+                bottom: SPACE_XS,
+                ..Padding::ZERO
+            })
+            .into()
+    };
+    let header = container(content)
+        .padding(STRIP_PADDING)
+        .width(Length::Fill);
+    // Its height whenever it changes (on the next event after layout): one line or two, it
+    // takes that room from the rows (#694).
+    stack![
+        header,
+        BoundsReporter::new(|bounds| Message::BatchHeaderHeight(bounds.height)).passive()
+    ]
     .into()
+}
+
+/// Whether the batch header's one line (the All box, Invert and the count `label`) fits a list
+/// `width` wide, measured in the font it is drawn in.
+fn header_fits(width: f32, all: &str, invert: &str, label: &str) -> bool {
+    // The box, then the checkbox's gap to its label (`form::checkbox`).
+    let all = CHECK_INSET + CHECK_SIZE + SPACE_S + text::text_width(all, TEXT_BODY);
+    // A ghost button's side padding (`ui::button`).
+    let invert = 2.0 * SPACE_M + text::text_width(invert, TEXT_BODY);
+    let count = text::text_width(label, TEXT_BODY);
+    let gaps = 2.0 * SPACE_S + STRIP_PADDING.left + STRIP_PADDING.right;
+    all + invert + count + gaps <= width
 }
 
 #[cfg(test)]
 mod tests {
-    use super::hidden_checked;
+    use super::{header_fits, hidden_checked};
+
+    /// #468: the count leaves the line of All and Invert only when they do not fit together.
+    #[test]
+    fn the_count_has_its_own_line_only_in_a_narrow_list() {
+        assert!(header_fits(400.0, "All", "Invert", "2 checked"));
+        assert!(!header_fits(
+            200.0,
+            "Все",
+            "Обратить",
+            "Отмечено: 2 · скрыто: 1"
+        ));
+        assert!(!header_fits(150.0, "All", "Invert", "2 checked"));
+    }
 
     #[test]
     fn checked_files_outside_the_list_count_as_hidden() {

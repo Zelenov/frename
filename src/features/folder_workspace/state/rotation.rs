@@ -6,7 +6,6 @@ use frename_core::{FileTagger, RotateVideoCommand, UndoError};
 use iced::Task;
 
 use super::FolderWorkspace;
-use crate::features::file_workspace::view::COMMENT_EDITOR_ID;
 use crate::features::folder_workspace::Message;
 use crate::features::rotation_text::{not_rotated, rotated, turned};
 
@@ -18,10 +17,12 @@ impl FolderWorkspace {
         if !self.media_viewer.is_previewable() || !self.pending_file_updates.is_empty() {
             return Task::none();
         }
-        let Some(file) = self.file_workspace.file() else {
+        let (Some(id), Some(path)) = (
+            self.file_workspace.file().map(|f| f.id()),
+            self.open_clip_path(),
+        ) else {
             return Task::none();
         };
-        let (id, path) = (file.id(), file.file_path().to_path_buf());
         match FileTagger::rotate_video(&path, quarter_turns) {
             Ok(rotation) => {
                 self.history.push(Box::new(RotateVideoCommand {
@@ -38,25 +39,6 @@ impl FolderWorkspace {
         }
     }
 
-    /// `Ctrl+Alt+←/→` pressed while a text field had the keys: turn the video, unless the field
-    /// is the comment box, where the keys belong to the text (the search fields hold nothing
-    /// the keys would do, so there they still turn the video). In batch mode the comment box is
-    /// not shown, and asking about its focus would get no answer at all.
-    pub(super) fn rotate_video_unless_writing(&self, quarter_turns: i32) -> Task<Message> {
-        if self.batch.is_active() {
-            return Task::done(Message::RotateVideo(quarter_turns));
-        }
-        iced::widget::operation::is_focused(iced::widget::Id::new(COMMENT_EDITOR_ID)).map(
-            move |writing| {
-                if writing {
-                    Message::Noop
-                } else {
-                    Message::RotateVideo(quarter_turns)
-                }
-            },
-        )
-    }
-
     /// After an undo or redo step that turned a video: reopen the shown video and say how it is
     /// turned now. Always reopen, not only when its rotation looks different: a reopen still
     /// loading from the turn being undone would otherwise land and show the turn the file no
@@ -69,9 +51,8 @@ impl FolderWorkspace {
             return Task::none();
         }
         let note = self
-            .file_workspace
-            .file()
-            .and_then(|file| FileTagger::video_rotation(file.file_path()).ok())
+            .open_clip_path()
+            .and_then(|path| FileTagger::video_rotation(&path).ok())
             .map_or_else(Task::none, |rotation| Self::notice(&rotated(rotation)));
         Task::batch([
             self.media_viewer.reload_video().map(Message::MediaViewer),
@@ -80,11 +61,41 @@ impl FolderWorkspace {
     }
 
     /// Say why an undo or redo step did not happen, when the user can do something about it:
-    /// a turn of a file that is read-only or open in another app.
+    /// a turn of a file that is read-only or open in another app, a rename the system refused
+    /// (the file is in use or read-only), or a rename that would replace another file or leave a
+    /// sidecar behind under a name that is too long, or a step whose file is gone.
     pub(super) fn undo_failed_notice(error: &UndoError) -> Task<Message> {
         match error {
             UndoError::Rotation(_, error) => Self::notice(&not_rotated(error)),
+            UndoError::NameTaken(path) => {
+                Self::notice(&fl!("undo-name-taken", name = file_name(path)))
+            }
+            UndoError::NameTooLong(_) => Self::notice(&fl!("undo-name-too-long")),
+            // The clip was renamed, moved or deleted outside frename since the step (#612).
+            UndoError::FileNotFound(path) => {
+                Self::notice(&fl!("undo-file-gone", name = file_name(path)))
+            }
+            // A rename refused by the system: the clip is open in another app (Premiere) or
+            // read-only (#602). Other I/O errors (a database, a lost drive) say nothing of a file
+            // in use, so they stay in the log.
+            UndoError::Io(e) if refused_by_the_system(e) => Self::notice(&fl!("undo-file-in-use")),
             _ => Task::none(),
         }
     }
+}
+
+/// The name of the file at `path`, as a note shows it.
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// A file the system would not change: read-only, or held by another program (Windows' sharing
+/// and lock violations, 32 and 33).
+fn refused_by_the_system(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ResourceBusy
+    ) || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
 }

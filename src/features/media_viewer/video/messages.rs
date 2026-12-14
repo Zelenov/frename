@@ -1,11 +1,13 @@
 //! Messages for the video player sub-feature.
 
-use frename_core::{Rotation, RotationError, Subtitles};
+use frename_core::{
+    Rotation, RotationError, SubtitleFile, SubtitleFormat, SubtitleSize, Subtitles, TimecodeStyle,
+};
 use iced_video_player::Video;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use super::Overlay;
+use super::{Overlay, SearchMessage};
 use crate::features::{markers, video_controls};
 
 /// A video handed from the loading thread to the update thread.
@@ -23,6 +25,8 @@ pub enum Message {
         video: LoadedVideo,
         /// The rotation it was opened with, or why it has none; `None` when it was not read.
         rotation: Option<Result<Rotation, RotationError>>,
+        /// The source has no steady frame rate (see `VideoPlayerState::variable_framerate`).
+        variable_framerate: bool,
         /// Which load this is; see `VideoPlayerState::load_generation`.
         generation: u64,
     },
@@ -36,6 +40,9 @@ pub enum Message {
     TogglePause,
     /// Seek to position in seconds
     Seek(f32),
+    /// Back to the very start of the clip (`Home`, or a click on the note that says where it
+    /// continued).
+    GoToStart,
     /// Controls message
     Controls(video_controls::Message),
     /// Unload current video (e.g. before switching file). Emits VideoUnloaded when done.
@@ -62,21 +69,39 @@ pub enum Message {
     ToggleMarkerList,
     /// Show the marker list (e.g. when `F2 F2` opens a row).
     ShowMarkerList,
+    /// Demo mode: show the time readout as it looks while a frame step is slow.
+    ShowSlowStep,
+    /// The search over the side list (`Ctrl+F`, its bar, its arrows). Bubbles up to FolderWorkspace,
+    /// which owns the markers it searches.
+    SideSearch(SearchMessage),
+    /// The side list shows only what a search matches: the playhead no longer scrolls it.
+    SetListFiltered(bool),
+    /// Scroll the subtitle list to this offset.
+    ScrollCueListTo(f32),
     /// A tab of the side list was picked.
     ShowOverlay(Overlay),
     /// Seek exactly to this time (ms), e.g. a marker.
     SeekExact(u64),
+    /// The clipboard was read for `Ctrl+Shift+V`: the text on it, if any.
+    TimecodePasted(Option<String>),
     /// Show a short note over the picture (e.g. `Frame saved`) for a moment.
     ShowNotice(String),
     /// A note that must be read, not glanced at (what a crash left): it stays long.
     ShowLongNotice(String),
     /// Hide the note with this number, unless a newer one replaced it (internal).
     ClearNotice(u64),
-    /// Subtitle file next to `video_path` was read; `None` when there is none.
+    /// The subtitle files next to `video_path` were read: which exist, which is shown, and its
+    /// cues (`None` when no file can be read).
     SubtitlesLoaded {
         video_path: PathBuf,
+        /// Number of the load that read them (see `VideoPlayerState::load_subtitles`).
+        generation: u64,
         subtitles: Option<Arc<Subtitles>>,
+        files: Vec<SubtitleFile>,
+        shown: Option<SubtitleFormat>,
     },
+    /// The editor picked which subtitle file the clip shows.
+    PickSubtitleFile(SubtitleFormat),
     /// User picked a cue in the subtitle list: seek to its start.
     SeekToCue(usize),
     /// The subtitle list scrolled: its offset from the top and its viewport's height.
@@ -87,6 +112,10 @@ pub enum Message {
     ToggleCueList,
     /// Autoplay setting changed: whether videos opened from now on start playing.
     SetAutoplay(bool),
+    /// Subtitle size setting changed.
+    SetSubtitleSize(SubtitleSize),
+    /// How times are written (Settings → Time display).
+    SetTimecodeStyle(TimecodeStyle),
     /// Open or close **More**, the menu of the controls a narrow pane has no room for.
     ToggleMore,
     /// Close More: a click outside it.
@@ -96,4 +125,7 @@ pub enum Message {
     MorePicked(Vec<Message>),
     /// A step of the loading spinner (internal, only while a video loads).
     LoadingTick,
+    /// Look whether the frame a step asked for is on screen yet (internal, only while one is
+    /// on its way).
+    FrameStepTick,
 }

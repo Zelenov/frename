@@ -135,19 +135,24 @@ mod tests {
 
     /// A fresh, empty folder of its own in the temp dir.
     fn temp_folder(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("frename-self-test-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        frename_core::test_support::fresh_dir(&format!("self-test-{name}"))
     }
 
     #[test]
     fn a_folder_yields_only_its_videos() {
         let videos = videos_in(&repo().join("tests/folder")).expect("tests/folder");
         assert!(videos.iter().all(|v| is_video(v)));
-        for clip in ci_clips() {
-            assert!(videos.contains(&clip), "{} not found", clip.display());
+        // Each listed clip is found in its own folder (tests/folder, or the README footage).
+        let clips = ci_clips();
+        let folders: std::collections::BTreeSet<&Path> =
+            clips.iter().filter_map(|c| c.parent()).collect();
+        let found: Vec<PathBuf> = folders
+            .into_iter()
+            .flat_map(|folder| videos_in(folder).expect("a clip's folder"))
+            .collect();
+        assert!(found.iter().all(|v| is_video(v)));
+        for clip in clips {
+            assert!(found.contains(&clip), "{} not found", clip.display());
         }
     }
 

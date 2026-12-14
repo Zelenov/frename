@@ -12,6 +12,7 @@ pub(crate) mod cache;
 mod conversion;
 mod in_out_line;
 mod markers_xmp;
+pub(crate) use markers_xmp::normalize_guid;
 pub(crate) mod rotation;
 mod xmp;
 
@@ -27,6 +28,7 @@ use crate::tags::FileSnapshot;
 pub(crate) use conversion::{clear_moved_xmp, Inspection};
 pub use conversion::{MetadataMove, MoveOutcome};
 pub use in_out_line::format_in_out_range;
+pub(crate) use in_out_line::{format_in_out_line, parse_in_out_line, split_in_out_line};
 pub use rotation::{Rotation, RotationError};
 pub use xmp::Segment;
 
@@ -247,10 +249,11 @@ pub const DEFAULT_COMMENTED_TAG: &str = "Commented";
 static COMMENTED_TAG: RwLock<Cow<'static, str>> = RwLock::new(Cow::Borrowed(DEFAULT_COMMENTED_TAG));
 
 /// Choose the tag for commented videos; see [`DEFAULT_COMMENTED_TAG`]. Characters a tag
-/// cannot hold are dropped; an empty tag turns the feature off. Videos keep the old tag
-/// until they are saved, and the old one is not removed.
+/// cannot hold are dropped; an empty tag, or one that can never be a tag (an In/Out point,
+/// see [`crate::tag_name_problem`]), turns the feature off. Videos keep the old tag until they
+/// are saved, and the old one is not removed.
 pub fn set_commented_tag(tag: &str) {
-    let tag = clean_commented_tag(tag).map_or(Cow::Borrowed(""), Cow::Owned);
+    let tag = usable_commented_tag(tag).map_or(Cow::Borrowed(""), Cow::Owned);
     if let Ok(mut current) = COMMENTED_TAG.write() {
         *current = tag;
     }
@@ -276,6 +279,13 @@ pub fn clean_commented_tag(tag: &str) -> Option<String> {
         .collect();
     let cleaned = cleaned.trim();
     (!cleaned.is_empty()).then(|| cleaned.to_string())
+}
+
+/// The tag [`set_commented_tag`] uses for `tag`: [cleaned](clean_commented_tag), and `None`
+/// when what is left can never be a tag (an In/Out point, see [`crate::tag_name_problem`]),
+/// which would never appear on a clip (#432).
+pub(crate) fn usable_commented_tag(tag: &str) -> Option<String> {
+    clean_commented_tag(tag).filter(|tag| crate::is_allowed_tag_name(tag))
 }
 
 /// The commented tag to follow comments with now: [`commented_tag`] while comments are stored
@@ -415,17 +425,58 @@ impl std::fmt::Display for MarkersError {
             Self::CannotHoldMarkers => write!(f, "this format cannot hold markers"),
             Self::Damaged => write!(
                 f,
-                "the file is damaged: its content is not a video (a download or copy that did                  not finish?)"
+                "the file is damaged: its content is not a video (a download or copy that did \
+                 not finish?)"
             ),
             Self::WriteFailed(reason) => write!(f, "{reason}"),
         }
     }
 }
 
-/// The clip markers kept in the file's XMP. `None` when the file cannot hold them.
-pub(crate) fn load_markers(path: &Path) -> Option<Vec<Marker>> {
+/// The clip markers kept in the file's XMP, as they read, without writing anything. `None` when
+/// the file cannot hold them. A marker without a short id (made in Premiere), or a copy that
+/// carries another marker's id, is given one here (see [`crate::markers::give_ids`]);
+/// [`load_markers`] writes it into the file.
+///
+/// A white marker without an id was written by an AI run before ids existed, but only on a
+/// clip that was described: its comment has an `AI:` block. On any other clip a white marker
+/// is the editor's (#388).
+pub(crate) fn read_markers(path: &Path) -> Option<Vec<Marker>> {
+    read_markers_and_ids(path).map(|(markers, _)| markers)
+}
+
+/// [`read_markers`], and whether [`crate::markers::give_ids`] gave any marker a new id: one
+/// without an id, or a copy that carries another marker's id.
+fn read_markers_and_ids(path: &Path) -> Option<(Vec<Marker>, bool)> {
     let mut markers = xmp::read_markers(path)?;
     crate::markers::sort_markers(&mut markers);
+    let guessed = |m: &Marker| m.ai && m.id.is_none();
+    if markers.iter().any(guessed) && !was_described(path) {
+        for marker in markers.iter_mut().filter(|m| guessed(m)) {
+            marker.ai = false;
+        }
+    }
+    let given = crate::markers::give_ids(&mut markers);
+    Some((markers, given))
+}
+
+/// Whether the clip's comment (in the video or in its text file) holds an AI block.
+fn was_described(path: &Path) -> bool {
+    let described = |comment: &str| crate::ai::block::ai_block(comment).is_some();
+    described(&crate::comment::load_comment(path)) || described(&xmp::read(path).comment)
+}
+
+/// [`read_markers`], and the ids it gave (to markers that had none, and to copies that carry
+/// another marker's id) written into the file at once, so a marker keeps its id on every later
+/// read (#388, #668). A file that cannot be written keeps the ids until its markers are next
+/// saved.
+pub(crate) fn load_markers(path: &Path) -> Option<Vec<Marker>> {
+    let (markers, given) = read_markers_and_ids(path)?;
+    if given {
+        if let Err(e) = save_markers(path, &markers, &HashSet::new()) {
+            log::warn!("metadata: the ids of the markers of {path:?} not written yet: {e}");
+        }
+    }
     Some(markers)
 }
 
@@ -453,6 +504,14 @@ pub(crate) fn save_markers(
     markers: &[Marker],
     known: &HashSet<String>,
 ) -> Result<(), MarkersError> {
+    // The video's markers before the write, for the description file: only read when the clip
+    // has one.
+    let description = crate::description::path(path).is_file();
+    let before: Vec<Marker> = if description {
+        xmp::read_markers(path).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     xmp::write_markers(path, markers, known).map_err(|e| match e {
         xmp::XmpWriteError::Unsupported => cannot_hold_markers(path),
         other => {
@@ -462,6 +521,11 @@ pub(crate) fn save_markers(
     })?;
     // The write keeps the file's time, so a same-size file would still match its old line.
     cache::reload_line(path);
+    if description {
+        // As the video holds them now: markers added elsewhere meanwhile are kept there.
+        let after = xmp::read_markers(path).unwrap_or_default();
+        crate::description::markers_saved(path, &before, &after);
+    }
     Ok(())
 }
 
@@ -537,14 +601,18 @@ pub(crate) fn save_to_xmp(
 
 /// Bring the `.comment.txt` of the file at `path` in line with a save: removed when the
 /// comment went into XMP (which moves legacy comments into the file), written otherwise.
-pub(crate) fn save_comment_text_file(path: &Path, comment: &str, saved_to_xmp: bool) {
+/// Whether that took: a read-only or locked file keeps what it had.
+pub(crate) fn save_comment_text_file(path: &Path, comment: &str, saved_to_xmp: bool) -> bool {
     // A pending snapshot's comment came from the text file if there is one, and is unknown
     // otherwise; either way there is nothing to change.
-    if saved_to_xmp {
-        crate::comment::remove_comment_file(path);
+    let written = if saved_to_xmp {
+        crate::comment::try_remove_comment(path)
     } else {
-        crate::comment::save_comment(path, comment);
-    }
+        crate::comment::try_save_comment(path, comment)
+    };
+    written
+        .inspect_err(|e| log::error!("comment: {path:?}: comment file not brought in line: {e}"))
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -552,6 +620,14 @@ mod tests {
     use super::*;
     use crate::comment::comment_path;
     use std::path::PathBuf;
+
+    /// #525: the damaged-file text reads as one sentence, without a run of spaces in it.
+    #[test]
+    fn the_damaged_text_has_no_run_of_spaces() {
+        let text = super::MarkersError::Damaged.to_string();
+        assert!(!text.contains("  "), "{text:?}");
+        assert!(text.contains("did not finish"), "{text:?}");
+    }
 
     const XMP_BOTH: MetadataStorage = MetadataStorage {
         comment: CommentStorage::InVideo,
@@ -565,9 +641,7 @@ mod tests {
     /// A fresh copy of a tiny 0.2 s QuickTime clip with no XMP, in its own temp folder.
     fn copy_of_clip(name: &str) -> PathBuf {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
-        let dir =
-            std::env::temp_dir().join(format!("frename-metadata-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir(&format!("metadata-{name}"));
         let file = dir.join("clip.mov");
         std::fs::copy(fixture, &file).expect("copy fixture");
         file
@@ -860,6 +934,24 @@ mod tests {
         marker
     }
 
+    /// #445: a NUL in a marker's name or comment no longer makes the toolkit refuse every marker
+    /// of the clip: it is stored as a space, and saving the same marker again changes nothing.
+    #[test]
+    fn a_nul_in_a_marker_is_stored_as_a_space() {
+        let file = copy_of_clip("markers-nul");
+        let mut pasted = marker(10, "Лев\0рычит");
+        pasted.comment = "крупный\0план".to_string();
+        save_markers(&file, &[pasted.clone()], &HashSet::new()).expect("saved");
+        let read = load_markers(&file).expect("markers");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].name, "Лев рычит");
+        assert_eq!(read[0].comment, "крупный план");
+        let known: HashSet<String> = read.iter().filter_map(|m| m.guid.clone()).collect();
+        pasted.guid = read[0].guid.clone();
+        save_markers(&file, &[pasted], &known).expect("saved again");
+        assert_eq!(load_markers(&file), Some(read));
+    }
+
     #[test]
     fn markers_round_trip_through_the_video_with_every_field_and_color() {
         let file = copy_of_clip("markers-round-trip");
@@ -950,12 +1042,10 @@ mod tests {
             let source = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures")
                 .join(fixture);
-            let dir = std::env::temp_dir().join(format!(
-                "frename-metadata-rotation-{}-{}",
-                fixture.replace('.', "-"),
-                std::process::id()
+            let dir = crate::test_support::fresh_dir(&format!(
+                "metadata-rotation-{}",
+                fixture.replace('.', "-")
             ));
-            std::fs::create_dir_all(&dir).expect("temp dir");
             let file = dir.join(fixture);
             std::fs::copy(source, &file).expect("copy fixture");
 
@@ -993,6 +1083,23 @@ mod tests {
         assert_eq!(clean_commented_tag(" . "), None);
     }
 
+    /// #432: a name that reads as an In/Out point can never be a tag, so it turns tagging off
+    /// instead of looking valid and never appearing.
+    #[test]
+    fn a_commented_tag_named_like_an_in_out_point_is_not_used() {
+        assert_eq!(usable_commented_tag("in_00_00_07"), None);
+        assert_eq!(usable_commented_tag(" out_01_02_03 "), None);
+        assert_eq!(
+            usable_commented_tag("in.00_00_07"),
+            Some("in00_00_07".to_string())
+        );
+        assert_eq!(
+            usable_commented_tag(" Com.ment:ed "),
+            Some("Commented".to_string())
+        );
+        assert_eq!(usable_commented_tag(" . "), None);
+    }
+
     #[test]
     fn marker_lines_are_written_into_the_comment_file_and_the_rest_is_kept() {
         let file = temp_clip_path("marker-lines");
@@ -1026,9 +1133,21 @@ mod tests {
     }
 
     fn temp_clip_path(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("frename-meta-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir(&format!("meta-{name}"));
         dir.join("clip.mp4")
+    }
+
+    /// Issue #212: Windows reuses process ids, so a folder an earlier run left under this name
+    /// must not leak its comment into this run.
+    #[test]
+    fn a_folder_left_by_an_earlier_run_does_not_leak_into_this_one() {
+        let stale = std::env::temp_dir().join(format!("frename-meta-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&stale).expect("stale folder");
+        std::fs::write(stale.join("clip.mp4.comment.txt"), "0:05").expect("stale comment");
+
+        let file = temp_clip_path("stale");
+        assert_eq!(file, stale.join("clip.mp4"));
+        assert_eq!(crate::comment::load_comment(&file), "");
     }
 
     #[test]
@@ -1069,5 +1188,27 @@ mod tests {
         // A folder where the comment file should be: it cannot be written.
         std::fs::create_dir_all(crate::comment::comment_path(&file)).expect("folder");
         assert!(write_marker_lines_with(&file, &[crate::Marker::new(5_000)], true).is_err());
+    }
+
+    /// Issue #145: merging two markers on one moment must reach the file. A marker left out of
+    /// the list leaves the file only when its GUID is among the `known` ones (the real XMP path;
+    /// the in-memory test backend of the file tagger ignores `known`).
+    #[test]
+    fn merged_away_markers_leave_the_video_when_their_guids_are_known() {
+        let file = copy_of_clip("merged-away");
+        let both = [
+            marker(63_558, "Субтитр: нет субтитра"),
+            marker(63_558, "нет субтитра"),
+        ];
+        save_markers(&file, &both, &HashSet::new()).expect("save");
+        let loaded = load_markers(&file).expect("markers");
+        assert_eq!(loaded.len(), 2);
+        let (merged, away) = crate::merge_duplicate_markers(&loaded);
+        assert_eq!(away, 1);
+        let known: HashSet<String> = loaded.iter().filter_map(|m| m.guid.clone()).collect();
+        save_markers(&file, &merged, &known).expect("save merged");
+        let after = load_markers(&file).expect("markers");
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].name, "Субтитр: нет субтитра");
     }
 }

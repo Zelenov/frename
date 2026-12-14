@@ -4,7 +4,8 @@
 //!
 //! Fitting: chips are never cut in the middle. Those that do not fit become a `+N` badge before
 //! the name, and chips give way before the name, which keeps at least `NAME_MIN_WIDTH`. The name
-//! is cut with "…" at the end: mono text has a fixed width, so the cut is exact.
+//! is cut with "…" at the end, measured per character: a character JetBrains Mono lacks (CJK)
+//! counts as the em its fallback font draws.
 
 use std::borrow::Cow;
 
@@ -31,9 +32,10 @@ struct Fit<'a> {
     name: Cow<'a, str>,
 }
 
-/// A mini chip's width for a tag of `chars` characters.
-fn chip_width(chars: usize) -> f32 {
-    2.0 * SPACE_TIGHT + CHIP_MINI_CHAR_WIDTH * chars as f32
+/// A mini chip's width for `tag`, its label measured with the bundled font: a CJK character
+/// counts as the em it draws, not an average Latin letter (#535).
+fn chip_width(tag: &str) -> f32 {
+    2.0 * SPACE_TIGHT + text::text_width(tag, TEXT_CHIP_MINI)
 }
 
 /// The `·` between two parts, with the row's spacing on both sides.
@@ -46,14 +48,15 @@ fn hidden_badge_width(hidden: usize) -> f32 {
     2.0 * SPACE_TIGHT + CAPTION_CHAR_WIDTH * (hidden.to_string().len() + 1) as f32
 }
 
-/// `name` cut with "…" to at most `width` px of mono text.
+/// `name` cut with "…" to at most `width` px of mono text, measured per character: a CJK
+/// character draws one em wide, not `MONO_CHAR_WIDTH` (#538).
 fn fit_name(name: &str, width: f32) -> Cow<'_, str> {
-    text::fit(name, width, MONO_CHAR_WIDTH)
+    text::fit_mono(name, width)
 }
 
 /// How `tags` and `name` share `width` px.
 fn fit<'a>(tags: &[String], name: &'a str, width: f32) -> Fit<'a> {
-    let name_width = MONO_CHAR_WIDTH * name.chars().count() as f32;
+    let name_width = text::mono_width(name);
     let name_keeps = name_width.min(NAME_MIN_WIDTH);
     let mut used = 0.0;
     let mut chips = 0;
@@ -66,7 +69,7 @@ fn fit<'a>(tags: &[String], name: &'a str, width: f32) -> Fit<'a> {
             0.0
         };
         let before_name = if name.is_empty() { 0.0 } else { separator() };
-        let need = gap + chip_width(tag.chars().count());
+        let need = gap + chip_width(tag);
         if used + need + badge + before_name + name_keeps > width {
             break;
         }
@@ -190,6 +193,20 @@ mod tests {
         assert!(shown.name.ends_with('…'), "{shown:?}");
     }
 
+    /// #535: a CJK tag draws about twice as wide as a Latin tag of as many characters. A row
+    /// with room for the Latin one does not take the CJK one, which then goes into `+N`.
+    #[test]
+    fn a_cjk_chip_is_fitted_at_the_width_it_draws() {
+        let latin = "abcdefghijkl";
+        let cjk = "記者会見の様子を撮影した";
+        assert!(chip_width(cjk) > 1.5 * chip_width(latin));
+        let room = chip_width(latin) + separator() + NAME_MIN_WIDTH;
+        let shown = fit(&tags(&[latin]), "MVI_0410.mp4", room);
+        assert_eq!(shown.chips, 1, "{shown:?}");
+        let shown = fit(&tags(&[cjk]), "MVI_0410.mp4", room);
+        assert_eq!((shown.chips, shown.hidden), (0, 1), "{shown:?}");
+    }
+
     #[test]
     fn a_long_name_is_cut_with_an_ellipsis_to_its_room() {
         let name = "a_very_long_file_name_from_the_camera.mp4";
@@ -197,5 +214,27 @@ mod tests {
         assert_eq!(cut.chars().count(), 10);
         assert!(cut.ends_with('…'));
         assert_eq!(fit_name("short.mp4", 400.0), "short.mp4");
+    }
+
+    /// #538: CJK characters are not in JetBrains Mono and draw about one em wide. A CJK name
+    /// is measured at that width, so in a narrow row it is cut with "…" within its room.
+    #[test]
+    fn a_cjk_name_is_cut_with_an_ellipsis_where_it_draws() {
+        let name = "記者会見の様子を撮影した.mov";
+        assert!(text::mono_width(name) > 11.5 * TEXT_MONO + 4.0 * MONO_CHAR_WIDTH);
+        let room = 10.0 * MONO_CHAR_WIDTH;
+        let cut = fit_name(name, room);
+        assert!(cut.ends_with('…'), "{cut}");
+        assert!(text::mono_width(&cut) <= room, "{cut}");
+        // Latin and Cyrillic are in the font, so they keep the exact mono width.
+        assert!((text::mono_width("MVI_0410.mp4") - 12.0 * MONO_CHAR_WIDTH).abs() < 0.01);
+        assert!((text::mono_width("Съёмка") - 6.0 * MONO_CHAR_WIDTH).abs() < 0.01);
+    }
+
+    /// #572: a mini chip of emoji is as wide as it draws, so the row keeps the name's "…".
+    #[test]
+    fn an_emoji_chip_is_fitted_at_the_width_it_draws() {
+        let drawn = 2.0 * SPACE_TIGHT + 6.0 * 1.245 * TEXT_CHIP_MINI;
+        assert!(chip_width("🎉🎉🎉🎉🎉🎉") >= drawn);
     }
 }

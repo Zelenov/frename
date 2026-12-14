@@ -3,10 +3,11 @@
 //! Velopack does the checking, downloading and applying (`source`).
 
 mod messages;
+pub mod notes;
 mod source;
 mod state;
 pub mod view;
 
 pub use messages::{Message, Release};
 pub use source::apply_on_exit;
-pub use state::UpdatesState;
+pub use state::{Control, UpdatesState};

@@ -2,6 +2,7 @@
 //! Workspace owns folder structure and selection; it passes selected file and panels show it.
 
 mod filter;
+pub mod header_reveal;
 mod messages;
 mod row;
 pub mod view;

@@ -11,6 +11,10 @@
 //! One JSON file per clip, in `recovery/` of [`crate::app_data_dir`]. Writes are atomic (a
 //! temporary file, flushed, then renamed over the entry), so the journal itself survives a
 //! power cut; a truncated or unknown file is set aside with a note, never a crash.
+//!
+//! It also keeps the clip renames in progress ([`rename_clip`], `recovery/renames/`): the video
+//! is renamed before its comment, subtitle and screenshot files, and a run stopped in between
+//! is finished at the next start, before the entries are restored (#377).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,6 +31,11 @@ const VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct StoredMarker {
     guid: Option<String>,
+    /// Absent in entries written before markers had ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    ai: bool,
     start_ms: u64,
     duration_ms: u64,
     name: String,
@@ -38,6 +47,8 @@ impl StoredMarker {
     fn new(marker: &Marker) -> Self {
         Self {
             guid: marker.guid.clone(),
+            id: marker.id.clone(),
+            ai: marker.ai,
             start_ms: marker.start_ms,
             duration_ms: marker.duration_ms,
             name: marker.name.clone(),
@@ -46,9 +57,23 @@ impl StoredMarker {
         }
     }
 
+    /// Whether `marker` is the one stored.
+    fn is(&self, marker: &Marker) -> bool {
+        self.guid == marker.guid
+            && self.id == marker.id
+            && self.ai == marker.ai
+            && self.start_ms == marker.start_ms
+            && self.duration_ms == marker.duration_ms
+            && self.name == marker.name
+            && self.comment == marker.comment
+            && self.color == marker.color.value()
+    }
+
     fn marker(&self) -> Marker {
         Marker {
             guid: self.guid.clone(),
+            id: self.id.clone(),
+            ai: self.ai,
             start_ms: self.start_ms,
             duration_ms: self.duration_ms,
             name: self.name.clone(),
@@ -74,6 +99,23 @@ pub struct Entry {
     segment_start: Option<f32>,
     segment_end: Option<f32>,
     markers: Option<Vec<StoredMarker>>,
+    /// The name the edits spell when it is not the clip's name on disk: a typed name that only
+    /// changes the spacing after the tags and has not taken yet (#656). Empty otherwise, and in
+    /// entries written before it existed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    spelling: String,
+}
+
+/// The name `snapshot` spells when it is not the name of `path` on disk, else empty: what an
+/// [`Entry`] keeps as its `spelling`.
+fn spelling_of(path: &Path, snapshot: &FileSnapshot) -> String {
+    let on_disk = path.file_name().map(|n| n.to_string_lossy());
+    let spelled = snapshot.initial_file_name();
+    if spelled.is_empty() || on_disk.as_deref() == Some(spelled) {
+        String::new()
+    } else {
+        spelled.to_string()
+    }
 }
 
 impl Entry {
@@ -81,7 +123,11 @@ impl Entry {
     /// clip cannot be read (it is gone).
     pub fn new(path: &Path, snapshot: &FileSnapshot) -> Option<Self> {
         let (size, modified_ms) = fingerprint(path)?;
-        Some(Self {
+        Some(Self::from_parts(path, snapshot, size, modified_ms))
+    }
+
+    fn from_parts(path: &Path, snapshot: &FileSnapshot, size: u64, modified_ms: u64) -> Self {
+        Self {
             version: VERSION,
             path: path.to_path_buf(),
             size,
@@ -95,16 +141,43 @@ impl Entry {
             markers: snapshot
                 .markers()
                 .map(|markers| markers.iter().map(StoredMarker::new).collect()),
-        })
+            spelling: spelling_of(path, snapshot),
+        }
     }
 
-    /// The state the entry holds, as a snapshot of the clip it was made on.
+    /// Whether `snapshot` holds the edits the entry holds. Unlike [`Entry::new`] it does not
+    /// look at the file, so the clip's path, size and time are not compared (the entry's `path`
+    /// is public for that): the interface asks on every frame. It builds no entry, so it
+    /// copies nothing.
+    pub fn same_state_as(&self, snapshot: &FileSnapshot) -> bool {
+        self.tags == snapshot.tags()
+            && self.name == snapshot.name_without_extension()
+            && self.extension == snapshot.extension()
+            && self.comment == snapshot.comment()
+            && self.segment_start == snapshot.segment_start()
+            && self.segment_end == snapshot.segment_end()
+            && match (&self.markers, snapshot.markers()) {
+                (None, None) => true,
+                (Some(stored), Some(markers)) => {
+                    stored.len() == markers.len()
+                        && stored.iter().zip(markers).all(|(s, m)| s.is(m))
+                }
+                _ => false,
+            }
+            && self.spelling == spelling_of(&self.path, snapshot)
+    }
+
+    /// The state the entry holds, as a snapshot of the clip it was made on, spelled as the
+    /// edits spell it (#656).
     fn snapshot(&self) -> FileSnapshot {
-        let initial = self
-            .path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
+        let initial = if self.spelling.is_empty() {
+            self.path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        } else {
+            self.spelling.clone()
+        };
         let mut snapshot = FileSnapshot::new(
             self.tags.clone(),
             self.name.clone(),
@@ -131,6 +204,7 @@ impl Entry {
             && self.segment_start == other.segment_start
             && self.segment_end == other.segment_end
             && self.markers == other.markers
+            && self.spelling == other.spelling
     }
 
     /// Whether the clip is still the one the entry was made on: same size and modification
@@ -248,14 +322,26 @@ pub fn write(entry: &Entry) -> std::io::Result<()> {
 }
 
 fn write_in(dir: &Path, entry: &Entry) -> std::io::Result<()> {
+    write_json(dir, &entry_file(dir, &entry.path), entry, true)
+}
+
+/// Write `value` as JSON to `target` in `dir` through a temporary file renamed over it, so a
+/// crash leaves the old file or the new one whole. `sync` flushes it to disk first, so a power
+/// cut does too.
+fn write_json(
+    dir: &Path,
+    target: &Path,
+    value: &impl Serialize,
+    sync: bool,
+) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let target = entry_file(dir, &entry.path);
     let temporary = target.with_extension("json.tmp");
-    let json = serde_json::to_vec(entry).map_err(std::io::Error::other)?;
+    let json = serde_json::to_vec(value).map_err(std::io::Error::other)?;
     let mut file = std::fs::File::create(&temporary)?;
     file.write_all(&json)?;
-    // On disk before it replaces the old entry: a power cut leaves one or the other whole.
-    file.sync_all()?;
+    if sync {
+        file.sync_all()?;
+    }
     drop(file);
     std::fs::rename(temporary, target)
 }
@@ -345,6 +431,8 @@ pub fn restore_all(_alone: &InstanceLock) -> Vec<Restored> {
 }
 
 fn restore_all_in(dir: &Path) -> Vec<Restored> {
+    // First the renames a crash cut in two, so an entry made on the old name finds its clip.
+    let renamed = finish_renames_in(dir);
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -367,12 +455,29 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
             .filter(|entry| entry.version == VERSION);
-        let Some(entry) = entry else {
+        let Some(mut entry) = entry else {
             reports.push(Restored::Ignored {
                 kept: set_aside(dir, &file, None),
             });
             continue;
         };
+        // The entry was made on the old name. Its own size and time stay: when the save that
+        // renamed the clip had written newer edits into it, the clip changed since the entry
+        // and the entry is kept aside, as after a crash without a rename. So is an entry that
+        // wants another name than the save gave: the save held newer edits than the entry.
+        if let Some(rename) = renamed.iter().find(|r| r.from == entry.path) {
+            entry.path = rename.to.clone();
+            let wanted = entry.snapshot().file_name_to_save();
+            if rename.to.file_name() != Some(std::ffi::OsStr::new(&wanted)) {
+                reports.push(Restored::Kept {
+                    clip: entry.path.clone(),
+                    kept: set_aside(dir, &file, Some(&entry)),
+                    why: KeptWhy::ClipChanged,
+                    summary: entry.summary(),
+                });
+                continue;
+            }
+        }
         reports.push(restore_one(dir, &file, &entry));
     }
     reports
@@ -403,6 +508,12 @@ fn restore_one(dir: &Path, file: &Path, entry: &Entry) -> Restored {
     }
 }
 
+/// Whether `saved` read back the in/out points `wanted` asked for.
+fn same_points(wanted: &FileSnapshot, saved: &FileSnapshot) -> bool {
+    same_point(wanted.segment_start(), saved.segment_start())
+        && same_point(wanted.segment_end(), saved.segment_end())
+}
+
 /// Whether two segment points are the same time: the file keeps them in milliseconds.
 fn same_point(wanted: Option<f32>, saved: Option<f32>) -> bool {
     match (wanted, saved) {
@@ -412,19 +523,124 @@ fn same_point(wanted: Option<f32>, saved: Option<f32>) -> bool {
     }
 }
 
-/// Whether a save did what the snapshot `wanted` asked: the tags and name, the comment, and the
-/// in/out points read back from the file. A save that failed silently (a read-only clip, a name
-/// taken) differs in at least one of them. A snapshot whose comment was not read stays out.
-pub fn saved_what_was_wanted(wanted: &FileSnapshot, saved: &FileSnapshot) -> bool {
-    let text = |s: &str| s.replace("\r\n", "\n").trim().to_string();
+/// Whether a save lost the comment: `wanted` had one, and the clip read back after the save has
+/// none. That is a comment text file that could not be written (#416): the clip's name is too
+/// close to the 255-character limit for `<name>.comment.txt`, or the folder refuses it. A
+/// snapshot whose comment was not read stays out, and so does a comment of only an `In/Out:`
+/// line (it reads back as the in/out points). Narrower than [`saved_what_was_wanted`], which
+/// keeps the journal entry for any difference a save would not have tidied: this one only says
+/// when to tell the editor.
+///
+/// `path` is the clip after the save. A `.comment.txt` that is there but read back empty is held
+/// by another program, not one that could not be written: that is
+/// [`comment_or_points_not_saved`]'s case, with its own reason (#442).
+pub fn comment_not_saved(wanted: &FileSnapshot, saved: &FileSnapshot, path: &Path) -> bool {
+    // An `In/Out:` line is read back as the in/out points, not as comment text: a comment of
+    // only that line is saved when it reads back empty.
+    let (text, _) = crate::metadata::split_in_out_line(wanted.comment());
+    // Tidied as a save leaves it: a comment of only control characters is stored empty (#440).
+    !wanted.comment_loading()
+        && !saved.comment_loading()
+        && !tidy_comment(&text).is_empty()
+        && tidy_comment(saved.comment()).is_empty()
+        && !crate::comment::comment_path(&FileTagger::disk_path(path)).exists()
+}
+
+/// Whether a save left the comment or the in/out points other than `wanted` asked, though the
+/// clip's name took (#425): the comment text file, or the video when the comment lives inside
+/// it, is read-only or locked by another program, so the clip still reads back with what it had
+/// before. Broader than [`comment_not_saved`] (a comment that reads back empty, #416), which the
+/// caller checks first. A snapshot whose comment was not read stays out.
+///
+/// The comment is compared without an `In/Out:` line (it reads back as the points), and without
+/// what a save may tidy ([`tidy_comment`]).
+/// `points_in_comment` says the save put the in/out points into the comment as its `In/Out:`
+/// line ([`crate::Saved::points_in_comment`]); only then are they compared. Points that went
+/// into the video read back other than set even when saved (an in point at 0 s, an out point at
+/// the clip's end).
+pub fn comment_or_points_not_saved(
+    wanted: &FileSnapshot,
+    saved: &FileSnapshot,
+    points_in_comment: bool,
+) -> bool {
+    if wanted.comment_loading() || saved.comment_loading() {
+        return false;
+    }
+    let (wanted_text, line) = crate::metadata::split_in_out_line(wanted.comment());
+    let reads_back = |start: Option<f32>, end: Option<f32>| {
+        same_point(start, saved.segment_start()) && same_point(end, saved.segment_end())
+    };
+    // Points typed as an `In/Out:` line in the comment are read back as the points: either the
+    // ones set or the typed ones may be what a save keeps, and either counts as saved.
+    let typed_points = line.start.is_some() || line.end.is_some();
+    let set_points = wanted.segment_start().is_some() || wanted.segment_end().is_some();
+    let points_kept = if typed_points {
+        reads_back(line.start, line.end)
+            || (set_points && reads_back(wanted.segment_start(), wanted.segment_end()))
+    } else {
+        reads_back(wanted.segment_start(), wanted.segment_end())
+    };
+    tidy_comment(&wanted_text) != tidy_comment(saved.comment())
+        || (points_in_comment && !points_kept)
+}
+
+/// `comment` as a save may leave it: `\n` line endings, control characters as the spaces the
+/// video stores them as, no spaces at line ends, a single blank line where there were more,
+/// nothing around the whole.
+fn tidy_comment(comment: &str) -> String {
+    let comment: String = comment
+        .chars()
+        .map(|c| {
+            if c.is_control() && !matches!(c, '\n' | '\r' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut lines: Vec<&str> = Vec::new();
+    for line in comment.lines().map(str::trim_end) {
+        if line.is_empty() && lines.last().is_some_and(|last| last.is_empty()) {
+            continue;
+        }
+        lines.push(line);
+    }
+    lines.join("\n").trim().to_string()
+}
+
+/// Whether `saved` was read back under the name a save of `wanted` writes
+/// ([`FileSnapshot::file_name_to_save`]): a rename that only changes the spelling (the spacing
+/// after the tags, a stray dot) and did not happen shows only here (#647). ASCII case aside, as
+/// the extension is compared elsewhere; a snapshot read without a name counts as saved.
+pub fn saved_under_wanted_name(wanted: &FileSnapshot, saved: &FileSnapshot) -> bool {
+    let read = saved.initial_file_name();
+    read.is_empty() || read.eq_ignore_ascii_case(&wanted.file_name_to_save())
+}
+
+/// Whether a save did what the snapshot `wanted` asked: the tags and name, under the name the
+/// save writes ([`saved_under_wanted_name`]), the comment, and the in/out points read back from
+/// the file. A save that failed silently (a read-only clip, a name taken) differs in at least one
+/// of them. A snapshot whose comment was not read stays out. The points are compared only when
+/// `points_in_comment` (see [`crate::Saved::points_in_comment`]): points kept in the video read
+/// back other than set even when saved.
+pub fn saved_what_was_wanted(
+    wanted: &FileSnapshot,
+    saved: &FileSnapshot,
+    points_in_comment: bool,
+) -> bool {
+    // Compared as a save leaves it ([`tidy_comment`]), like the #425 note (#440). An edit of only
+    // spacing or invisible characters therefore counts as saved, even when the write failed.
     wanted.tags() == saved.tags()
         && wanted.name_without_extension() == saved.name_without_extension()
         && wanted.extension().eq_ignore_ascii_case(saved.extension())
+        && saved_under_wanted_name(wanted, saved)
         && (wanted.comment_loading()
             || saved.comment_loading()
-            || text(wanted.comment()) == text(saved.comment()))
-        && same_point(wanted.segment_start(), saved.segment_start())
-        && same_point(wanted.segment_end(), saved.segment_end())
+            || tidy_comment(wanted.comment()) == tidy_comment(saved.comment()))
+        // Points kept in the video read back other than set even when saved (an in point at 0 s,
+        // an out point at the clip's end), so only points kept as an `In/Out:` line are compared,
+        // as the #425 note does (#448).
+        && (!points_in_comment || same_points(wanted, saved))
 }
 
 /// Save the entry's state to its clip, the way leaving the clip would (keep the marker handling
@@ -437,6 +653,7 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
     // Markers the video holds and the entry still has as they were are not touched.
     let held = FileTagger::load_markers(path).unwrap_or_default();
     let mut clear_from_video = Vec::new();
+    let mut markers_in_comment = Vec::new();
     if let Some(markers) = snapshot.markers().map(<[Marker]>::to_vec) {
         if markers != held {
             match crate::marker_storage() {
@@ -444,6 +661,7 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
                     let comment = crate::markers_into_comment(snapshot.comment(), &markers);
                     snapshot.set_comment(comment);
                     clear_from_video = held.iter().filter_map(|m| m.guid.clone()).collect();
+                    markers_in_comment = markers;
                 }
                 crate::MarkerStorage::InVideo => {
                     let known = held
@@ -468,12 +686,18 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
         }
     }
     let wanted = snapshot.clone();
-    let (new_path, saved) = snapshot.save_and_reparse(path);
-    if !saved_what_was_wanted(&wanted, &saved) {
+    let (report, saved) = snapshot.save_and_reparse(path);
+    let new_path = report.path;
+    if !saved_what_was_wanted(&wanted, &saved, report.points_in_comment) {
         return None;
     }
-    // The markers are in the comment now: the video's own go, so the two never disagree.
-    if !clear_from_video.is_empty() {
+    // The markers are in the comment now: the video's own go, so the two never disagree. Only
+    // when the comment holds them as they are: markers the line format would merge or cut (close
+    // unnamed ones, one with a comment next to an AI block) stay in the video, where they are
+    // kept whole, as when leaving the clip.
+    if !clear_from_video.is_empty()
+        && crate::comment_holds_markers(saved.comment(), &markers_in_comment)
+    {
         let known = clear_from_video.into_iter().collect();
         if let Err(e) = FileTagger::save_markers(&new_path, &[], &known) {
             log::warn!("recovery: markers of {new_path:?} not taken out of the video: {e}");
@@ -514,16 +738,222 @@ fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Clip renames that a crash cut in two (#377)
+// ---------------------------------------------------------------------------
+
+/// A clip rename in progress: written before the video is renamed, removed once its sidecars
+/// have followed it. One left at the next start means the run stopped between the two.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct RenameIntent {
+    version: u32,
+    from: PathBuf,
+    to: PathBuf,
+    /// The video's size and modification time right before the rename (after the save wrote its
+    /// metadata into it); a rename keeps them. Only that video gets the sidecars.
+    size: u64,
+    modified_ms: u64,
+    /// The save had put the comment into the video, and would have deleted the comment text
+    /// file after the rename: finishing deletes it rather than show it over the newer comment.
+    #[serde(default)]
+    comment_in_video: bool,
+}
+
+/// Where rename intents are kept: a folder of the journal, so only the one frename that holds
+/// the [`InstanceLock`] finishes them.
+fn renames_dir(journal: &Path) -> PathBuf {
+    journal.join("renames")
+}
+
+/// Rename the clip `from` to `to`, then its comment, subtitle, transcript and screenshot files.
+/// An intent is written first, so a crash or a kill between the two steps is finished at the
+/// next start ([`restore_all`]) instead of leaving the sidecars under the old name for good.
+/// The caller has checked that `to` and its sidecars are free. An error means the video was not
+/// renamed, and nothing else was: a side file that cannot follow (another program holds it,
+/// #622) sends the video and the files that had moved back; the comment text file deleted for
+/// `comment_in_video` stays deleted (the video holds that comment). When the video cannot go
+/// back either, the clip stays under `to` with the files that followed, `Ok` is returned and the
+/// intent stays for the next start. `comment_in_video`: the save has just written the comment into
+/// the video, so its text file is to go (see [`RenameIntent::comment_in_video`]).
+pub(crate) fn rename_clip(from: &Path, to: &Path, comment_in_video: bool) -> std::io::Result<()> {
+    rename_clip_in(&journal_dir(), from, to, comment_in_video)
+}
+
+fn rename_clip_in(
+    journal: &Path,
+    from: &Path,
+    to: &Path,
+    comment_in_video: bool,
+) -> std::io::Result<()> {
+    let intent = write_intent(journal, from, to, comment_in_video);
+    if let Err(e) = std::fs::rename(from, to) {
+        remove_intent(intent.as_deref());
+        return Err(e);
+    }
+    // The comment is in the video now and its text file goes: deleted before the sidecars move,
+    // so a crash can never leave it under the new name, where it would win over the video's
+    // newer comment (#415). The save deletes it there anyway.
+    if comment_in_video {
+        crate::comment::remove_comment_file(from);
+    }
+    // A side file another program holds open cannot follow (#622): everything goes back, so the
+    // clip keeps its old name with all its files, and the save says it was not renamed. The
+    // comment text file removed above is not needed back: the video holds that comment.
+    if let Err((moved, e)) = crate::tags::rename_sidecars(from, to).into_result() {
+        // The video first: if it cannot go back, the files that followed stay with it, and only
+        // the held one waits under the old name for the next start (the intent stays).
+        if let Err(back) = crate::tags::rename_file(to, from) {
+            log::error!("recovery: {to:?} could not go back to {from:?}: {back}");
+            return Ok(());
+        }
+        if !crate::tags::move_back(moved) {
+            // A file that went with it would be left under the new name: the video goes forward
+            // again to join it, the others follow as they can, and the intent stays.
+            if crate::tags::rename_file(from, to).is_ok() {
+                let _ = crate::tags::rename_sidecars(from, to);
+                return Ok(());
+            }
+            log::error!("recovery: {from:?} is back, but a side file stays under {to:?}");
+        }
+        remove_intent(intent.as_deref());
+        return Err(e);
+    }
+    remove_intent(intent.as_deref());
+    Ok(())
+}
+
+/// Write the intent of renaming `from` to `to`. `None` when it cannot be written: the rename
+/// still goes on, as it did before intents existed.
+///
+/// Not flushed to disk: the rename runs on the interface's thread, where an `fsync` can wait
+/// seconds behind other writes to the disk. A crash or a kill keeps it; a power cut may not.
+fn write_intent(journal: &Path, from: &Path, to: &Path, comment_in_video: bool) -> Option<PathBuf> {
+    let (size, modified_ms) = fingerprint(from)?;
+    let intent = RenameIntent {
+        version: VERSION,
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        size,
+        modified_ms,
+        comment_in_video,
+    };
+    let dir = renames_dir(journal);
+    let file = entry_file(&dir, from);
+    match write_json(&dir, &file, &intent, false) {
+        Ok(()) => Some(file),
+        Err(e) => {
+            log::warn!("recovery: the rename of {from:?} is not journaled: {e}");
+            None
+        }
+    }
+}
+
+fn remove_intent(file: Option<&Path>) {
+    if let Some(file) = file {
+        if let Err(e) = std::fs::remove_file(file) {
+            log::warn!("recovery: could not remove {file:?}: {e}");
+        }
+    }
+}
+
+/// Finish the clip renames an earlier run started and did not end: when the video is under its
+/// new name, is the video that was renamed, and the old name is gone, the sidecars still under
+/// the old name are moved after it (never over a file). An intent whose rename never happened
+/// (the old name is still there) or whose new name now holds another file is forgotten; one
+/// whose folder cannot be reached (a drive not mounted yet) is kept for a later start.
+/// Returns the renames it finished.
+fn finish_renames_in(journal: &Path) -> Vec<RenameIntent> {
+    let dir = renames_dir(journal);
+    let Ok(read) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = read.filter_map(Result::ok).map(|e| e.path()).collect();
+    files.sort();
+    let mut finished = Vec::new();
+    for file in files {
+        if !file.extension().is_some_and(|e| e == "json") {
+            // A temporary file the crash cut short: its rename had not started.
+            let _ = std::fs::remove_file(&file);
+            continue;
+        }
+        let intent = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<RenameIntent>(&bytes).ok())
+            .filter(|intent| intent.version == VERSION);
+        let Some(intent) = intent else {
+            log::warn!("recovery: an unreadable rename intent {file:?} is dropped");
+            let _ = std::fs::remove_file(&file);
+            continue;
+        };
+        if !intent.to.parent().is_some_and(Path::is_dir) {
+            log::info!(
+                "recovery: the folder of {:?} cannot be reached; its rename waits",
+                intent.to
+            );
+            continue;
+        }
+        // Another file under the new name is not the renamed video: its sidecars stay.
+        let renamed = (!intent.from.exists() || case_change_done(&intent.from, &intent.to))
+            && fingerprint(&intent.to) == Some((intent.size, intent.modified_ms));
+        if renamed {
+            if intent.comment_in_video {
+                crate::comment::remove_comment_file(&intent.from);
+            }
+            // The video is renamed: the journal's entries follow it whether or not every side
+            // file did. One still held open waits for the next start, intent and all (#622).
+            let done = crate::tags::rename_sidecars(&intent.from, &intent.to)
+                .into_result()
+                .is_ok();
+            log::info!(
+                "recovery: finished the rename {:?} → {:?}{}",
+                intent.from,
+                intent.to,
+                if done { "" } else { " (a side file waits)" }
+            );
+            finished.push(intent);
+            if !done {
+                continue;
+            }
+        }
+        let _ = std::fs::remove_file(&file);
+    }
+    finished
+}
+
+/// Whether a rename that only changes the case of the name (`Clip.MOV` → `Clip.mov`) happened on
+/// a file system where both spellings are one file (Windows, macOS): the folder lists the new
+/// spelling and not the old one.
+fn case_change_done(from: &Path, to: &Path) -> bool {
+    let (Some(old), Some(new)) = (from.file_name(), to.file_name()) else {
+        return false;
+    };
+    if old == new
+        || from.parent() != to.parent()
+        || !old
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&new.to_string_lossy())
+    {
+        return false;
+    }
+    let Some(Ok(entries)) = to.parent().map(std::fs::read_dir) else {
+        return false;
+    };
+    let names: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.file_name())
+        .collect();
+    names.iter().any(|n| n == new) && !names.iter().any(|n| n == old)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A clip with no files: its `.comment.txt` is never there.
+    const NO_CLIP: &str = "/nonexistent/frename-recovery/clip.mp4";
+
     fn temp_dir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("frename-recovery-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        crate::test_support::fresh_dir(&format!("recovery-{name}"))
     }
 
     fn clip(dir: &Path) -> PathBuf {
@@ -541,6 +971,65 @@ mod tests {
         marker.color = MarkerColor::Red;
         snapshot.set_markers(Some(vec![marker]));
         Entry::new(path, &snapshot).expect("entry")
+    }
+
+    /// #656: an entry keeps a typed spelling that has not taken (only the spacing differs from
+    /// the name on disk), and a restore applies it; an entry without one reads as before.
+    #[test]
+    fn an_entry_keeps_and_restores_a_typed_spelling() {
+        let dir = temp_dir("typed-spelling");
+        let path = dir.join("Food. Goat. clip.mp4");
+        std::fs::write(&path, b"video").expect("clip");
+        let typed = FileSnapshot::parse("Food.Goat.clip.mp4");
+        let entry = Entry::new(&path, &typed).expect("entry");
+        assert!(entry.same_state_as(&typed));
+        assert!(
+            !entry.same_state_as(&FileSnapshot::parse("Food. Goat. clip.mp4")),
+            "the spelling on disk is another state"
+        );
+        // Written before the field existed: no spelling, the name on disk.
+        let mut json: serde_json::Value = serde_json::to_value(&entry).expect("json");
+        assert_eq!(json["spelling"], "Food.Goat.clip.mp4");
+        json.as_object_mut().expect("object").remove("spelling");
+        let old: Entry = serde_json::from_value(json).expect("an old entry reads");
+        assert_eq!(old.snapshot().file_name_to_save(), "Food. Goat. clip.mp4");
+
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry).expect("write");
+        match restore_all_in(&journal).as_slice() {
+            [Restored::Applied { path, .. }] => {
+                assert!(path.ends_with("Food.Goat.clip.mp4"), "{path:?}")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_entry_compares_with_a_snapshot_without_touching_the_file() {
+        let dir = temp_dir("same-state-as");
+        let path = clip(&dir);
+        let mut snapshot = FileSnapshot::parse("clip.mp4");
+        snapshot.set_tags(["pick", "wide"]);
+        snapshot.set_comment("A note".to_string());
+        let mut marker = Marker::new(5_000);
+        marker.name = "Lion".to_string();
+        snapshot.set_markers(Some(vec![marker]));
+        let entry = Entry::new(&path, &snapshot).expect("entry");
+        // The clip is gone: a comparison that looked at it would fail.
+        std::fs::remove_file(&path).expect("remove");
+        assert!(entry.same_state_as(&snapshot));
+
+        let mut other = snapshot.clone();
+        other.set_tags(["pick"]);
+        assert!(!entry.same_state_as(&other), "tags");
+        let mut other = snapshot.clone();
+        other.set_markers(None);
+        assert!(!entry.same_state_as(&other), "markers");
+        let mut other = snapshot.clone();
+        let mut renamed = other.markers().expect("markers").to_vec();
+        renamed[0].name = "Tiger".to_string();
+        other.set_markers(Some(renamed));
+        assert!(!entry.same_state_as(&other), "a marker's name");
     }
 
     #[test]
@@ -680,6 +1169,633 @@ mod tests {
         );
     }
 
+    /// #377: a run that stopped after the video was renamed and before its sidecars followed
+    /// has them moved at the next start, and forgets the intent.
+    #[test]
+    fn a_rename_cut_in_two_by_a_crash_is_finished_at_the_next_start() {
+        let dir = temp_dir("rename-cut");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        // The crash: the intent is written and the video renamed, nothing more.
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+
+        assert!(restore_all_in(&journal).is_empty());
+
+        assert_eq!(
+            std::fs::read_to_string(crate::comment::comment_path(&to)).expect("comment moved"),
+            "A note"
+        );
+        assert!(dir.join("pick.clip.srt").exists(), "the subtitles follow");
+        assert!(!crate::comment::comment_path(&from).exists());
+        assert!(!dir.join("clip.srt").exists());
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal))
+                .expect("dir")
+                .count(),
+            0,
+            "the intent is gone"
+        );
+    }
+
+    /// The journal entry made on the old name is applied to the clip under its new one, not
+    /// kept aside as "clip gone".
+    #[test]
+    fn an_entry_made_before_a_cut_rename_finds_its_clip() {
+        let dir = temp_dir("rename-cut-entry");
+        let from = clip(&dir);
+        // The name the entry wants, which the cut save gave the clip.
+        let to = dir.join("pick.wide.clip.mp4");
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&from)).expect("write");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+
+        match restore_all_in(&journal).as_slice() {
+            // Before #377 it was kept aside as `ClipGone`.
+            [Restored::Applied { path, .. }] => assert_eq!(path, &to),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// #642: the cut save gave the clip a name spelled another way than it builds now (a typed
+    /// `pick. wide. clip.mp4`, saved as typed): it is the name the entry wants, so it applies.
+    #[test]
+    fn an_entry_made_before_a_cut_rename_to_a_kept_spelling_finds_its_clip() {
+        let dir = temp_dir("rename-cut-entry-spelled");
+        let from = clip(&dir);
+        let to = dir.join("pick. wide. clip.mp4");
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&from)).expect("write");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+
+        match restore_all_in(&journal).as_slice() {
+            [Restored::Applied { path, .. }] => assert_eq!(path, &to),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The save renamed the clip after newer edits than the entry holds (a tag added within the
+    /// second before leaving it): the entry is kept aside, never renaming the clip back.
+    #[test]
+    fn an_entry_wanting_another_name_than_the_cut_save_is_kept_aside() {
+        let dir = temp_dir("rename-cut-entry-older");
+        let from = clip(&dir);
+        let to = dir.join("pick.wide.extra.clip.mp4");
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&from)).expect("write");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+
+        match restore_all_in(&journal).as_slice() {
+            [Restored::Kept {
+                clip,
+                why: KeptWhy::ClipChanged,
+                ..
+            }] => assert_eq!(clip, &to),
+            other => panic!("{other:?}"),
+        }
+        assert!(to.exists());
+    }
+
+    /// The cut save had put the comment into the video: an old comment text file left under the
+    /// old name is deleted, as the save would have, not moved over the newer comment.
+    #[test]
+    fn a_comment_file_the_cut_save_replaced_is_not_brought_back() {
+        let dir = temp_dir("rename-cut-comment-in-video");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "Old note").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        assert!(write_intent(&journal, &from, &to, true).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+
+        restore_all_in(&journal);
+
+        assert!(!crate::comment::comment_path(&to).exists());
+        assert!(!crate::comment::comment_path(&from).exists());
+        assert!(dir.join("pick.clip.srt").exists(), "the subtitles follow");
+    }
+
+    /// An intent whose rename never happened (the video still has its old name) moves nothing.
+    #[test]
+    fn an_intent_without_its_rename_moves_nothing() {
+        let dir = temp_dir("rename-not-started");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::write(renames_dir(&journal).join("y.json.tmp"), b"half").expect("temporary");
+
+        assert!(restore_all_in(&journal).is_empty());
+
+        assert!(from.exists() && !to.exists());
+        assert!(crate::comment::comment_path(&from).exists());
+        assert!(!crate::comment::comment_path(&to).exists());
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal))
+                .expect("dir")
+                .count(),
+            0
+        );
+    }
+
+    /// A comment already under the new name is never replaced by the one left behind.
+    #[test]
+    fn finishing_a_rename_never_replaces_a_comment() {
+        let dir = temp_dir("rename-cut-comment-taken");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "old").expect("comment");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+        std::fs::write(crate::comment::comment_path(&to), "new").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+
+        restore_all_in(&journal);
+
+        assert_eq!(
+            std::fs::read_to_string(crate::comment::comment_path(&to)).expect("comment"),
+            "new"
+        );
+        assert!(crate::comment::comment_path(&from).exists());
+        assert!(
+            dir.join("pick.clip.srt").exists(),
+            "the subtitles still follow"
+        );
+    }
+
+    /// With the comment kept in the video, the save writes it there before the rename, so the
+    /// clip changed since the entry was made: the save may hold newer edits than the entry, so
+    /// the entry is kept aside (as after a crash without a rename), never applied over them.
+    #[test]
+    fn an_entry_older_than_what_the_cut_save_wrote_is_kept_aside() {
+        let dir = temp_dir("rename-cut-xmp");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
+        let from = dir.join("clip.mov");
+        std::fs::copy(fixture, &from).expect("copy");
+        let journal = dir.join("recovery");
+        let mut snapshot = FileSnapshot::parse("clip.mov");
+        snapshot.set_tags(["pick"]);
+        snapshot.set_comment("A note written before the crash".to_string());
+        write_in(&journal, &Entry::new(&from, &snapshot).expect("entry")).expect("write");
+        // The save: the metadata into the video first, then the rename the crash cut.
+        let size_before = std::fs::metadata(&from).expect("clip").len();
+        crate::metadata::save_to_xmp(
+            &from,
+            &snapshot,
+            crate::metadata::MetadataStorage::default(),
+        );
+        assert_ne!(std::fs::metadata(&from).expect("clip").len(), size_before);
+        let to = dir.join("pick.clip.mov");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+
+        let reports = restore_all_in(&journal);
+        assert!(
+            matches!(
+                reports.as_slice(),
+                [Restored::Kept {
+                    why: KeptWhy::ClipChanged,
+                    ..
+                }]
+            ),
+            "{reports:?}"
+        );
+    }
+
+    /// The clip's folder cannot be reached (a drive not mounted yet): the intent waits for a
+    /// start that can reach it. A folder that is there but holds neither name drops it.
+    #[test]
+    fn a_rename_on_a_drive_not_mounted_waits() {
+        let root = temp_dir("rename-unmounted");
+        let dir = root.join("drive");
+        std::fs::create_dir_all(&dir).expect("drive");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = root.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::rename(&from, &to).expect("rename");
+        // "Unmount" it.
+        let away = root.join("away");
+        std::fs::rename(&dir, &away).expect("unmount");
+
+        restore_all_in(&journal);
+        let intents = || {
+            std::fs::read_dir(renames_dir(&journal))
+                .expect("dir")
+                .count()
+        };
+        assert_eq!(intents(), 1, "the intent is kept");
+
+        std::fs::rename(&away, &dir).expect("mount");
+        restore_all_in(&journal);
+        assert!(crate::comment::comment_path(&to).exists(), "finished later");
+        assert_eq!(intents(), 0);
+
+        // The clip deleted after the crash: nothing to wait for.
+        assert!(write_intent(&journal, &to, &dir.join("x.mp4"), false).is_some());
+        std::fs::remove_file(&to).expect("delete");
+        restore_all_in(&journal);
+        assert_eq!(intents(), 0);
+    }
+
+    /// Another file under the new name (the renamed clip went on to another name meanwhile and
+    /// another clip took this one) never gets the old name's sidecars.
+    #[test]
+    fn a_stale_intent_moves_nothing_onto_another_clip() {
+        let dir = temp_dir("rename-stale");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        assert!(write_intent(&journal, &from, &to, false).is_some());
+        std::fs::remove_file(&from).expect("gone");
+        std::fs::write(&to, b"another, longer clip").expect("another clip");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+
+        restore_all_in(&journal);
+
+        assert!(dir.join("clip.srt").exists());
+        assert!(!dir.join("pick.clip.srt").exists());
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal))
+                .expect("dir")
+                .count(),
+            0
+        );
+    }
+
+    /// A rename that only changes the case is done when the folder lists the new spelling and not
+    /// the old one; on Windows and macOS the old spelling still "exists" as the same file.
+    #[test]
+    fn a_case_change_is_done_when_the_folder_lists_only_the_new_spelling() {
+        let dir = temp_dir("rename-case");
+        let (old, new) = (dir.join("Clip.MOV"), dir.join("Clip.mov"));
+        std::fs::write(&new, b"video").expect("clip");
+        assert!(case_change_done(&old, &new));
+        assert!(!case_change_done(&dir.join("Other.MOV"), &new));
+        if std::fs::write(&old, b"another").is_ok()
+            && std::fs::read_dir(&dir).expect("dir").count() == 2
+        {
+            // A case-sensitive file system with both: two clips, not a rename.
+            assert!(!case_change_done(&old, &new));
+        }
+    }
+
+    /// #415: with the comment in the video, an old comment text file never reaches the new name,
+    /// even when the run stops right after the sidecars moved (before the save deletes it).
+    #[test]
+    fn a_comment_file_the_save_replaced_never_follows_the_clip() {
+        let dir = temp_dir("rename-comment-in-video");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "Old note").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+
+        rename_clip_in(&journal, &from, &to, true).expect("rename");
+
+        assert!(!crate::comment::comment_path(&to).exists());
+        assert!(!crate::comment::comment_path(&from).exists());
+        assert!(dir.join("pick.clip.srt").exists(), "the subtitles follow");
+    }
+
+    /// #622: a side file another program holds open sends everything back: the video and the
+    /// files that had moved are under the old name again, the rename is refused, and no intent
+    /// is left.
+    #[test]
+    fn a_held_side_file_sends_the_rename_back() {
+        let dir = temp_dir("rename-held");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        crate::tags::hold_on_this_thread(&dir.join("clip.srt"));
+
+        assert!(rename_clip_in(&journal, &from, &to, false).is_err());
+
+        assert!(from.exists() && !to.exists());
+        assert!(crate::comment::comment_path(&from).exists(), "moved back");
+        assert!(!crate::comment::comment_path(&to).exists());
+        assert!(dir.join("clip.srt").exists());
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal)).map_or(0, |d| d.count()),
+            0
+        );
+    }
+
+    /// #622: finishing an earlier rename at start keeps its intent while a side file is still
+    /// held, so a later start moves it.
+    #[test]
+    fn finishing_a_rename_waits_for_a_held_side_file() {
+        let dir = temp_dir("finish-held");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        let intent = write_intent(&journal, &from, &to, false).expect("intent");
+        std::fs::rename(&from, &to).expect("the video moved before a crash");
+        crate::tags::hold_on_this_thread(&dir.join("clip.srt"));
+
+        let renamed = finish_renames_in(&journal);
+        assert_eq!(renamed.len(), 1, "the journal follows the renamed video");
+        assert!(intent.exists(), "kept for the next start");
+        assert!(dir.join("clip.srt").exists());
+    }
+
+    /// #622: when the video cannot go back either, the files that followed stay with it under the
+    /// new name, only the held one waits under the old name, and the intent stays for the next
+    /// start.
+    #[test]
+    fn a_video_that_cannot_go_back_keeps_the_files_that_followed() {
+        let dir = temp_dir("rename-held-both");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        crate::tags::hold_on_this_thread(&dir.join("clip.srt"));
+        crate::tags::hold_on_this_thread(&to);
+
+        assert!(rename_clip_in(&journal, &from, &to, false).is_ok());
+
+        assert!(to.exists() && !from.exists());
+        assert!(crate::comment::comment_path(&to).exists(), "followed it");
+        assert!(dir.join("clip.srt").exists(), "the held one waits");
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal)).map_or(0, |d| d.count()),
+            1,
+            "the intent stays"
+        );
+    }
+
+    /// #622: a file that went along and cannot come back sends the video forward again to it, so
+    /// nothing is left alone under the new name; the intent stays for the held one.
+    #[test]
+    fn a_file_that_cannot_come_back_takes_the_video_forward_again() {
+        let dir = temp_dir("rename-held-back");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        crate::tags::hold_on_this_thread(&dir.join("clip.srt"));
+        crate::tags::hold_on_this_thread(&crate::comment::comment_path(&to));
+
+        assert!(rename_clip_in(&journal, &from, &to, false).is_ok());
+
+        assert!(to.exists() && !from.exists());
+        assert!(crate::comment::comment_path(&to).exists());
+        assert!(dir.join("clip.srt").exists(), "the held one waits");
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal)).map_or(0, |d| d.count()),
+            1
+        );
+    }
+
+    /// A whole rename moves the video and its sidecars and leaves no intent behind; a failed
+    /// one changes nothing and leaves none either.
+    #[test]
+    fn a_whole_rename_leaves_no_intent() {
+        let dir = temp_dir("rename-whole");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(crate::comment::comment_path(&from), "A note").expect("comment");
+
+        rename_clip_in(&journal, &from, &to, false).expect("rename");
+        assert!(to.exists() && crate::comment::comment_path(&to).exists());
+        assert!(!from.exists() && !crate::comment::comment_path(&from).exists());
+
+        assert!(rename_clip_in(
+            &journal,
+            &dir.join("missing.mp4"),
+            &dir.join("x.mp4"),
+            false
+        )
+        .is_err());
+        assert_eq!(
+            std::fs::read_dir(renames_dir(&journal))
+                .expect("dir")
+                .count(),
+            0
+        );
+    }
+
+    /// #647: a save of a typed name that only changes the spacing after the tags is saved only
+    /// when the clip reads back under that name; the old spelling keeps the journal's entry.
+    #[test]
+    fn a_spacing_only_rename_is_saved_only_under_the_new_spelling() {
+        let wanted = FileSnapshot::parse("Food.Goat.clip.mp4");
+        let old_name = FileSnapshot::parse("Food. Goat. clip.mp4");
+        assert!(!saved_what_was_wanted(&wanted, &old_name, false));
+        let renamed = FileSnapshot::parse("Food.Goat.clip.mp4");
+        assert!(saved_what_was_wanted(&wanted, &renamed, false));
+        // A clip nobody changed is saved under its own spelling.
+        let kept = FileSnapshot::parse("Food. Goat. clip.mp4");
+        assert!(saved_what_was_wanted(&kept, &old_name, false));
+        // A snapshot read without a name is taken as saved under it.
+        let mut nameless = FileSnapshot::parse("Food. Goat. clip.mp4");
+        nameless.set_initial_file_name("");
+        assert!(saved_under_wanted_name(&wanted, &nameless));
+    }
+
+    /// #440: the journal and the #425 note agree on what was saved: tidied spacing and control
+    /// characters are the comment saved, and a comment of only control characters that reads back
+    /// empty is not lost.
+    #[test]
+    fn a_tidied_comment_is_saved_for_the_journal_and_not_lost() {
+        let with = |comment: &str| {
+            let mut snapshot = FileSnapshot::parse("clip.mp4");
+            snapshot.set_comment(comment.to_string());
+            snapshot
+        };
+        let wanted = with("Note  \r\n\r\n\r\nAI: ctl\u{b}x");
+        let saved = with("Note\n\nAI: ctl x");
+        assert!(saved_what_was_wanted(&wanted, &saved, true));
+        assert!(!comment_or_points_not_saved(&wanted, &saved, false));
+        assert!(!comment_not_saved(
+            &with("\0 \u{1}"),
+            &with(""),
+            Path::new(NO_CLIP)
+        ));
+        assert!(saved_what_was_wanted(&with("\0 \u{1}"), &with(""), true));
+        assert!(comment_not_saved(
+            &with("Note"),
+            &with(""),
+            Path::new(NO_CLIP)
+        ));
+        assert!(!saved_what_was_wanted(&with("Note"), &with("Other"), true));
+    }
+
+    /// #448: points kept in the video are not compared for the journal (an in point at 0 s reads
+    /// back as none), points kept in the comment are.
+    #[test]
+    fn edge_points_kept_in_the_video_are_saved_for_the_journal() {
+        let mut wanted = FileSnapshot::parse("clip.mp4");
+        wanted.set_segment_start(Some(0.0));
+        wanted.set_segment_end(Some(5.0));
+        let mut read_back = FileSnapshot::parse("clip.mp4");
+        read_back.set_segment_end(Some(5.0));
+        assert!(saved_what_was_wanted(&wanted, &read_back, false));
+        assert!(!saved_what_was_wanted(&wanted, &read_back, true));
+    }
+
+    /// #442: a typed `In/Out:` line counts as saved when either the typed points or the set ones
+    /// read back, and is told when neither did (a read-only comment file kept the old ones).
+    #[test]
+    fn typed_points_are_told_only_when_they_did_not_read_back() {
+        let mut typed_saved = FileSnapshot::parse("clip.mp4");
+        typed_saved.set_comment("Note".to_string());
+        typed_saved.set_segment_start(Some(1.0));
+        let mut typed_wanted = typed_saved.clone();
+        typed_wanted.set_comment("Note\nIn/Out: 00:00:01.000 – end".to_string());
+        assert!(!comment_or_points_not_saved(
+            &typed_wanted,
+            &typed_saved,
+            true
+        ));
+        let mut old = FileSnapshot::parse("clip.mp4");
+        old.set_comment("Note".to_string());
+        assert!(comment_or_points_not_saved(&typed_wanted, &old, true));
+    }
+
+    /// #441: a NUL the video stored as a space counts as saved, so the journal entry goes.
+    #[test]
+    fn a_nul_stored_as_a_space_is_saved() {
+        let with = |comment: &str| {
+            let mut snapshot = FileSnapshot::parse("clip.mp4");
+            snapshot.set_comment(comment.to_string());
+            snapshot
+        };
+        assert!(saved_what_was_wanted(&with("a\0b"), &with("a b"), true));
+        assert!(saved_what_was_wanted(&with("abc\0"), &with("abc"), true));
+        assert!(!saved_what_was_wanted(&with("a\0b"), &with("ab"), true));
+    }
+
+    /// #416: only a comment the editor wrote that reads back empty is lost; one still loading,
+    /// only whitespace, or only an `In/Out:` line (read back as the points) is not.
+    #[test]
+    fn a_lost_comment_is_one_that_had_text_and_reads_back_empty() {
+        let with = |comment: &str| {
+            let mut snapshot = FileSnapshot::parse("clip.mp4");
+            snapshot.set_comment(comment.to_string());
+            snapshot
+        };
+        let empty = with("");
+        assert!(comment_not_saved(
+            &with("A note"),
+            &empty,
+            Path::new(NO_CLIP)
+        ));
+        assert!(!comment_not_saved(
+            &with("A note"),
+            &with("A note"),
+            Path::new(NO_CLIP)
+        ));
+        assert!(!comment_not_saved(
+            &with("  \n "),
+            &empty,
+            Path::new(NO_CLIP)
+        ));
+        assert!(!comment_not_saved(
+            &with("In/Out: 00:00:00.050 – end"),
+            &empty,
+            Path::new(NO_CLIP)
+        ));
+        let mut loading = with("A note");
+        loading.set_comment_loading(true);
+        assert!(!comment_not_saved(&loading, &empty, Path::new(NO_CLIP)));
+        assert!(!comment_not_saved(
+            &with("A note"),
+            &loading,
+            Path::new(NO_CLIP)
+        ));
+    }
+
+    /// #425: a comment or in/out points that read back other than wanted (the old ones a
+    /// read-only `.comment.txt` kept) are told; what a save tidies (line endings, spaces at line
+    /// ends, extra blank lines), a comment whose `In/Out:` line read back as the points, points
+    /// kept in the video, and a comment not read yet are not.
+    #[test]
+    fn a_comment_or_points_read_back_other_than_wanted_are_told() {
+        let with = |comment: &str| {
+            let mut snapshot = FileSnapshot::parse("clip.mp4");
+            snapshot.set_comment(comment.to_string());
+            snapshot
+        };
+        assert!(comment_or_points_not_saved(
+            &with("New note"),
+            &with("Old note"),
+            true
+        ));
+        assert!(comment_or_points_not_saved(
+            &with("New note"),
+            &with("Old note"),
+            false
+        ));
+        assert!(!comment_or_points_not_saved(
+            &with("A note  \r\n\r\n\r\nAI: A walk.\r\n"),
+            &with("A note\n\nAI: A walk."),
+            true
+        ));
+        assert!(
+            !comment_or_points_not_saved(&with("ctl\u{b}x\u{c}y"), &with("ctl x y"), false),
+            "the video stores control characters as spaces"
+        );
+        let mut points = with("A note");
+        points.set_segment_start(Some(1.0));
+        points.set_segment_end(Some(4.0));
+        assert!(comment_or_points_not_saved(&points, &with("A note"), true));
+        assert!(!comment_or_points_not_saved(&points, &points.clone(), true));
+        assert!(
+            !comment_or_points_not_saved(&points, &with("A note"), false),
+            "points kept in the video may read back other than set"
+        );
+        let mut read_back = with("A note");
+        read_back.set_segment_start(Some(0.05));
+        assert!(!comment_or_points_not_saved(
+            &with("A note\nIn/Out: 00:00:00.050 – end"),
+            &read_back,
+            true
+        ));
+        let mut typed_and_set = with("A note\nIn/Out: 00:00:00.050 – end");
+        typed_and_set.set_segment_start(Some(2.0));
+        assert!(
+            !comment_or_points_not_saved(&typed_and_set, &read_back, true),
+            "typed points are the save's to choose"
+        );
+        assert!(
+            comment_or_points_not_saved(
+                &with("Note\nIn/Out: 00:00:01.000 – end"),
+                &with("Note"),
+                true
+            ),
+            "a typed line the read-only file did not take"
+        );
+        let mut loading = with("New note");
+        loading.set_comment_loading(true);
+        assert!(!comment_or_points_not_saved(
+            &loading,
+            &with("Old note"),
+            true
+        ));
+        assert!(!comment_or_points_not_saved(
+            &with("Old note"),
+            &loading,
+            true
+        ));
+    }
+
     #[test]
     fn only_one_instance_holds_the_journal() {
         let dir = temp_dir("lock");
@@ -717,6 +1833,70 @@ mod tests {
         assert!(!journal.join("x.json.tmp").exists());
     }
 
+    /// Where the child of the kill test finds its clip and journal folder (set by the parent).
+    const KILL_DIR: &str = "FRENAME_RECOVERY_KILL_TEST_DIR";
+
+    /// The child of `a_process_killed_while_editing_loses_nothing_the_journal_held`: it journals
+    /// two states of a clip, starts a third write and dies with `abort` in the middle of it, as
+    /// a kill or a crash would. Without the variable (a normal test run) it does nothing.
+    #[test]
+    fn kill_test_child() {
+        let Some(dir) = std::env::var_os(KILL_DIR).map(PathBuf::from) else {
+            return;
+        };
+        let path = dir.join("clip.mp4");
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&path)).expect("first write");
+        let mut snapshot = FileSnapshot::parse("clip.mp4");
+        snapshot.set_tags(["pick", "wide", "late"]);
+        write_in(&journal, &Entry::new(&path, &snapshot).expect("entry")).expect("second write");
+        // The third write is cut short: only its temporary file exists.
+        std::fs::write(
+            entry_file(&journal, &path).with_extension("json.tmp"),
+            b"{\"ver",
+        )
+        .expect("temporary");
+        std::process::abort();
+    }
+
+    #[test]
+    fn a_process_killed_while_editing_loses_nothing_the_journal_held() {
+        let dir = temp_dir("killed");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "recovery::tests::kill_test_child",
+                "--test-threads=1",
+            ])
+            .env(KILL_DIR, &dir)
+            .status()
+            .expect("the child starts");
+        assert!(
+            !status.success(),
+            "the child died instead of ending: {status:?}"
+        );
+        assert!(
+            entry_file(&journal, &path).exists(),
+            "the entry written before the kill is on disk"
+        );
+        match restore_all_in(&journal).as_slice() {
+            [Restored::Applied { summary, .. }] => {
+                assert_eq!(summary.tags, 3, "the last whole entry, not the first");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            std::fs::read_dir(&journal).expect("journal").all(|e| e
+                .expect("entry")
+                .path()
+                .extension()
+                .is_none_or(|x| x != "tmp")),
+            "the cut-short write left nothing behind"
+        );
+    }
+
     fn rand_suffix() -> u128 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -728,25 +1908,25 @@ mod tests {
         let mut wanted = FileSnapshot::parse("pick.clip.mp4");
         wanted.set_comment("A note".to_string());
         wanted.set_segment_start(Some(1.5));
-        assert!(saved_what_was_wanted(&wanted, &wanted.clone()));
+        assert!(saved_what_was_wanted(&wanted, &wanted.clone(), true));
         let mut no_comment = wanted.clone();
         no_comment.set_comment(String::new());
         assert!(
-            !saved_what_was_wanted(&wanted, &no_comment),
+            !saved_what_was_wanted(&wanted, &no_comment, true),
             "the comment did not get written"
         );
         let mut no_point = wanted.clone();
         no_point.set_segment_start(None);
         assert!(
-            !saved_what_was_wanted(&wanted, &no_point),
+            !saved_what_was_wanted(&wanted, &no_point, true),
             "the in point did not get written"
         );
         let mut milliseconds = wanted.clone();
         milliseconds.set_segment_start(Some(1.5004));
-        assert!(saved_what_was_wanted(&wanted, &milliseconds));
+        assert!(saved_what_was_wanted(&wanted, &milliseconds, true));
         let other_name = FileSnapshot::parse("clip.mp4");
         assert!(
-            !saved_what_was_wanted(&wanted, &other_name),
+            !saved_what_was_wanted(&wanted, &other_name, true),
             "the tag did not get written"
         );
     }

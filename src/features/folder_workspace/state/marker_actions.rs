@@ -21,6 +21,11 @@ use crate::features::media_viewer::{self, video};
 /// while playing goes on to the one before instead of back to the same one.
 const PREVIOUS_SLACK_MS: u64 = 750;
 
+/// Said when markers could not be written into the video, or into a comment inside it.
+pub(super) fn markers_not_saved() -> String {
+    fl!("markers-not-saved-notice")
+}
+
 impl FolderWorkspace {
     /// Apply a marker key or marker list message; `position_ms` is the playhead. Markers kept in
     /// a comment file are in it when this returns.
@@ -50,12 +55,13 @@ impl FolderWorkspace {
         if frename_core::marker_storage() != frename_core::MarkerStorage::Comment {
             return Task::none();
         }
-        let (Some(file), Some(markers)) =
-            (self.file_workspace.file(), self.file_workspace.markers())
-        else {
+        let (Some(id), Some(path), Some(markers)) = (
+            self.file_workspace.file().map(|f| f.id()),
+            self.open_clip_path(),
+            self.file_workspace.markers(),
+        ) else {
             return Task::none();
         };
-        let (id, path) = (file.id(), file.file_path().to_path_buf());
         let untouched = self
             .markers_in_video
             .get(&id)
@@ -69,14 +75,28 @@ impl FolderWorkspace {
             Ok(false) => Task::none(),
             Err(e) => {
                 log::warn!("markers of {path:?} not written into the comment file: {e}");
-                // Said once, not at every edit that fails the same way.
-                let first = self.unsaved_markers.insert(id, markers.to_vec()).is_none();
-                if first {
-                    Self::notice("Markers not saved: the comment file is read-only or in use")
-                } else {
-                    Task::none()
-                }
+                self.keep_unsaved_markers(
+                    id,
+                    markers.to_vec(),
+                    &fl!("markers-comment-not-saved-notice"),
+                )
             }
+        }
+    }
+
+    /// Keep the markers of the file `id` that could not be written: the file is marked in the
+    /// list, the clip shows them when it opens again, and its next save writes them. `text` is
+    /// said once, not at every save or edit that fails the same way.
+    pub(super) fn keep_unsaved_markers(
+        &mut self,
+        id: FileId,
+        markers: Vec<Marker>,
+        text: &str,
+    ) -> Task<Message> {
+        if self.unsaved_markers.insert(id, markers).is_none() {
+            Self::notice(text)
+        } else {
+            Task::none()
         }
     }
 
@@ -105,18 +125,32 @@ impl FolderWorkspace {
         let Some(edit) = self.markers.edit() else {
             return;
         };
-        let (guid, original) = (edit.guid.clone(), edit.original_name.clone());
+        let (guid, original, was_ai) = (
+            edit.guid.clone(),
+            edit.original_name.clone(),
+            edit.original_ai,
+        );
         let now = self
             .file_workspace
             .tag_list()
             .marker(&guid)
             .map(|m| m.name.clone());
-        if let Some(new) = now.filter(|name| *name != original) {
-            self.history.push(Box::new(SetMarkerNameCommand {
-                guid,
-                old: original,
-                new,
-            }));
+        match now {
+            Some(new) if new != original => {
+                self.history.push(Box::new(SetMarkerNameCommand {
+                    guid,
+                    old: original,
+                    new,
+                    was_ai,
+                }));
+            }
+            // Typed back to what it was: the marker is as it was, the AI's if it was.
+            Some(_) => {
+                self.file_workspace
+                    .tag_list_mut()
+                    .update_marker(&guid, |m| m.ai = was_ai);
+            }
+            None => {}
         }
         self.markers.close();
     }
@@ -126,7 +160,10 @@ impl FolderWorkspace {
         if self.file_workspace.file().is_none() {
             return Task::none();
         }
-        if !matches!(msg, M::Add | M::KeyDown | M::KeyUp | M::Scrolled(..)) {
+        if !matches!(
+            msg,
+            M::Add | M::KeyDown | M::KeyUp | M::Scrolled(..) | M::RowHeight(..)
+        ) {
             self.markers.forget_added();
         }
         match msg {
@@ -149,7 +186,13 @@ impl FolderWorkspace {
             M::DeleteAtPlayhead => self.delete_marker_at(position_ms),
             M::Previous => self.jump_to_marker(position_ms, false),
             M::Next => self.jump_to_marker(position_ms, true),
-            M::JumpTo(ms) => seek_exact(ms),
+            M::JumpTo(ms) => {
+                if let Some(markers) = self.file_workspace.markers() {
+                    self.markers
+                        .clicked(markers::view::passed_index(markers, ms));
+                }
+                seek_exact(ms)
+            }
             M::Open(guid) => self.open_marker_row(guid),
             M::Close => {
                 self.close_marker_row();
@@ -158,9 +201,10 @@ impl FolderWorkspace {
             M::NameAction(action) => {
                 // A name is one line: the field wraps it, `Enter` closes the row.
                 if let Some((guid, name)) = self.markers.edit_name(action) {
+                    // The editor's name now: the marker is theirs.
                     self.file_workspace
                         .tag_list_mut()
-                        .update_marker(&guid, |m| m.name = name);
+                        .edit_marker(&guid, |m| m.name = name);
                 }
                 Task::none()
             }
@@ -170,22 +214,23 @@ impl FolderWorkspace {
             }
             M::SetColor(guid, color) => {
                 self.markers.close_color_picker();
-                let Some(old) = self
+                let Some((old, was_ai)) = self
                     .file_workspace
                     .tag_list()
                     .marker(&guid)
-                    .map(|m| m.color)
+                    .map(|m| (m.color, m.ai))
                 else {
                     return Task::none();
                 };
                 if old != color {
                     self.file_workspace
                         .tag_list_mut()
-                        .update_marker(&guid, |m| m.color = color);
+                        .edit_marker(&guid, |m| m.color = color);
                     self.history.push(Box::new(SetMarkerColorCommand {
                         guid,
                         old,
                         new: color,
+                        was_ai,
                     }));
                 }
                 Task::none()
@@ -194,7 +239,31 @@ impl FolderWorkspace {
                 self.delete_marker(&guid);
                 Task::none()
             }
+            M::Describe(guid) => self.describe_marker(&guid),
+            M::DescribeAtPlayhead => self.describe_marker_at(position_ms),
+            M::DescribeUnnamed => self.describe_unnamed_markers(false),
+            M::ConfirmDescribeUnnamed => self.describe_unnamed_markers(true),
+            M::CancelDescribeUnnamed => {
+                self.markers.set_describe_all_asked(None);
+                Task::none()
+            }
+            M::StopDescribing(guid) => {
+                // The slot of a stopped request frees when its answer is back, not before.
+                self.markers.stop_describing(&guid);
+                Task::none()
+            }
+            M::StopDescribingAll => {
+                self.markers.stop_all_describing();
+                Task::none()
+            }
+            M::CopyText => self.copy_markers_text(),
+            M::ExportText => self.export_markers_text(),
+            M::RowHeight(index, height) => {
+                self.markers.set_row_height(index, height);
+                Task::none()
+            }
             M::Scrolled(y, viewport) => {
+                self.markers.set_viewport(viewport);
                 // The list was just put back (fullscreen): keep the lit marker in view.
                 if !self.markers.set_scroll_y(y) || !self.media_viewer.marker_list_shown() {
                     return Task::none();
@@ -206,7 +275,12 @@ impl FolderWorkspace {
                     return Task::none();
                 };
                 let passed = markers::view::passed_index(markers, position_ms);
-                match markers::view::offset_showing_lit(markers, passed, y, viewport) {
+                match markers::view::offset_showing_lit(
+                    self.markers.row_heights(),
+                    passed,
+                    y,
+                    viewport,
+                ) {
                     Some(wanted) => scroll_marker_list_to(wanted),
                     None => Task::none(),
                 }
@@ -216,8 +290,11 @@ impl FolderWorkspace {
 
     /// `F2` / `📍`: add a marker at the playhead; or open the row of the marker it just added
     /// (`F2 F2`) or of the one under the playhead, to name it. With a row open, close it and
-    /// add without opening, so the next moment can be caught while typing. With `held` (the
-    /// key, not the button), a marker it adds grows into a range until `F2` comes up.
+    /// add without opening, so the next moment can be caught while typing; but right after `F2`
+    /// opened the row of the marker under the playhead, `F2` on that marker keeps it open
+    /// (`F2 F2` on a marker names it, and the keys typed next must not go to the tag search,
+    /// #303). With `held` (the key, not the button), a marker it adds grows into a range until
+    /// `F2` comes up.
     fn add_marker_key(&mut self, position_ms: u64, held: bool) -> Task<Message> {
         let Some(markers) = self.file_workspace.markers() else {
             // The list says the file cannot hold markers: a key press never does nothing.
@@ -225,6 +302,18 @@ impl FolderWorkspace {
         };
         let near = nearest(markers, position_ms).map(|m| m.guid.clone());
         if self.markers.is_editing() {
+            // Kept open only while the playhead is still on the marker of the open row: moved
+            // on, `F2` catches the next moment as before.
+            // The field takes the keys again: a click on 📍 took them away from it.
+            let open = self.markers.edit().map(|edit| edit.guid.clone());
+            if open.is_some()
+                && near.as_ref() == Some(&open)
+                && self.markers.take_recently_opened() == open
+            {
+                return operation::focus(iced::widget::Id::new(
+                    markers::view::MARKER_NAME_INPUT_ID,
+                ));
+            }
             self.close_marker_row();
             return match near {
                 Some(_) => Task::none(),
@@ -237,10 +326,14 @@ impl FolderWorkspace {
             }
         }
         match near {
-            Some(Some(guid)) => self.open_marker_row(guid),
+            Some(Some(guid)) => {
+                let task = self.open_marker_row(guid.clone());
+                self.markers.opened_by_key(guid);
+                task
+            }
             Some(None) => Task::batch([
                 self.show_marker_list(),
-                Self::notice("That marker is read-only"),
+                Self::notice(&fl!("markers-read-only-notice")),
             ]),
             None => self.add_marker(position_ms, true, held),
         }
@@ -249,6 +342,7 @@ impl FolderWorkspace {
     /// Add a point marker at `position_ms`. One undo step, which takes the marker as it is
     /// when undone, so a range a held `F2` drew goes back and forth whole.
     fn add_marker(&mut self, position_ms: u64, remember: bool, held: bool) -> Task<Message> {
+        self.end_comment_session();
         let marker = Marker::new(position_ms);
         let guid = marker.guid.clone().unwrap_or_default();
         self.file_workspace
@@ -299,33 +393,37 @@ impl FolderWorkspace {
     /// A range's ends were dragged on the bar, or `Alt`+click made it a point: one undo step.
     /// Ends closer than [`markers::MIN_RANGE_MS`] make a point at the start.
     fn set_marker_span(&mut self, guid: &str, start_ms: u64, end_ms: u64) {
+        self.end_comment_session();
         let (start_ms, end_ms) = (start_ms.min(end_ms), start_ms.max(end_ms));
         let Some(old) = self
             .file_workspace
             .tag_list()
             .marker(guid)
             .filter(|m| m.is_editable())
-            .map(|m| (m.start_ms, m.duration_ms))
+            .map(|m| ((m.start_ms, m.duration_ms), m.ai))
         else {
             return;
         };
+        let (old, was_ai) = old;
         let new = (start_ms, at_least_a_range(end_ms - start_ms));
         if old == new {
             return;
         }
         self.file_workspace
             .tag_list_mut()
-            .update_marker(guid, |m| (m.start_ms, m.duration_ms) = new);
+            .edit_marker(guid, |m| (m.start_ms, m.duration_ms) = new);
         self.history.push(Box::new(SetMarkerSpanCommand {
             guid: guid.to_string(),
             old,
             new,
+            was_ai,
         }));
     }
 
     /// `Alt`+drag on the bar drew a range: add it as one undo step. A drag too short to be a
     /// range adds a point.
     fn add_range(&mut self, start_ms: u64, end_ms: u64) -> Task<Message> {
+        self.end_comment_session();
         if self.file_workspace.markers().is_none() {
             return self.show_marker_list();
         }
@@ -352,18 +450,20 @@ impl FolderWorkspace {
         match near {
             Some(Some(guid)) => {
                 self.delete_marker(&guid);
-                Self::notice("Marker deleted")
+                Self::notice(&fl!("markers-deleted-notice"))
             }
             // Read-only: another tool wrote it without a GUID, so it could not be found again.
-            Some(None) => Self::notice("That marker is read-only"),
-            None => Self::notice("No marker here"),
+            Some(None) => Self::notice(&fl!("markers-read-only-notice")),
+            None => Self::notice(&fl!("markers-no-marker-notice")),
         }
     }
 
     fn delete_marker(&mut self, guid: &str) {
+        self.end_comment_session();
         if self.markers.edit().is_some_and(|e| e.guid == guid) {
             self.close_marker_row();
         }
+        self.markers.stop_describing(guid);
         if let Some(marker) = self.file_workspace.tag_list_mut().remove_marker(guid) {
             self.history.push(Box::new(DeleteMarkerCommand { marker }));
         }
@@ -389,7 +489,7 @@ impl FolderWorkspace {
 
     /// Show the marker list, in this update: a focus or scroll task started with it must find
     /// the list already there, which a `Task::done` would only show after them.
-    fn show_marker_list(&mut self) -> Task<Message> {
+    pub(super) fn show_marker_list(&mut self) -> Task<Message> {
         self.media_viewer
             .update(media_viewer::Message::Video(video::Message::ShowMarkerList))
             .map(Message::MediaViewer)
@@ -409,14 +509,32 @@ impl FolderWorkspace {
             return Task::none();
         };
         let current = markers[index].name.clone();
-        self.markers.open(guid, &current);
+        let ai = markers[index].ai;
+        self.markers.open(guid, &current, ai);
         let name = iced::widget::Id::new(markers::view::MARKER_NAME_INPUT_ID);
-        let offset = markers::view::row_offset(markers, index.saturating_sub(1));
-        Task::batch([
-            self.show_marker_list(),
-            scroll_marker_list_to(offset),
-            operation::focus(name),
-        ])
+        // A click on a row in view does not scroll the list (§13.2); a row out of view (opened by
+        // key) is brought in with a row of context above it.
+        let fallback =
+            markers::view::row_offset(self.markers.row_heights(), index.saturating_sub(1));
+        let (offset, viewport) = (self.markers.scroll_y(), self.markers.viewport());
+        let wanted = if viewport > 0.0 {
+            crate::ui::scroll::keep_row_in_view(
+                offset,
+                viewport,
+                markers::view::row_offset(self.markers.row_heights(), index),
+                markers::view::row_offset(self.markers.row_heights(), index + 1)
+                    - crate::ui::tokens::SPACE_XXS,
+                fallback,
+            )
+        } else {
+            fallback
+        };
+        let scroll = if wanted == offset && viewport > 0.0 {
+            Task::none()
+        } else {
+            scroll_marker_list_to(wanted)
+        };
+        Task::batch([self.show_marker_list(), scroll, operation::focus(name)])
     }
 
     /// Keep the last marker passed by the playhead in view while the marker
@@ -427,7 +545,7 @@ impl FolderWorkspace {
             self.markers.follow(None);
             return Task::none();
         }
-        if self.markers.is_editing() {
+        if self.markers.is_editing() || self.side_search.is_filtering() {
             return Task::none();
         }
         let (Some(markers), Some(position_ms)) = (
@@ -441,7 +559,7 @@ impl FolderWorkspace {
             return Task::none();
         }
         scroll_marker_list_to(markers::view::row_offset(
-            markers,
+            self.markers.row_heights(),
             passed.unwrap_or(0).saturating_sub(1),
         ))
     }
@@ -478,7 +596,20 @@ impl FolderWorkspace {
         path: &Path,
         markers: &[Marker],
     ) -> Task<Message> {
-        match FileTagger::save_markers(path, markers, &self.known_marker_guids) {
+        let result = FileTagger::save_markers(path, markers, &self.known_marker_guids);
+        self.markers_written(id, path, markers, result)
+    }
+
+    /// What a write of the markers of the file `id` came to. A failed one says so once, not at
+    /// every save.
+    pub(super) fn markers_written(
+        &mut self,
+        id: FileId,
+        path: &Path,
+        markers: &[Marker],
+        result: Result<(), MarkersError>,
+    ) -> Task<Message> {
+        match result {
             Ok(()) => {
                 self.known_marker_guids
                     .extend(markers.iter().filter_map(|m| m.guid.clone()));
@@ -491,15 +622,83 @@ impl FolderWorkspace {
             }
             Err(MarkersError::WriteFailed(reason)) => {
                 log::warn!("markers of {path:?} not saved, kept for the next save: {reason}");
-                self.unsaved_markers.insert(id, markers.to_vec());
-                Self::notice("Markers not saved: the file is read-only or in use")
+                self.keep_unsaved_markers(id, markers.to_vec(), &markers_not_saved())
             }
         }
+    }
+
+    /// Put the open clip's markers on the clipboard as text.
+    fn copy_markers_text(&mut self) -> Task<Message> {
+        let text = match self.file_workspace.markers() {
+            Some(markers) if !markers.is_empty() => {
+                frename_core::native_line_breaks(&frename_core::markers_text(markers))
+            }
+            _ => return Task::none(),
+        };
+        match self.set_clipboard_text(text) {
+            Ok(()) => Self::notice(&fl!("file-menu-copied")),
+            Err(e) => {
+                log::warn!("could not copy the markers to the clipboard: {e}");
+                Self::notice(&fl!("file-menu-not-copied"))
+            }
+        }
+    }
+
+    /// Ask where to save the open clip's markers as text (`clip.markers.txt` next to the video
+    /// to begin with), then write them there.
+    fn export_markers_text(&mut self) -> Task<Message> {
+        let (Some(path), Some(markers)) = (self.open_clip_path(), self.file_workspace.markers())
+        else {
+            return Task::none();
+        };
+        if markers.is_empty() {
+            return Task::none();
+        }
+        let markers = markers.to_vec();
+        let suggested = frename_core::markers_text_path(&path);
+        Task::perform(
+            async move {
+                let mut dialog = rfd::AsyncFileDialog::new()
+                    .add_filter(fl!("markers-export-file-type"), &["txt"])
+                    .set_title(fl!("markers-export"));
+                if let Some(folder) = suggested.parent() {
+                    dialog = dialog.set_directory(folder);
+                }
+                if let Some(name) = suggested.file_name() {
+                    dialog = dialog.set_file_name(name.to_string_lossy());
+                }
+                let Some(target) = dialog.save_file().await else {
+                    return Message::Noop;
+                };
+                let target = target.path().to_path_buf();
+                match frename_core::write_markers_text(&target, &markers) {
+                    Ok(()) => Self::notice_message(&fl!(
+                        "markers-exported",
+                        name = target
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    )),
+                    Err(e) => {
+                        log::warn!("markers not written to {target:?}: {e}");
+                        Self::notice_message(&fl!("markers-not-exported"))
+                    }
+                }
+            },
+            |message| message,
+        )
     }
 
     /// Show a short note over the video's picture.
     pub(super) fn notice(text: &str) -> Task<Message> {
         Task::done(Self::notice_message(text))
+    }
+
+    /// Show a note that must be read, not glanced at, over the video's picture: it stays long.
+    pub(super) fn long_notice(text: String) -> Task<Message> {
+        Task::done(Message::MediaViewer(media_viewer::Message::Video(
+            video::Message::ShowLongNotice(text),
+        )))
     }
 
     /// The message that shows a short note over the video's picture, for a task's outcome.

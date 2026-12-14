@@ -280,8 +280,9 @@ the first look. Read it before any UI change.
   it; a link is only a side trip. Say a fact once: a notice and a row never both say it (the
   batch hint repeated the plan's time, with an unfilled `{ $duration }`).
 - **Narrow places put the label above the control** (`layout::stacked_row`): batch pages are
-  always under 440 px, so their option rows are stacked (`batch::page::option_row`); a label
-  column there left a wide empty gap.
+  mostly under 440 px, so their option rows are always stacked (`batch::page::option_row`); a
+  label column there left a wide empty gap. A batch page under 440 also stacks its button bar
+  (`layout::button_bar_stacked`, #545).
 - **Every string in en and ru**, in the feature's `##` section of both `.ftl` files. A Russian
   plural uses exactly `one`/`few`/`many` (the i18n test checks CLDR categories).
 - **Remove what nothing uses** (clippy runs with `-D warnings`): no speculative tokens or
@@ -315,18 +316,26 @@ the first look. Read it before any UI change.
 - **Overlays escape their parent.** A custom widget's overlay (the marker label) draws outside
   the widget's bounds, over its neighbours: reserve room for it inside the widget
   (`MARKER_LABEL_LANE`) instead of letting it cover the subtitle strip.
+- **Z-levels.** Overlays (tooltips, the marker label) share one renderer layer, in which text is
+  drawn over every box: an overlay that must be above another one goes through
+  `ui::z::layered(widget, Z::…)` (tooltips and `tooltip::drag_preview` already do), and a
+  custom overlay draws in its own `renderer.with_layer(…)` with `index()` from `Z`. Stack layers
+  over the window (menus, fullscreen) wrap their outside in `opaque(…)` so the widgets under them
+  get no hover. See design §13.3.2.
 - **Popups:** there is no menu widget. A popup is an open flag in the feature's state, a
   `stack!` layer with `ui::menu::menu` at its anchor, and a full-size transparent `mouse_area`
   under it that closes it on a click beside it (see `folder::filter`, the video pane's More).
 - **Text width:** iced cannot measure text or cut it with "…". Mono text has a fixed advance
-  (`MONO_CHAR_WIDTH`), so a file name is cut exactly; other text is estimated
-  (`BODY_CHAR_WIDTH`, `CHIP_MINI_CHAR_WIDTH`). Use a realistic estimate to fit things into a row
+  (`MONO_CHAR_WIDTH`) for what JetBrains Mono has and one em for what it lacks (CJK), so a file
+  name is cut exactly (`ui::text::fit_mono`, #538); a single line of body or
+  caption text is cut with `ui::text::fit_body` / `fit_caption`, which measure the bundled Inter
+  (#391, #399). Elsewhere other text is estimated (`BODY_CHAR_WIDTH`, `CHIP_MINI_CHAR_WIDTH`). Use a realistic estimate to fit things into a row
   (a generous one hid chips that fitted), a generous one to size columns.
 - **Nothing draws past its background.** iced does not clip by default: text with
   `Wrapping::None` runs on past its row. Rows, nav items and menu items clip their content
   (`list::row_item`, `layout::nav_item_with`, `menu::item` do it), and a single line in a row is cut
-  with `ui::text::fit` (by `CAPTION_CHAR_WIDTH`, `MONO_CHAR_WIDTH`…) so it ends in "…" instead of
-  being sliced. A new container with a fill or an edge and text inside gets `.clip(true)`.
+  with `ui::text::fit_body` / `fit_caption` (Inter) or `ui::text::fit_mono` (mono) so it ends in "…"
+  instead of being sliced. A new container with a fill or an edge and text inside gets `.clip(true)`.
 - **Long words do not wrap** with the default `Wrapping::Word`: a file name has no spaces and runs
   past a tooltip or a table cell. Text that may be a file name wraps with `Wrapping::WordOrGlyph`
   (`text::tooltip` does it for every tooltip; the failed-files table for its names).

@@ -52,6 +52,7 @@ macro_rules! icons {
 
 icons! {
     ArrowDown => "arrow-down.svg",
+    ArrowRight => "arrow-right.svg",
     ArrowUp => "arrow-up.svg",
     Camera => "camera.svg",
     Captions => "captions.svg",
@@ -91,6 +92,7 @@ icons! {
     Maximize => "maximize-2.svg",
     MessageSquareText => "message-square-text.svg",
     Minimize => "minimize-2.svg",
+    Minus => "minus.svg",
     Pause => "pause.svg",
     Pencil => "pencil.svg",
     PencilLine => "pencil-line.svg",
@@ -105,8 +107,11 @@ icons! {
     SearchX => "search-x.svg",
     Settings => "settings.svg",
     Sparkles => "sparkles.svg",
+    Square => "square.svg",
     Star => "star.svg",
     StarFilled => "star-filled.svg",
+    StepBack => "step-back.svg",
+    StepForward => "step-forward.svg",
     Tag => "tag.svg",
     TextCursorInput => "text-cursor-input.svg",
     Trash => "trash.svg",

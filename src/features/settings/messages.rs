@@ -4,9 +4,12 @@ use std::path::PathBuf;
 
 use clipscribe::Model;
 use frename_core::ai::key::{ApiKey, KeyState};
-use frename_core::ai::SummaryLanguage;
-use frename_core::{CommentStorage, CueLength, InOutStorage, MarkerStorage};
+use frename_core::ai::{MomentsMode, SummaryLanguage};
+use frename_core::{
+    CommentStorage, CueLength, InOutStorage, MarkerStorage, SubtitleSize, TimecodeStyle,
+};
 
+use super::focus::Press;
 use super::Page;
 use crate::features::batch::Operation;
 use crate::features::updates;
@@ -25,10 +28,24 @@ pub enum Message {
     /// Esc in the window: cancels an inline confirmation or key replacement first, else closes
     /// the window. Handled by the app.
     Escape,
-    /// The UI language code (`en`, `ru`); empty follows the OS language.
+    /// Tab / Shift+Tab: keyboard focus to the next / previous control of the page (#167).
+    /// Handled by the app, which knows whether a batch job holds a button back.
+    FocusNext,
+    FocusPrevious,
+    /// Space or Enter outside a text field: press the focused control. Handled by the app.
+    Press(Press),
+    /// A click in the window: the focus ring goes until Tab is pressed again.
+    ClearFocus,
+    /// Which of the window's text fields has focus after a click: the focus goes there.
+    FieldFocused(Option<&'static str>),
+    /// The UI language code (`en`, `ru`, `de`, `fr`, `es`, `it`, `pt-BR`, `uk`, `sr-Cyrl`, `sr-Latn`, `ja`, `ko`, `zh-Hans`, `zh-Hant`); empty follows the OS language.
     SetUiLanguage(String),
     /// Start playing videos as soon as they are opened.
     SetAutoplayVideo(bool),
+    /// How large subtitles are drawn on the video.
+    SetSubtitleSize(SubtitleSize),
+    /// How times are written in the player and the lists.
+    SetTimecodeStyle(TimecodeStyle),
     /// Draw every tag in one neutral color.
     SetMonochromeTags(bool),
     /// Put a space after each tag in file names (`Food. clip.mp4`).
@@ -56,6 +73,10 @@ pub enum Message {
     SetSummaryLanguage(SummaryLanguage),
     /// The model AI descriptions are written with.
     SetAiModel(Model),
+    /// Which moments AI descriptions get.
+    SetAiMoments(MomentsMode),
+    /// Whether "Describe with AI" also suggests tags from the folder's tags.
+    SetAiTagSuggestions(bool),
     /// Check or uncheck a language spoken in the footage (a code such as "en"), for subtitles.
     SetSubtitleLanguage(String, bool),
     /// The languages Soniox recognises, (code, name), or why they could not be listed. Asked
@@ -66,19 +87,6 @@ pub enum Message {
     /// An API key section; never saved with the settings (the keys live in the credential
     /// store).
     Key(ApiKey, KeyMessage),
-    /// The spending section of a service: typing a top-up, recording it (issue #121).
-    TopUp(ApiKey, TopUpMessage),
-}
-
-/// The top-up form of a service's spending section.
-#[derive(Debug, Clone)]
-pub enum TopUpMessage {
-    /// Typing the amount added, in dollars.
-    Amount(String),
-    /// Typing the day it was added (`YYYY-MM-DD`); empty means today.
-    Date(String),
-    /// Record it: what is left is estimated from here. Then the app tells the batch panels.
-    Record,
 }
 
 /// The API key section's messages.
@@ -88,6 +96,10 @@ pub enum KeyMessage {
     Input(String),
     /// Show or hide the typed key.
     ToggleShow,
+    /// Open the page where the service makes a key. Handled by the app.
+    GetKey,
+    /// Open the page where credit is added. Handled by the app.
+    OpenBilling,
     /// Save the typed key in the credential store. Handled by the app, on a worker thread.
     Save,
     /// Show the key field again to type a new key over the saved one.
@@ -106,4 +118,24 @@ pub enum KeyMessage {
         request: u64,
         result: Result<KeyState, String>,
     },
+}
+
+impl KeyMessage {
+    /// Whether the message only changes the settings window's own state; the others (Save,
+    /// Remove, a store's answer) also go through the app, which talks to the credential store.
+    pub fn is_local(&self) -> bool {
+        match self {
+            KeyMessage::Input(_)
+            | KeyMessage::ToggleShow
+            | KeyMessage::Replace
+            | KeyMessage::CancelReplace
+            | KeyMessage::AskRemove
+            | KeyMessage::CancelRemove => true,
+            KeyMessage::Save
+            | KeyMessage::Remove
+            | KeyMessage::GetKey
+            | KeyMessage::OpenBilling
+            | KeyMessage::State { .. } => false,
+        }
+    }
 }

@@ -38,6 +38,10 @@
 //! reopening the folder returns to it. It is updated with a rename and omitted when nothing is
 //! remembered yet.
 //!
+//! `ai_notes` (#310) is the editor's own text for the AI, added to every description, tag
+//! suggestion and marker description request in this folder (names, what to mark, tags to
+//! suggest). It travels with the footage like the tags and is omitted when empty.
+//!
 //! The `[[files]]` blocks list the folder's videos with the comment, in/out points and number
 //! of clip markers stored inside each video. Comments are multi-line, so they are written as `"""` strings: the text
 //! between the quotes is the comment, line breaks and all.
@@ -95,6 +99,9 @@ struct TagFile {
     /// frename, or switching to another folder); empty when none is remembered yet (#98).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     last_viewed: String,
+    /// The editor's notes for the AI about this folder's footage (#310); empty when none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    ai_notes: String,
     tags: Vec<TagEntry>,
     #[serde(default)]
     files: Vec<CachedFile>,
@@ -199,9 +206,11 @@ impl FolderTagStore {
     /// Reads the folder's tags, in file order.
     ///
     /// A folder without a tag file gets one written from the built-in set, so that opening a new
-    /// folder leaves behind a file the user can edit rather than an empty panel. No folder open
-    /// means no tags. A file that cannot be parsed is reported and left untouched — a typo in a
-    /// hand-edited file must not cost the user their tag list.
+    /// folder leaves behind a file the user can edit rather than an empty panel. A folder that
+    /// cannot take the file (a write-protected card, a read-only share) still shows the built-in
+    /// tags; the failed write is only logged (#623). No folder open means no tags. A file that
+    /// cannot be parsed is reported and left untouched — a typo in a hand-edited file must not
+    /// cost the user their tag list.
     fn read_entries(&self) -> Result<Vec<TagEntry>, Box<dyn std::error::Error + Send + Sync>> {
         let Some(path) = self.tag_file_path() else {
             return Ok(Vec::new());
@@ -214,7 +223,12 @@ impl FolderTagStore {
                     path.display()
                 );
                 let entries = Self::default_entries();
-                self.write_entries(&entries)?;
+                if let Err(e) = self.write_entries(&entries) {
+                    log::warn!(
+                        "could not write the built-in tags in {}: {e}",
+                        path.display()
+                    );
+                }
                 return Ok(entries);
             }
             Err(e) => return Err(with_path("read tag file", &path, e)),
@@ -236,8 +250,26 @@ impl FolderTagStore {
         TagFile {
             version: FORMAT_VERSION,
             last_viewed: String::new(),
+            ai_notes: String::new(),
             tags: Self::default_entries(),
             files: Vec::new(),
+        }
+    }
+
+    /// The file to read-modify-write: the one on disk, or the built-in tags when there is none.
+    /// `None` when a file exists but cannot be read (a typo in a hand edit): it is left as it is,
+    /// because writing would replace the user's tags with the built-in ones.
+    fn file_to_modify(folder: &Path, what: &str) -> Option<TagFile> {
+        match read_file(folder) {
+            Some(file) => Some(file),
+            None if folder.join(TAG_FILE_NAME).exists() => {
+                log::warn!(
+                    "the tag file in {} cannot be read; {what} is not saved",
+                    folder.display()
+                );
+                None
+            }
+            None => Some(Self::fresh_file()),
         }
     }
 
@@ -253,7 +285,9 @@ impl FolderTagStore {
         let _lock = TAG_FILE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut file = read_file(folder).unwrap_or_else(Self::fresh_file);
+        let Some(mut file) = Self::file_to_modify(folder, "the tags") else {
+            return Ok(());
+        };
         file.tags = entries.to_vec();
         write_file(folder, &file)
     }
@@ -271,14 +305,21 @@ impl FolderTagStore {
         let _lock = TAG_FILE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut file = read_file(folder).unwrap_or_else(Self::fresh_file);
+        let Some(mut file) = Self::file_to_modify(folder, "the file list") else {
+            return;
+        };
         let replaced: std::collections::HashSet<&str> =
             upsert.iter().map(|f| f.name.as_str()).collect();
         file.files
             .retain(|f| !remove.contains(&f.name) && !replaced.contains(f.name.as_str()));
         file.files.extend(upsert);
         file.files.sort_by(|a, b| a.name.cmp(&b.name));
-        let _ = write_file(folder, &file);
+        if let Err(e) = write_file(folder, &file) {
+            log::warn!(
+                "could not update the file list in {}: {e}",
+                folder.display()
+            );
+        }
     }
 
     /// The name of the file this folder last had open (#98), or empty when none is remembered.
@@ -294,13 +335,40 @@ impl FolderTagStore {
         let _lock = TAG_FILE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut file = read_file(folder).unwrap_or_else(Self::fresh_file);
+        let Some(mut file) = Self::file_to_modify(folder, "the last viewed file") else {
+            return;
+        };
         file.last_viewed = name.to_string();
         if let Err(e) = write_file(folder, &file) {
             log::warn!(
                 "could not remember the last viewed file in {}: {e}",
                 folder.display()
             );
+        }
+    }
+
+    /// The notes for the AI the folder carries (#310), or empty when there are none.
+    pub fn get_ai_notes(folder: &Path) -> String {
+        read_file(folder).map(|f| f.ai_notes).unwrap_or_default()
+    }
+
+    /// Saves the folder's notes for the AI (#310), keeping the tags and file list; empty notes
+    /// remove the field. A folder without a tag file gets one with the built-in tags. A folder
+    /// whose tag file cannot be written (read-only media) keeps working; the failure is only
+    /// logged.
+    pub fn set_ai_notes(folder: &Path, notes: &str) {
+        let _lock = TAG_FILE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(mut file) = Self::file_to_modify(folder, "the AI notes") else {
+            return;
+        };
+        if file.ai_notes == notes {
+            return;
+        }
+        file.ai_notes = notes.to_string();
+        if let Err(e) = write_file(folder, &file) {
+            log::warn!("could not save the AI notes in {}: {e}", folder.display());
         }
     }
 
@@ -345,13 +413,8 @@ fn write_file(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let path = folder.join(TAG_FILE_NAME);
     let temp_path = folder.join(TAG_FILE_TEMP_NAME);
-    std::fs::write(&temp_path, render(file)?)
-        .map_err(|e| with_path("write tag file", &temp_path, e))?;
-    std::fs::rename(&temp_path, &path).map_err(|e| {
-        // The scratch file would otherwise be left behind next to the user's footage.
-        let _ = std::fs::remove_file(&temp_path);
-        with_path("replace tag file", &path, e)
-    })?;
+    crate::atomic_write::replace_through(&path, &temp_path, render(file)?.as_bytes())
+        .map_err(|e| with_path("write or replace tag file", &path, e))?;
     Ok(())
 }
 
@@ -365,6 +428,9 @@ fn render(file: &TagFile) -> Result<String, Box<dyn std::error::Error + Send + S
             "last_viewed = {}\n",
             basic_string(&file.last_viewed)
         ));
+    }
+    if !file.ai_notes.is_empty() {
+        out.push_str(&format!("ai_notes = {}\n", text_string(&file.ai_notes)));
     }
     out.push_str("\ntags = [\n");
     for tag in &file.tags {
@@ -540,6 +606,20 @@ impl StoredTagStore for FolderTagStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #623: a folder that cannot take a tag file (a write-protected card) still shows the
+    /// built-in tags instead of none. A folder that is not there stands in for it here: the read
+    /// finds no file and the write fails, for any user (a read-only folder does not stop root).
+    #[test]
+    fn a_folder_that_cannot_take_the_tag_file_shows_the_built_in_tags() {
+        let folder = std::env::temp_dir().join(format!("frename-tags-gone-{}", Uuid::new_v4()));
+        let store = FolderTagStore::for_folder(&folder);
+        let tags = store
+            .get_stored_tags()
+            .expect("the built-in tags, not an error");
+        assert_eq!(tags.len(), DEFAULT_TAGS.len());
+        assert!(!folder.exists(), "nothing written");
+    }
 
     /// A unique scratch folder; each test gets its own so they can run in parallel.
     struct TempFolder(PathBuf);
@@ -896,6 +976,47 @@ out = 3.0
     }
 
     #[test]
+    fn the_notes_for_the_ai_round_trip_keep_everything_else_and_vanish_when_emptied() {
+        let folder = TempFolder::new("ai-notes");
+        assert_eq!(FolderTagStore::get_ai_notes(&folder.0), "", "none yet");
+        let _ = folder.store().get_stored_tags();
+        FolderTagStore::set_last_viewed(&folder.0, "pick.clip.mp4");
+
+        let notes =
+            "The man who appears most often is \"Eugene\".\nMark the moon.\\ Suggest `tea`.";
+        FolderTagStore::set_ai_notes(&folder.0, notes);
+        assert_eq!(FolderTagStore::get_ai_notes(&folder.0), notes);
+        assert_eq!(FolderTagStore::get_last_viewed(&folder.0), "pick.clip.mp4");
+        assert_eq!(names(&folder.store()).len(), DEFAULT_TAGS.len());
+
+        // Saving a tag or the last viewed file keeps the notes.
+        FolderTagStore::set_last_viewed(&folder.0, "review.clip.mp4");
+        assert_eq!(FolderTagStore::get_ai_notes(&folder.0), notes);
+        folder
+            .store()
+            .save_tag(
+                StoredTag::with_all(Uuid::new_v4(), "tea", ORDER_GAP, false),
+                7,
+            )
+            .expect("save tag");
+        assert_eq!(FolderTagStore::get_ai_notes(&folder.0), notes);
+
+        // A tag file that cannot be parsed is not overwritten.
+        let broken = TempFolder::new("ai-notes-broken");
+        broken.write_tag_file("tags = [ oops");
+        FolderTagStore::set_ai_notes(&broken.0, "x");
+        assert_eq!(broken.tag_file(), "tags = [ oops");
+
+        FolderTagStore::set_ai_notes(&folder.0, "");
+        assert_eq!(FolderTagStore::get_ai_notes(&folder.0), "");
+        assert!(
+            !folder.tag_file().contains("ai_notes"),
+            "{}",
+            folder.tag_file()
+        );
+    }
+
+    #[test]
     fn an_old_tag_file_without_last_viewed_loads_unchanged() {
         let folder = TempFolder::new("last-viewed-old-file");
         folder.write_tag_file(
@@ -922,5 +1043,31 @@ tags = [{ id = "00000000-0000-0000-0000-000000000001", name = "nairobi" }]
             .expect("save tag");
 
         assert_eq!(FolderTagStore::get_last_viewed(&folder.0), "pick.clip.mp4");
+    }
+
+    #[test]
+    fn a_tag_file_that_does_not_parse_is_left_untouched() {
+        let folder = TempFolder::new("broken-tag-file");
+        let path = folder.0.join(TAG_FILE_NAME);
+        let broken = "version = 1\ntags = [ this is not toml\n";
+        std::fs::write(&path, broken).unwrap();
+
+        FolderTagStore::update_file_cache(
+            &folder.0,
+            &[],
+            vec![CachedFile {
+                name: "clip.mp4".into(),
+                size: 1,
+                modified_ms: 2,
+                comment: String::new(),
+                start: None,
+                end: None,
+                markers: None,
+            }],
+        );
+        FolderTagStore::set_last_viewed(&folder.0, "clip.mp4");
+        FolderTagStore::set_ai_notes(&folder.0, "notes");
+
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     }
 }

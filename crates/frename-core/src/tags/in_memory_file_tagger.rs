@@ -34,7 +34,7 @@ impl FileTaggerBackend for InMemoryFileTagger {
     }
 
     fn save(&self, snapshot: &FileSnapshot, path: &Path) -> PathBuf {
-        let new_file_name = snapshot.file_name();
+        let new_file_name = snapshot.file_name_to_save();
         let new_path = path
             .parent()
             .map(|p| p.join(&new_file_name))
@@ -43,13 +43,19 @@ impl FileTaggerBackend for InMemoryFileTagger {
         // already at the target name must refuse the same way here, or this backend (meant to be
         // "always correct for tests and debug builds", see the module doc) would let a test's
         // directory of real files be silently clobbered where production would not.
-        if super::file_tagger::target_name_taken(path, &new_path) {
+        // A sidecar that could not follow keeps the name too (#526), as `save_reporting` says.
+        if super::file_tagger::target_name_taken(path, &new_path)
+            || super::file_tagger::sidecar_name_too_long(path, &new_path).is_some()
+        {
             return path.to_path_buf();
         }
+        // Read back, as from disk: spelled as it was saved.
+        let mut stored = snapshot.clone();
+        stored.set_initial_file_name(new_file_name);
         self.storage
             .lock()
             .expect("lock")
-            .insert(new_path.clone(), snapshot.clone());
+            .insert(new_path.clone(), stored);
         let on_disk = self.disk_path(path);
         self.disk_paths
             .lock()
@@ -58,22 +64,77 @@ impl FileTaggerBackend for InMemoryFileTagger {
         new_path
     }
 
-    fn load_markers(&self, path: &Path) -> Option<Vec<Marker>> {
-        let on_disk = self.disk_path(path);
-        let saved = self.markers.lock().expect("lock").get(&on_disk).cloned();
-        saved.or_else(|| crate::metadata::load_markers(&on_disk))
+    /// [`Self::save`], and whether a sidecar's name was too long for the new name (#526), as
+    /// production reports it.
+    fn save_reporting(&self, snapshot: &FileSnapshot, path: &Path) -> super::Saved {
+        let wanted = path.with_file_name(snapshot.file_name_to_save());
+        let name_too_long = super::file_tagger::sidecar_name_too_long(path, &wanted).is_some();
+        super::Saved {
+            path: self.save(snapshot, path),
+            points_in_comment: true,
+            gone: false,
+            name_too_long,
+        }
     }
 
+    /// Read once and kept, so the ids given to markers that had none stay the same while the
+    /// file itself is never written.
+    fn load_markers(&self, path: &Path) -> Option<Vec<Marker>> {
+        let on_disk = self.disk_path(path);
+        let mut kept = self.markers.lock().expect("lock");
+        if let Some(saved) = kept.get(&on_disk) {
+            return Some(saved.clone());
+        }
+        let read = crate::metadata::read_markers(&on_disk)?;
+        kept.insert(on_disk, read.clone());
+        Some(read)
+    }
+
+    /// Merges like the file does (`markers_xmp::apply_markers`): a marker of `markers` replaces
+    /// the one with its GUID or is added after the others; a marker already there whose GUID
+    /// frename knew (`known`) and that is no longer wanted goes; one it never knew (made
+    /// elsewhere, e.g. in Premiere, since frename last read the file) stays (#518). A marker
+    /// without a GUID is not written, as in the file.
     fn save_markers(
         &self,
         path: &Path,
         markers: &[Marker],
-        _known: &HashSet<String>,
+        known: &HashSet<String>,
     ) -> Result<(), MarkersError> {
+        let guid = |marker: &Marker| marker.guid.as_deref().map(crate::metadata::normalize_guid);
+        let known: HashSet<String> = known
+            .iter()
+            .map(|g| crate::metadata::normalize_guid(g))
+            .collect();
+        let existing = self.load_markers(path).unwrap_or_default();
+        let mut merged: Vec<Marker> = Vec::with_capacity(existing.len() + markers.len());
+        for marker in existing {
+            let Some(id) = guid(&marker) else {
+                merged.push(marker);
+                continue;
+            };
+            match markers.iter().find(|m| guid(m).as_ref() == Some(&id)) {
+                // The file keeps its own spelling of the GUID (`update_marker`).
+                Some(wanted) => merged.push(Marker {
+                    guid: marker.guid,
+                    ..wanted.clone()
+                }),
+                None if known.contains(&id) => {}
+                None => merged.push(marker),
+            }
+        }
+        for wanted in markers {
+            let Some(id) = guid(wanted) else { continue };
+            if !merged.iter().any(|m| guid(m).as_ref() == Some(&id)) {
+                merged.push(wanted.clone());
+            }
+        }
+        // The file keeps them in time order when read back.
+        crate::markers::sort_markers(&mut merged);
         self.markers
             .lock()
             .expect("lock")
-            .insert(self.disk_path(path), markers.to_vec());
+            .insert(self.disk_path(path), merged);
         Ok(())
     }
 
@@ -92,6 +153,10 @@ impl FileTaggerBackend for InMemoryFileTagger {
             .expect("lock")
             .insert(self.disk_path(path), turned);
         Ok(turned)
+    }
+
+    fn writes_files(&self) -> bool {
+        false
     }
 
     fn disk_path(&self, path: &Path) -> PathBuf {
@@ -124,14 +189,47 @@ mod tests {
         assert_eq!(tagger.disk_path(original), original);
     }
 
+    /// #518: like the file, a save keeps a marker frename never knew (made elsewhere since it
+    /// last read the clip), drops one it knew and no longer wants, and updates one by its GUID.
+    #[test]
+    fn saved_markers_keep_the_ones_frename_never_knew() {
+        let tagger = InMemoryFileTagger::default();
+        let path = Path::new("shoots/no-such-clip.mp4");
+        let named = |start_ms: u64, name: &str| {
+            let mut marker = Marker::new(start_ms);
+            marker.name = name.to_string();
+            marker
+        };
+        let mut kept = named(1_000, "Kept");
+        let gone = named(2_000, "Gone");
+        let outside = named(3_000, "Outside");
+        tagger
+            .save_markers(path, &[kept.clone(), gone.clone()], &HashSet::new())
+            .expect("first");
+        tagger
+            .save_markers(path, &[outside], &HashSet::new())
+            .expect("outside");
+        kept.name = "Kept, renamed".to_string();
+        let known: HashSet<String> = [&kept, &gone]
+            .iter()
+            .filter_map(|m| m.guid.as_ref().map(|g| g.to_ascii_uppercase()))
+            .collect();
+        tagger.save_markers(path, &[kept], &known).expect("again");
+        let names: Vec<String> = tagger
+            .load_markers(path)
+            .expect("markers")
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, ["Kept, renamed", "Outside"]);
+    }
+
     /// A debug build turns videos in memory only: the file keeps its bytes, and the turn
     /// follows the file through in-memory renames.
     #[test]
     fn rotations_stay_in_memory() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wide.mp4");
-        let dir =
-            std::env::temp_dir().join(format!("frename-memory-rotation-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir("memory-rotation");
         let original = dir.join("clip.mp4");
         std::fs::copy(fixture, &original).expect("copy");
         let bytes = std::fs::read(&original).expect("read");

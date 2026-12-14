@@ -125,7 +125,8 @@ pub(super) fn write(
         .filter(|(s, range)| range.is_some() || s.is_empty())
         .map(|(_, range)| range);
     let segment_stored = segment.is_some() && target_range.is_some();
-    let comment = comment.filter(|c| description(&meta) != *c);
+    let comment = comment.map(|c| xmp_text(c).trim().to_string());
+    let comment = comment.as_deref().filter(|c| description(&meta) != *c);
     let range = target_range.filter(|r| in_out_range(&meta) != *r);
     if comment.is_none() && range.is_none() {
         file.close();
@@ -150,6 +151,14 @@ pub(super) fn write(
     file.try_close()?;
     times.restore(path)?;
     Ok(segment_stored)
+}
+
+/// `text` as the toolkit can store it: a NUL, which a paste can bring, becomes a space. The
+/// toolkit cuts a comment at a NUL (#441) and refuses a marker field holding one (#445); other
+/// control characters it already stores as spaces. Every text frename writes and compares
+/// against the file goes through this.
+pub(super) fn xmp_text(text: &str) -> String {
+    text.replace('\0', " ")
 }
 
 /// The clip markers in the file's XMP (see [`super::markers_xmp`]). `None` when the file cannot
@@ -403,7 +412,7 @@ fn set_in_out_range(meta: &mut XmpMeta, range: Option<RangeMs>) -> Result<(), Xm
 /// Whether the file is a cloud-sync placeholder (e.g. Dropbox or OneDrive "online only").
 /// Opening one downloads the whole file, which a folder scan must not do for every video.
 #[cfg(windows)]
-fn is_cloud_placeholder(path: &Path) -> bool {
+pub(super) fn is_cloud_placeholder(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
     const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
@@ -415,7 +424,7 @@ fn is_cloud_placeholder(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-fn is_cloud_placeholder(_path: &Path) -> bool {
+pub(super) fn is_cloud_placeholder(_path: &Path) -> bool {
     false
 }
 
@@ -468,8 +477,7 @@ mod tests {
     /// A fresh copy of a tiny 0.2 s QuickTime clip with no XMP, in its own temp folder.
     fn copy_of_clip(name: &str) -> PathBuf {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
-        let dir = std::env::temp_dir().join(format!("frename-xmp-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dir = crate::test_support::fresh_dir(&format!("xmp-{name}"));
         let file = dir.join("clip.mov");
         std::fs::copy(fixture, &file).expect("copy fixture");
         file

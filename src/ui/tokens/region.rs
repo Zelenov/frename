@@ -3,15 +3,23 @@
 
 use super::size::*;
 use super::space::*;
-use super::typography::{
-    BODY_CHAR_WIDTH, LINE_BODY, LINE_CAPTION, LINE_TOOLTIP, TEXT_BODY, TEXT_CHIP_MINI,
-};
+use super::typography::{LINE_BODY, LINE_CAPTION, LINE_HEADING, LINE_SUBTITLE, LINE_TOOLTIP};
 
 // The main window (§13.9): the minimum fits a 1280×680 work area with room to spare.
 pub const WINDOW_MIN_WIDTH: f32 = 900.0;
 pub const WINDOW_MIN_HEIGHT: f32 = 560.0;
 pub const WINDOW_WIDTH: f32 = 1440.0;
 pub const WINDOW_HEIGHT: f32 = 800.0;
+
+// The main window's own title bar and frame (§13.12).
+/// The title bar over the three columns; its window buttons are as high.
+pub const TITLE_BAR_HEIGHT: f32 = BAR_HEIGHT;
+/// A window button (minimize, maximize, close): as wide as the system draws its own.
+pub const WINDOW_BUTTON_WIDTH: f32 = 46.0;
+/// The band along each edge of the window that resizes it.
+pub const RESIZE_EDGE: f32 = 5.0;
+/// How far along the edges a corner reaches, resizing both ways at once.
+pub const RESIZE_CORNER: f32 = 12.0;
 
 // Columns (§13.1).
 pub const VIDEO_MIN_WIDTH: f32 = 320.0;
@@ -29,8 +37,11 @@ pub const HANDLE_HIT: f32 = 8.0;
 pub const HANDLE_LINE: f32 = RING;
 
 // Video pane (§13.3).
-/// The strip of the windowed subtitle, so the picture never jumps between cues.
-pub const SUBTITLE_STRIP_HEIGHT: f32 = 48.0;
+/// The strip of the windowed subtitle at subtitle size `scale`: two lines and its inset, so the
+/// picture never jumps between cues.
+pub fn subtitle_strip_height(scale: f32) -> f32 {
+    2.0 * LINE_SUBTITLE * scale + 2.0 * SPACE_XS
+}
 /// The timeline row with no or one lane of ranges; each more lane adds `LANE_PITCH`.
 pub const TIMELINE_HEIGHT: f32 = 24.0;
 /// The side list over the picture: its widest, and the pane width from which it covers only part.
@@ -46,8 +57,11 @@ pub const CAPTION_PADDING_Y: f32 = SPACE_S;
 pub const CAPTION_PADDING_X: f32 = 18.0;
 /// The volume slider.
 pub const VOLUME_WIDTH: f32 = 72.0;
-/// The time readout: a fixed width so it never moves.
-pub const TIME_READOUT_WIDTH: f32 = 104.0;
+/// The time readout: a fixed width so it never moves. Fits the longest it shows, a clip of hours
+/// paused (`9:59:59.500 / 9:59:59`): 21 mono characters, 151.2 px. A clip of 10 h or more overflows.
+pub const TIME_READOUT_WIDTH: f32 = 152.0;
+/// The time readout in a timecode style (#309): `00:10:05:12 / 01:30:00:00`, 25 mono characters.
+pub const TIME_READOUT_FRAMES_WIDTH: f32 = 180.0;
 /// The notices' slot in the controls bar needs this much, otherwise they float over the picture.
 pub const NOTICE_SLOT_MIN_WIDTH: f32 = 120.0;
 /// A marker row's color dot.
@@ -83,6 +97,15 @@ pub const CUE_TEXT_WIDTH: f32 = SIDE_LIST_MAX_WIDTH - 3.0 * SPACE_S - SCROLL_GUT
 /// name adds `LINE_BODY` per line.
 pub const MARKER_ROW_HEIGHT: f32 = ICON_BUTTON_SMALL + SPACE_XXS + LINE_BODY + 2.0 * SPACE_TIGHT;
 
+/// How many buttons the corner of the comment box holds: the clip's three actions (suggest tags,
+/// describe, subtitles) and expand. A test checks it against the corner the view builds.
+pub const COMMENT_CORNER_BUTTONS: usize = 4;
+
+/// The room the comment's text keeps clear of the buttons in its corner.
+pub const COMMENT_CORNER_WIDTH: f32 = COMMENT_CORNER_BUTTONS as f32 * ICON_BUTTON_SMALL
+    + (COMMENT_CORNER_BUTTONS - 1) as f32 * SPACE_XXS
+    + SPACE_XS;
+
 // File list (§13.4).
 /// The search bar over a list: a 28 px field with 6 px around it.
 pub const SEARCH_BAR_HEIGHT: f32 = CONTROL_HEIGHT + 2.0 * SPACE_TIGHT;
@@ -90,11 +113,22 @@ pub const SEARCH_BAR_HEIGHT: f32 = CONTROL_HEIGHT + 2.0 * SPACE_TIGHT;
 pub const FILE_ROW_HEIGHT: f32 = 52.0;
 /// The check column in batch mode, and the status column (SRT, lock).
 pub const CHECK_COLUMN: f32 = 28.0;
+/// A checkbox centred in the check column: its inset from the column's left edge.
+pub const CHECK_INSET: f32 = (CHECK_COLUMN - CHECK_SIZE) / 2.0;
 pub const STATUS_COLUMN: f32 = 32.0;
 /// A file name keeps at least this much beside its chips: chips give way first.
 pub const NAME_MIN_WIDTH: f32 = 80.0;
-/// The line over the list that says why it is locked.
+/// The line over the list that says why it is locked: its height with one line of text.
 pub const LOCK_LINE_HEIGHT: f32 = CONTROL_HEIGHT;
+/// The lock line's padding above and below its text, so one line is `LOCK_LINE_HEIGHT` tall and a
+/// text that wraps makes it taller (#382).
+pub const LOCK_LINE_PADDING_Y: f32 = (LOCK_LINE_HEIGHT - LINE_BODY) / 2.0;
+
+// Recent folders (#63, §13.4.3, §13.7).
+/// A recent folder's row: its name with when it was opened, and the folder it is in under it.
+pub const RECENT_ROW_HEIGHT: f32 = LINE_BODY + LINE_CAPTION + 2.0 * SPACE_XS;
+/// The list of recent folders, in the dropdown and on the empty screen.
+pub const RECENT_LIST_WIDTH: f32 = MENU_MAX_WIDTH;
 
 // Tags area (§13.5).
 pub const CHIP_HEIGHT: f32 = CONTROL_HEIGHT;
@@ -107,8 +141,10 @@ pub const ORDER_STRIP_HEIGHT: f32 = BAR_HEIGHT;
 pub const ORDER_STRIP_WORDS_FROM: f32 = 420.0;
 /// The trash at the end of the file name card.
 pub const TRASH_SIDE: f32 = 36.0;
-/// The comment box: its lowest height.
-pub const COMMENT_MIN_HEIGHT: f32 = 48.0;
+/// The comment box: its lowest height, one line of text under the corner's buttons when they
+/// are a row of their own (#370): the box's ring, the row, the text's padding and one line.
+pub const COMMENT_MIN_HEIGHT: f32 =
+    2.0 * RING + SPACE_XXS + ICON_BUTTON_SMALL + 2.0 * CONTROL_PADDING_Y + LINE_BODY;
 /// The comment box: its height until it is resized, and the tallest the handle makes it
 /// (taller than that, "Expand" is the way).
 pub const COMMENT_HEIGHT: f32 = 80.0;
@@ -117,11 +153,6 @@ pub const COMMENT_MAX_HEIGHT: f32 = 600.0;
 pub const CHIP_DRAG_LIFT: f32 = SPACE_TIGHT;
 /// The width a chip of the file name card is taken to have when the drop place is worked out.
 pub const CHIP_DROP_ESTIMATE_WIDTH: f32 = 64.0;
-/// A generous average width of one character of a chip's 13-px label, to size grid columns.
-pub const CHIP_CHAR_WIDTH: f32 = 7.5;
-/// The average width of one character of a mini chip's 12-px label: not generous, since the file
-/// list fits chips to the row by it and a generous guess hides chips that would fit.
-pub const CHIP_MINI_CHAR_WIDTH: f32 = BODY_CHAR_WIDTH * TEXT_CHIP_MINI / TEXT_BODY;
 /// The chip's marks at its right end: the star and the action, 14 px each, 4 px apart.
 pub const CHIP_MARKS_WIDTH: f32 = 2.0 * ICON_MARK + SPACE_XS;
 /// Between the chip and the cursor ring drawn outside it.
@@ -140,8 +171,15 @@ pub const GRID_GROUP_GAP: f32 = SPACE_S;
 /// Columns of the tag grid: never fewer, however narrow the area.
 pub const GRID_MIN_COLUMNS: u32 = 2;
 
+/// The marker label over the video never cuts its name shorter than this: about 12 Latin letters
+/// of its text (#546).
+pub const MARKER_LABEL_MIN_NAME_WIDTH: f32 = 82.0;
+
 // Batch panel (§13.6).
 pub const BATCH_HEADER_HEIGHT: f32 = 48.0;
+/// Above and below the header's title: one line makes the header `BATCH_HEADER_HEIGHT` high, the
+/// count wrapped under the title makes it taller (#545).
+pub const BATCH_HEADER_PADDING_Y: f32 = (BATCH_HEADER_HEIGHT - LINE_HEADING) / 2.0;
 pub const ACTION_LIST_WIDTH: f32 = 232.0;
 /// The panel's width on entering batch mode: the whole action list and a page.
 pub const BATCH_PANEL_WIDTH: f32 = 600.0;
@@ -149,6 +187,11 @@ pub const BATCH_PANEL_WIDTH: f32 = 600.0;
 /// than `BATCH_ICON_LIST_FROM` it becomes a dropdown over the page (§13.9).
 pub const ACTION_LIST_ICONS_WIDTH: f32 = 48.0;
 pub const BATCH_ICON_LIST_FROM: f32 = 440.0;
+/// A batch *page* (the panel's width less the action list, `batch::view::ListForm::page_width`)
+/// narrower than this stacks its button bar: the reason Run is off on its own line, the buttons
+/// wrapping under it (§13.9). Not the same width as `BATCH_ICON_LIST_FROM`, which is the
+/// *panel's*.
+pub const BATCH_PAGE_NARROW_BELOW: f32 = 440.0;
 /// The failed files' table scrolls after this many rows.
 pub const FAILED_ROWS_SHOWN: f32 = 8.0;
 /// A job's progress bar.

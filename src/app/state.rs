@@ -10,8 +10,9 @@
 use iced::{event, keyboard, window, Element, Subscription, Task};
 
 use crate::features::{
-    batch, drag_drop, drag_out, file_menu, folder, folder_workspace, media_viewer,
-    media_viewer::video as media_viewer_video, settings, tag_panel, updates,
+    batch, drag_drop, drag_out, file_menu, file_name_panel, folder, folder_workspace, media_viewer,
+    media_viewer::video as media_viewer_video, settings, tag_panel, title_bar, updates,
+    video_controls,
 };
 use crate::ui::palette::TagPalette;
 use frename_core::ai::key::{self as api_key, ApiKey};
@@ -19,12 +20,12 @@ use frename_core::{AppDatabase, AppStateStore, WindowGeometry};
 
 use super::Message;
 
-/// Ctrl+V handler fired when has_copied_tags is true: intercepts paste globally (even when the
-/// search bar has focus) and pastes tags instead. paste_tags() clears the search filter so the
-/// search bar's concurrent OS-clipboard paste gets overwritten.
+/// Ctrl+V handler fired when has_copied_tags is true: pastes tags when no text field took the key,
+/// and also when the tag search did (paste_tags() clears the search filter, so the search bar's
+/// concurrent OS-clipboard paste gets overwritten). Any other field keeps its paste (#480).
 fn ctrl_v_paste_tags_handler(
     ev: iced::Event,
-    _status: event::Status,
+    status: event::Status,
     _window_id: window::Id,
 ) -> Option<Message> {
     if let iced::Event::Keyboard(keyboard::Event::KeyPressed {
@@ -34,10 +35,12 @@ fn ctrl_v_paste_tags_handler(
         ..
     }) = ev
     {
-        if latin_key(&key, physical_key) == Some('v') && modifiers.command() {
-            return Some(Message::FolderWorkspace(
-                folder_workspace::Message::PasteTags,
-            ));
+        if latin_key(&key, physical_key) == Some('v') && modifiers.command() && !modifiers.shift() {
+            // A text field that took the key pastes text; only the tag search pastes tags (#480).
+            return Some(Message::FolderWorkspace(match status {
+                event::Status::Ignored => folder_workspace::Message::PasteTags,
+                event::Status::Captured => folder_workspace::Message::PasteTagsWhileTyping,
+            }));
         }
     }
     None
@@ -168,9 +171,13 @@ fn main_window_event(
             key: keyboard::Key::Named(keyboard::key::Named::Space),
             modifiers,
             ..
-        }) if modifiers.shift() => Some(Message::FolderWorkspace(
-            folder_workspace::Message::TagPanel(tag_panel::Message::ToggleSelectedTag),
-        )),
+        }) if modifiers.shift() => Some(Message::FolderWorkspace(match status {
+            event::Status::Ignored => {
+                folder_workspace::Message::TagPanel(tag_panel::Message::ToggleSelectedTag)
+            }
+            // A capital after a space in the comment is typing, not a tag (#480).
+            event::Status::Captured => folder_workspace::Message::ToggleSelectedTagWhileTyping,
+        })),
         // Space toggles video play/pause — only when no text widget has focus.
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Space),
@@ -180,6 +187,31 @@ fn main_window_event(
                 media_viewer_video::Message::TogglePause,
             )),
         )),
+        // F6 adds the most likely tag the AI suggests, Shift+F6 every one, Ctrl+F6 asks the AI for
+        // suggestions for the open clip: always, like the other F-keys. A held key acts once.
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::F6),
+            modifiers,
+            repeat,
+            ..
+        }) => {
+            if repeat {
+                return Some(Message::Noop);
+            }
+            if modifiers.control() && !modifiers.shift() && !modifiers.alt() {
+                return Some(Message::FolderWorkspace(
+                    folder_workspace::Message::SuggestTagsOnOpenClip,
+                ));
+            }
+            let add = if modifiers.shift() {
+                file_name_panel::Message::AddAllSuggestedTags
+            } else {
+                file_name_panel::Message::AddFirstSuggestedTag
+            };
+            Some(Message::FolderWorkspace(
+                folder_workspace::Message::FileNamePanel(add),
+            ))
+        }
         // F5 toggles fullscreen for the media viewer.
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::F5),
@@ -238,8 +270,8 @@ fn main_window_event(
             } else {
                 1
             };
-            // A text field took the key: the workspace checks it is not the comment box, where
-            // the keys belong to the text.
+            // A text field took the key: the workspace checks it is not a writing field (the
+            // comment box, a time, a batch field), where the keys belong to the text.
             let turn = if matches!(status, event::Status::Ignored) {
                 folder_workspace::Message::RotateVideo(quarter_turns)
             } else {
@@ -247,6 +279,67 @@ fn main_window_event(
             };
             Some(Message::FolderWorkspace(turn))
         }
+        // Ctrl+R opens the list of recent folders (R for Recent), also after typing in a search
+        // field (like the F-keys): the field has no use for it. A held key opens it once.
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            repeat,
+            ..
+        }) if modifiers.command()
+            && !modifiers.shift()
+            && !modifiers.alt()
+            && latin_key(&key, physical_key) == Some('r') =>
+        {
+            if repeat {
+                return Some(Message::Noop);
+            }
+            Some(Message::FolderWorkspace(folder_workspace::Message::Folder(
+                folder::Message::ToggleRecentFolders,
+            )))
+        }
+        // Alt+← / → step one frame in the open video, also after typing in a search field (like
+        // the F-keys), but not while writing a comment; a held key keeps stepping.
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(arrow),
+            modifiers,
+            ..
+        }) if modifiers.alt()
+            && !modifiers.command()
+            && matches!(
+                arrow,
+                keyboard::key::Named::ArrowLeft | keyboard::key::Named::ArrowRight
+            ) =>
+        {
+            let step = if arrow == keyboard::key::Named::ArrowLeft {
+                video_controls::FrameStep::Back
+            } else {
+                video_controls::FrameStep::Forward
+            };
+            // A text field took the key: the workspace checks it is not a writing field (the
+            // comment box, a time, a batch field), where the keys belong to the text.
+            let step = if matches!(status, event::Status::Ignored) {
+                folder_workspace::Message::StepFrame(step)
+            } else {
+                folder_workspace::Message::StepFrameWhileTyping(step)
+            };
+            Some(Message::FolderWorkspace(step))
+        }
+        // Home goes to the start of the clip. A text field that took it keeps it, except a
+        // search field while the note says Home starts the clip over: typing a tag is how the
+        // editor works, and the note's promise must hold then (#161).
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Named(keyboard::key::Named::Home),
+            modifiers,
+            ..
+        }) if modifiers.is_empty() => Some(Message::FolderWorkspace(
+            if matches!(status, event::Status::Ignored) {
+                folder_workspace::Message::GoToStart
+            } else {
+                folder_workspace::Message::GoToStartWhileTyping
+            },
+        )),
         // Escape: handled by FolderWorkspace (exits fullscreen or clears search filter).
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key: keyboard::Key::Named(keyboard::key::Named::Escape),
@@ -267,6 +360,48 @@ fn main_window_event(
             } else {
                 Some(Message::Noop)
             }
+        }
+        // Ctrl+F searches the side list of the open clip (#170): always, also from a field.
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            repeat: false,
+            ..
+        }) if modifiers.command()
+            && !modifiers.shift()
+            && !modifiers.alt()
+            && latin_key(&key, physical_key) == Some('f') =>
+        {
+            Some(Message::FolderWorkspace(
+                folder_workspace::Message::MediaViewer(media_viewer::Message::Video(
+                    media_viewer_video::Message::SideSearch(
+                        media_viewer_video::SearchMessage::Open,
+                    ),
+                )),
+            ))
+        }
+        // Ctrl+Shift+C copies the playhead's timecode, Ctrl+Shift+V seeks to the one on the
+        // clipboard (#308).
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            physical_key,
+            modifiers,
+            repeat: false,
+            ..
+        }) if matches!(status, event::Status::Ignored)
+            && modifiers.command()
+            && modifiers.shift()
+            && !modifiers.alt()
+            && matches!(latin_key(&key, physical_key), Some('c' | 'v')) =>
+        {
+            Some(Message::FolderWorkspace(
+                if latin_key(&key, physical_key) == Some('c') {
+                    folder_workspace::Message::CopyTimecode
+                } else {
+                    folder_workspace::Message::PasteTimecode
+                },
+            ))
         }
         iced::Event::Keyboard(keyboard::Event::KeyPressed {
             key,
@@ -344,27 +479,41 @@ fn only_from_window(
     (window_id == window).then_some(message)
 }
 
-/// Keys of the settings window: Esc, and Ctrl+Tab / Ctrl+Shift+Tab between its pages. A focused
-/// field takes the first Esc itself (it leaves the field).
+/// Keys of the settings window: Esc, Ctrl+Tab / Ctrl+Shift+Tab between its pages, Tab /
+/// Shift+Tab between the controls of a page, and Space / Enter on the focused control (#167). A
+/// focused field takes the first Esc itself (it leaves the field), and Space and Enter (it types
+/// or submits). A click takes the focus ring away.
 fn settings_window_key(
     ev: iced::Event,
     status: event::Status,
     window_id: window::Id,
 ) -> Option<(window::Id, Message)> {
-    let iced::Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) = ev else {
-        return None;
-    };
-    let message = match key {
-        keyboard::Key::Named(keyboard::key::Named::Escape) if status == event::Status::Ignored => {
-            settings::Message::Escape
-        }
-        keyboard::Key::Named(keyboard::key::Named::Tab) if modifiers.control() => {
-            if modifiers.shift() {
-                settings::Message::PreviousPage
-            } else {
-                settings::Message::NextPage
+    use keyboard::key::Named;
+    let ignored = status == event::Status::Ignored;
+    let message = match ev {
+        iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => settings::Message::ClearFocus,
+        iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        }) => match key {
+            keyboard::Key::Named(Named::Escape) if ignored => settings::Message::Escape,
+            keyboard::Key::Named(Named::Tab) => match (modifiers.control(), modifiers.shift()) {
+                (true, true) => settings::Message::PreviousPage,
+                (true, false) => settings::Message::NextPage,
+                (false, true) => settings::Message::FocusPrevious,
+                (false, false) => settings::Message::FocusNext,
+            },
+            // Holding Space or Enter presses once, as a click does.
+            keyboard::Key::Named(Named::Space) if ignored && !repeat && modifiers.is_empty() => {
+                settings::Message::Press(settings::focus::Press::Space)
             }
-        }
+            keyboard::Key::Named(Named::Enter) if ignored && !repeat && modifiers.is_empty() => {
+                settings::Message::Press(settings::focus::Press::Enter)
+            }
+            _ => return None,
+        },
         _ => return None,
     };
     Some((window_id, Message::Settings(message)))
@@ -404,6 +553,13 @@ pub struct FrenameApp {
     window_size: (f32, f32),
     /// Whether the window is currently maximized.
     is_maximized: bool,
+    /// Whether the main window is in the OS fullscreen (the video takes the whole monitor).
+    /// While it is, size, position and maximized state are not the window's own, so they are
+    /// neither tracked nor saved: leaving restores the previous mode, size and position.
+    os_fullscreen: bool,
+    /// The title bar's press: the next move over it starts a window move. Not the press itself,
+    /// or a double click never arrives.
+    title_bar: title_bar::State,
     /// Last known monitor size (logical px); 0×0 if not yet fetched.
     monitor_size: (f32, f32),
     /// The demo being run (`--demo`), if any.
@@ -455,9 +611,11 @@ impl FrenameApp {
                 crate::ui::tokens::WINDOW_HEIGHT,
             )),
             is_maximized: saved.map(|g| g.is_maximized).unwrap_or(false),
+            os_fullscreen: false,
             monitor_size: saved
                 .map(|g| (g.monitor_width, g.monitor_height))
                 .unwrap_or((0.0, 0.0)),
+            title_bar: title_bar::State::default(),
             demo: None,
             initial_path: None,
             pending_update: None,
@@ -466,6 +624,9 @@ impl FrenameApp {
 
     /// Run `demo` instead of a normal session.
     pub fn with_demo(mut self, demo: Option<crate::demo::DemoRun>) -> Self {
+        if demo.as_ref().is_some_and(|d| d.update_ready()) {
+            self.settings.stage_installed();
+        }
         self.demo = demo;
         self
     }
@@ -488,8 +649,16 @@ impl FrenameApp {
                     ),
                 ));
                 let model = Task::done(describe_ai_message(batch::describe_ai::Message::SetModel(
-                    clipscribe::Model::from_id(&self.settings.settings().ai_model),
+                    frename_core::ai::model_from_id(&self.settings.settings().ai_model),
                 )));
+                let moments = Task::done(describe_ai_message(
+                    batch::describe_ai::Message::SetMoments(self.settings.settings().ai_moments),
+                ));
+                let tag_suggestions = Task::done(describe_ai_message(
+                    batch::describe_ai::Message::SetTagSuggestions(
+                        self.settings.settings().ai_tag_suggestions,
+                    ),
+                ));
                 let open = match self.initial_path.take().or(self.restored_clip.take()) {
                     Some(pair) => folder_workspace::Message::ScanFolder(pair),
                     None => folder_workspace::Message::LoadLastSession,
@@ -497,6 +666,8 @@ impl FrenameApp {
                 let load = Task::batch([
                     language,
                     model,
+                    moments,
+                    tag_suggestions,
                     self.subtitle_config(),
                     Task::done(Message::FolderWorkspace(open)),
                 ]);
@@ -530,6 +701,19 @@ impl FrenameApp {
             }
             Message::OpenSettings(page) => self.open_settings_on(page),
             Message::Settings(settings::Message::Close) => self.close_settings(),
+            // Keyboard focus in Settings (#167): a running batch job holds a button back.
+            Message::Settings(settings::Message::FocusNext) => self
+                .settings
+                .move_focus(1, self.folder_workspace.is_batch_running())
+                .map(Message::Settings),
+            Message::Settings(settings::Message::FocusPrevious) => self
+                .settings
+                .move_focus(-1, self.folder_workspace.is_batch_running())
+                .map(Message::Settings),
+            Message::Settings(settings::Message::Press(press)) => self
+                .settings
+                .press(press, self.folder_workspace.is_batch_running())
+                .map(Message::Settings),
             // Esc cancels a pending key removal or replacement first.
             Message::Settings(settings::Message::Escape) => {
                 if self.settings.escape() {
@@ -548,7 +732,8 @@ impl FrenameApp {
             }
             Message::Settings(msg) => {
                 let task = self.settings.update(msg.clone()).map(Message::Settings);
-                // Tag colors are read from the settings at view time; autoplay lives in the player;
+                // Tag colors are read from the settings at view time; autoplay and the subtitle size
+                // live in the player;
                 // comment and in/out storage live in core, which saves them. Moving what the
                 // files already have is a batch action in the main window.
                 let effect = match msg {
@@ -590,6 +775,20 @@ impl FrenameApp {
                             )),
                         ))
                     }
+                    settings::Message::SetSubtitleSize(size) => {
+                        Task::done(Message::FolderWorkspace(
+                            folder_workspace::Message::MediaViewer(media_viewer::Message::Video(
+                                media_viewer_video::Message::SetSubtitleSize(size),
+                            )),
+                        ))
+                    }
+                    settings::Message::SetTimecodeStyle(style) => {
+                        Task::done(Message::FolderWorkspace(
+                            folder_workspace::Message::MediaViewer(media_viewer::Message::Video(
+                                media_viewer_video::Message::SetTimecodeStyle(style),
+                            )),
+                        ))
+                    }
                     settings::Message::SetSpaceAfterTags(space) => {
                         frename_core::set_space_after_tags(space);
                         Task::none()
@@ -597,8 +796,18 @@ impl FrenameApp {
                     settings::Message::SetSummaryLanguage(language) => Task::done(
                         describe_ai_message(batch::describe_ai::Message::SetLanguage(language)),
                     ),
-                    settings::Message::SetAiModel(model) => Task::done(describe_ai_message(
-                        batch::describe_ai::Message::SetModel(model),
+                    // (The settings update ran first, above.) The settings ignored a model whose provider has no key: pass on the one
+                    // they hold.
+                    settings::Message::SetAiModel(_) => {
+                        Task::done(describe_ai_message(batch::describe_ai::Message::SetModel(
+                            frename_core::ai::model_from_id(&self.settings.settings().ai_model),
+                        )))
+                    }
+                    settings::Message::SetAiMoments(moments) => Task::done(describe_ai_message(
+                        batch::describe_ai::Message::SetMoments(moments),
+                    )),
+                    settings::Message::SetAiTagSuggestions(on) => Task::done(describe_ai_message(
+                        batch::describe_ai::Message::SetTagSuggestions(on),
                     )),
                     settings::Message::Key(which, settings::KeyMessage::Save) => {
                         match self.settings.typed_key(which) {
@@ -609,9 +818,7 @@ impl FrenameApp {
                                     move || {
                                         api_key::save_key(which, &key).map_err(|e| {
                                             log::warn!("{which:?}: saving the key failed: {e}");
-                                            "The key could not be saved. The system keyring may \
-                                             be locked."
-                                                .to_string()
+                                            fl!("settings-key-save-failed")
                                         })
                                     },
                                 );
@@ -624,18 +831,25 @@ impl FrenameApp {
                                             batch::generate_subtitles::Message::KeySaved,
                                         )),
                                     ]),
-                                    ApiKey::Anthropic => saved,
+                                    ApiKey::Anthropic | ApiKey::OpenAi | ApiKey::Gemini => saved,
                                 }
                             }
                             None => Task::none(),
                         }
                     }
+                    settings::Message::Key(which, settings::KeyMessage::GetKey) => {
+                        folder_workspace::open_in_default_app(which.key_url());
+                        Task::none()
+                    }
+                    settings::Message::Key(which, settings::KeyMessage::OpenBilling) => {
+                        folder_workspace::open_in_default_app(which.billing_url());
+                        Task::none()
+                    }
                     settings::Message::Key(which, settings::KeyMessage::Remove) => {
                         key_task(which, self.settings.begin_key_request(which), move || {
                             api_key::delete_key(which).map_err(|e| {
                                 log::warn!("{which:?}: removing the key failed: {e}");
-                                "The key could not be removed. The system keyring may be locked."
-                                    .to_string()
+                                fl!("settings-key-remove-failed")
                             })
                         })
                     }
@@ -643,9 +857,11 @@ impl FrenameApp {
                     // Passed on as the settings took it (a stale answer changed nothing).
                     settings::Message::Key(which, settings::KeyMessage::State { .. }) => {
                         match (which, self.settings.key(which).state) {
-                            (ApiKey::Anthropic, Some(state)) => Task::done(describe_ai_message(
-                                batch::describe_ai::Message::KeyState(state),
-                            )),
+                            (ApiKey::Anthropic | ApiKey::OpenAi | ApiKey::Gemini, Some(state)) => {
+                                Task::done(describe_ai_message(
+                                    batch::describe_ai::Message::KeyState(which, state),
+                                ))
+                            }
                             (ApiKey::Soniox, Some(state)) => {
                                 let passed = Task::done(subtitles_message(
                                     batch::generate_subtitles::Message::KeyState(state),
@@ -665,22 +881,23 @@ impl FrenameApp {
                             (_, None) => Task::none(),
                         }
                     }
-                    settings::Message::Key(..) => Task::none(),
+                    settings::Message::Key(_, key) => {
+                        debug_assert!(key.is_local(), "Save, Remove and State are handled above");
+                        Task::none()
+                    }
                     settings::Message::SetSubtitleLanguage(..)
                     | settings::Message::SetSubtitleCueLength(_) => self.subtitle_config(),
-                    // A recorded top-up changes what the batch panels say is left.
-                    settings::Message::TopUp(_, settings::TopUpMessage::Record) => {
-                        Task::done(Message::FolderWorkspace(folder_workspace::Message::Batch(
-                            batch::Message::Action(batch::ActionMessage::RefreshCredit),
-                        )))
-                    }
-                    settings::Message::TopUp(..) => Task::none(),
                     settings::Message::SetMonochromeTags(_)
                     | settings::Message::ShowPage(_)
                     | settings::Message::NextPage
                     | settings::Message::PreviousPage
                     | settings::Message::Close
                     | settings::Message::Escape
+                    | settings::Message::FocusNext
+                    | settings::Message::FocusPrevious
+                    | settings::Message::Press(_)
+                    | settings::Message::ClearFocus
+                    | settings::Message::FieldFocused(_)
                     | settings::Message::Updates(_)
                     | settings::Message::ImportOldSettings
                     | settings::Message::OldSettingsFolderPicked(_)
@@ -695,12 +912,17 @@ impl FrenameApp {
                 batch::ActionMessage::OpenSubtitleSettings,
             ))) => self.open_settings_on(Some(settings::Page::Subtitles)),
             // One reader of a key's state: the settings, which pass it on to the batch panel.
+            // A demo answers with its own key states, as the settings window does, so a batch
+            // panel's screenshot never depends on the renderer's keyring.
+            Message::FolderWorkspace(folder_workspace::Message::Batch(batch::Message::Action(
+                batch::ActionMessage::ReadKeyState | batch::ActionMessage::ReadSonioxKeyState,
+            ))) if self.demo.is_some() => self.demo_key_states(),
             Message::FolderWorkspace(folder_workspace::Message::Batch(batch::Message::Action(
                 batch::ActionMessage::ReadKeyState,
-            ))) => key_task(
-                ApiKey::Anthropic,
-                self.settings.begin_key_request(ApiKey::Anthropic),
-                || Ok(()),
+            ))) => Task::batch(
+                [ApiKey::Anthropic, ApiKey::OpenAi, ApiKey::Gemini].map(|which| {
+                    key_task(which, self.settings.begin_key_request(which), || Ok(()))
+                }),
             ),
             Message::FolderWorkspace(folder_workspace::Message::Batch(batch::Message::Action(
                 batch::ActionMessage::ReadSonioxKeyState,
@@ -709,14 +931,27 @@ impl FrenameApp {
                 self.settings.begin_key_request(ApiKey::Soniox),
                 || Ok(()),
             ),
+            // Settings is in the title bar, outside the workspace's click-elsewhere layer.
             Message::FolderWorkspace(folder_workspace::Message::Folder(
                 folder::Message::OpenSettings,
-            )) => Task::done(Message::OpenSettings(None)),
+            )) => Task::batch([
+                self.folder_workspace
+                    .close_popups()
+                    .map(Message::FolderWorkspace),
+                Task::done(Message::OpenSettings(None)),
+            ]),
             // Tag commented and Apply tag spacing: their settings are on the Saving page.
             Message::FolderWorkspace(folder_workspace::Message::Batch(batch::Message::Action(
                 batch::ActionMessage::OpenSettings,
             ))) => Task::done(Message::OpenSettings(Some(settings::Page::Saving))),
             Message::CloseRequested(id) => {
+                // `CloseRequested` fires for the Settings window's own OS close button too (the
+                // subscription isn't scoped to one window). Settings has nothing to save and no
+                // video to unload: it closes at once, and must never take the place of the main
+                // window in `pending_close` (issue #105) or stop a running batch.
+                if id != self.main_window {
+                    return window::close(id);
+                }
                 crate::crash_guard::mark_closing();
                 // A batch job may be writing a file: stop it after that file, then close.
                 if self.folder_workspace.is_batch_running() {
@@ -726,18 +961,11 @@ impl FrenameApp {
                     )));
                 }
                 // Save the open file's tags, comment and in/out before closing: otherwise they
-                // are lost silently (issue #21). Only for the main window: `CloseRequested`
-                // also fires for the Settings window's own OS close button (the subscription
-                // isn't scoped to one window), and that must not tell folder_workspace the app
-                // itself is closing — it would wrongly drop a queued folder scan or skip
-                // reopening the video once the (unrelated) unload this triggers finishes.
-                let save = if id == self.main_window {
-                    self.folder_workspace
-                        .flush_open_file()
-                        .map(Message::FolderWorkspace)
-                } else {
-                    Task::none()
-                };
+                // are lost silently (issue #21).
+                let save = self
+                    .folder_workspace
+                    .flush_open_file()
+                    .map(Message::FolderWorkspace);
                 if !self.folder_workspace.needs_media_unload() {
                     return Task::batch([save, window::close(id)]);
                 }
@@ -748,6 +976,13 @@ impl FrenameApp {
                         folder_workspace::Message::MediaViewer(media_viewer::Message::Unload),
                     )),
                 ])
+            }
+            Message::WindowMoved(..)
+            | Message::WindowResized(..)
+            | Message::WindowMaximizedFetched(_)
+                if self.os_fullscreen =>
+            {
+                Task::none()
             }
             Message::WindowMoved(x, y) => {
                 if !self.is_maximized {
@@ -764,6 +999,21 @@ impl FrenameApp {
                 let fetch = self.fetch_window_extra();
                 self.save_window_state();
                 fetch
+            }
+            Message::TitleBar(msg) => {
+                // A press on the bar is a click outside the workspace's menus: they close, as
+                // they did when the controls were inside the workspace.
+                let popups = if matches!(
+                    msg,
+                    title_bar::Message::Moved | title_bar::Message::Released
+                ) {
+                    Task::none()
+                } else {
+                    self.folder_workspace
+                        .close_popups()
+                        .map(Message::FolderWorkspace)
+                };
+                Task::batch([popups, self.handle_title_bar(msg)])
             }
             Message::WindowMaximizedFetched(maximized) => {
                 self.is_maximized = maximized;
@@ -822,6 +1072,7 @@ impl FrenameApp {
                     .folder_workspace
                     .update(msg)
                     .map(Message::FolderWorkspace);
+                let task = Task::batch([task, self.sync_window_mode()]);
                 let demo_steps = match self.demo.as_mut() {
                     Some(demo) if video_ready => demo.video_ready(),
                     _ => None,
@@ -840,7 +1091,10 @@ impl FrenameApp {
                 if batch_finished && self.pending_close.is_some() {
                     return Task::batch([task, self.close_pending()]);
                 }
-                let Some(id) = is_unloaded.then(|| self.pending_close.take()).flatten() else {
+                // A job still running closes the window when it ends (`close_pending`, which saves the
+                // open clip first), not at the first unload.
+                let closes_now = is_unloaded && !self.folder_workspace.is_batch_running();
+                let Some(id) = closes_now.then(|| self.pending_close.take()).flatten() else {
                     return task;
                 };
                 Task::batch([task, window::close(id)])
@@ -848,16 +1102,48 @@ impl FrenameApp {
         }
     }
 
+    /// Put the main window into the OS fullscreen or back to the mode it had, whichever the
+    /// workspace's fullscreen (F5, double click) calls for. Fullscreen is only a flag in the
+    /// workspace, so this runs after every message it handles (a new arm that calls
+    /// `folder_workspace.update` must sync too).
+    fn sync_window_mode(&mut self) -> Task<Message> {
+        // A demo captures the window at the scenario's size: it keeps the in-window view.
+        let wanted = self.folder_workspace.media_fullscreen() && self.demo.is_none();
+        if wanted == self.os_fullscreen {
+            return Task::none();
+        }
+        self.os_fullscreen = wanted;
+        window::set_mode(
+            self.main_window,
+            if wanted {
+                window::Mode::Fullscreen
+            } else {
+                window::Mode::Windowed
+            },
+        )
+    }
+
     /// Close the window waiting to close, unloading a video first (it closes on `Unloaded`).
     fn close_pending(&mut self) -> Task<Message> {
+        // The editor kept working on the open clip while the job ran: its edits are saved now,
+        // like on any close (issue #21).
+        let save = self
+            .folder_workspace
+            .flush_open_file()
+            .map(Message::FolderWorkspace);
         if self.folder_workspace.needs_media_unload() {
-            return Task::done(Message::FolderWorkspace(
-                folder_workspace::Message::MediaViewer(media_viewer::Message::Unload),
-            ));
+            return Task::batch([
+                save,
+                Task::done(Message::FolderWorkspace(
+                    folder_workspace::Message::MediaViewer(media_viewer::Message::Unload),
+                )),
+            ]);
         }
-        self.pending_close
+        let close = self
+            .pending_close
             .take()
-            .map_or_else(Task::none, window::close)
+            .map_or_else(Task::none, window::close);
+        Task::batch([save, close])
     }
 
     pub fn view(&self, window_id: window::Id) -> Element<'_, Message> {
@@ -866,14 +1152,48 @@ impl FrenameApp {
                 .map(Message::Settings);
         }
         let tag_palette = TagPalette::from_monochrome(self.settings.settings().monochrome_tags);
-        let update_available = self.settings.updates().available_version();
-        folder_workspace::view::view(&self.folder_workspace, tag_palette, update_available)
-            .map(Message::FolderWorkspace)
+        let workspace = folder_workspace::view::view(&self.folder_workspace, tag_palette)
+            .map(Message::FolderWorkspace);
+        // In the OS fullscreen the video takes the whole monitor: no title bar over it. An empty
+        // space rather than no child, so the workspace keeps its place in the tree (and its
+        // scroll positions).
+        let bar = if self.os_fullscreen || self.folder_workspace.media_fullscreen() {
+            iced::widget::space().into()
+        } else {
+            let mut parts = folder_workspace::view::title_bar_parts(
+                &self.folder_workspace,
+                self.settings.updates().available_version(),
+                self.settings.updates().whats_new(),
+            )
+            .map(Message::FolderWorkspace);
+            if let (Some(_), Some(folder)) = (&self.demo, parts.folder.as_mut()) {
+                folder.parent = crate::demo::SHOWN_PARENT.to_string();
+            }
+            title_bar::view::view(
+                parts,
+                self.title_bar.pressed(),
+                self.is_maximized,
+                Message::TitleBar,
+            )
+        };
+        let window = iced::widget::column![bar, workspace];
+        // Without the system's frame, the window's own edges resize it; a maximized or fullscreen
+        // window has none. An empty layer rather than none keeps the tree's shape.
+        let resizable =
+            !(self.is_maximized || self.os_fullscreen || self.folder_workspace.media_fullscreen());
+        let edges = if resizable {
+            title_bar::view::edges(Message::TitleBar)
+        } else {
+            iced::widget::space().into()
+        };
+        iced::widget::stack![window, edges].into()
     }
 
     /// Tell the subtitle action the settings it uses: the languages and the cue length.
     fn subtitle_config(&self) -> Task<Message> {
         let settings = self.settings.settings();
+        // Also the layout a Premiere transcript is read with, when it is shown as subtitles.
+        frename_core::set_cue_length(settings.subtitle_cue_length);
         Task::done(subtitles_message(
             batch::generate_subtitles::Message::SetConfig(batch::generate_subtitles::Config {
                 languages: settings.subtitle_languages.clone(),
@@ -882,12 +1202,32 @@ impl FrenameApp {
         ))
     }
 
+    /// The demo's key states (see [`crate::demo::DemoRun::key_states`]), passed to the settings
+    /// as a real read's answers would be.
+    fn demo_key_states(&mut self) -> Task<Message> {
+        let states =
+            crate::demo::DemoRun::key_states(|which| self.settings.begin_key_request(which));
+        Task::batch(states.into_iter().map(|(which, message)| {
+            Task::done(Message::Settings(settings::Message::Key(which, message)))
+        }))
+    }
+
     /// The demo's screenshot: of the main window, or of the settings window, opened for it.
     fn demo_capture(&mut self) -> Task<Message> {
         let settings_page = self.demo.as_ref().and_then(|d| d.settings_page());
         let (open, window, size) = match settings_page {
             Some(page) => {
-                let open = self.open_settings_on(Some(page));
+                let keys = self
+                    .demo
+                    .as_ref()
+                    .map(|d| d.settings_keys())
+                    .unwrap_or_default();
+                // One after another: each key acts on what the one before it changed.
+                let presses = keys
+                    .into_iter()
+                    .map(|key| Task::done(Message::Settings(key)))
+                    .fold(Task::none(), |all: Task<Message>, key| all.chain(key));
+                let open = self.open_settings_on(Some(page)).chain(presses);
                 let id = self.settings_window.unwrap_or(self.main_window);
                 let size = SETTINGS_WINDOW_SIZE;
                 (open, id, Some((size.width as u32, size.height as u32)))
@@ -904,8 +1244,8 @@ impl FrenameApp {
     /// shows the page it showed last, or Updates when an update is ready (the dot on the
     /// settings button leads there).
     fn open_settings_on(&mut self, page: Option<settings::Page>) -> Task<Message> {
-        self.settings.refresh_spend();
-        let update_ready = self.settings.updates().available_version().is_some();
+        let update_ready = self.settings.updates().available_version().is_some()
+            || self.settings.updates().whats_new().is_some();
         let page = settings::Page::to_open(page, update_ready);
         let show = page.map_or_else(Task::none, |page| {
             self.settings.show_page(page).map(Message::Settings)
@@ -913,21 +1253,18 @@ impl FrenameApp {
         if let Some(id) = self.settings_window {
             return Task::batch([window::gain_focus(id), show]);
         }
+        // A new window starts without keyboard focus (§11).
+        self.settings.clear_focus();
         // Whether a key is saved is read each time the window opens, not at start-up: reading
         // may unlock a keyring, and a keyring locked before may be open now.
-        let read_key = if self.demo.is_some() {
-            let states =
-                crate::demo::DemoRun::key_states(|which| self.settings.begin_key_request(which));
-            Task::batch(states.into_iter().map(|(which, message)| {
-                Task::done(Message::Settings(settings::Message::Key(which, message)))
-            }))
-        } else {
-            Task::batch(
-                [ApiKey::Anthropic, ApiKey::Soniox].map(|which| {
+        let read_key =
+            if self.demo.is_some() {
+                self.demo_key_states()
+            } else {
+                Task::batch(ApiKey::ALL.map(|which| {
                     key_task(which, self.settings.begin_key_request(which), || Ok(()))
-                }),
-            )
-        };
+                }))
+            };
         let (id, open) = window::open(window::Settings {
             size: SETTINGS_WINDOW_SIZE,
             min_size: Some(SETTINGS_MIN_SIZE),
@@ -938,6 +1275,20 @@ impl FrenameApp {
         });
         self.settings_window = Some(id);
         Task::batch([open.discard(), read_key, show])
+    }
+
+    /// The title bar's buttons, moves and the window's edges, done to the main window.
+    fn handle_title_bar(&mut self, msg: title_bar::Message) -> Task<Message> {
+        let id = self.main_window;
+        match self.title_bar.update(msg) {
+            None => Task::none(),
+            Some(title_bar::WindowOp::Drag) => window::drag(id),
+            Some(title_bar::WindowOp::Resize(edge)) => window::drag_resize(id, edge.direction()),
+            Some(title_bar::WindowOp::ToggleMaximize) => window::toggle_maximize(id),
+            Some(title_bar::WindowOp::SystemMenu) => window::show_system_menu(id),
+            Some(title_bar::WindowOp::Minimize) => window::minimize(id, true),
+            Some(title_bar::WindowOp::Close) => Task::done(Message::CloseRequested(id)),
+        }
     }
 
     fn close_settings(&mut self) -> Task<Message> {
@@ -973,7 +1324,7 @@ impl FrenameApp {
         Subscription::batch([
             self.drag_drop_state.subscription().map(Message::DragDrop),
             self.folder_workspace
-                .subscription()
+                .subscription(self.main_window)
                 .map(Message::FolderWorkspace),
             window::close_requests().map(Message::CloseRequested),
             paste_tags_sub,
@@ -1076,6 +1427,139 @@ mod tests {
         let _app = FrenameApp::new(window::Id::unique(), None);
     }
 
+    /// An app whose main window's video is still loading, so closing must wait for the unload.
+    fn app_with_loading_video() -> (FrenameApp, window::Id, window::Id) {
+        let main = window::Id::unique();
+        let settings = window::Id::unique();
+        let mut app = FrenameApp::new(main, None);
+        app.settings_window = Some(settings);
+        app.folder_workspace
+            .media_viewer_mut()
+            .pretend_video_loading(true);
+        assert!(app.folder_workspace.needs_media_unload());
+        (app, main, settings)
+    }
+
+    fn toggle_fullscreen(app: &mut FrenameApp) {
+        let _ = app.update(Message::FolderWorkspace(
+            folder_workspace::Message::ToggleMediaFullscreen,
+        ));
+    }
+
+    /// Issue #305: the video's fullscreen takes the whole monitor, and leaving it puts the window
+    /// back; the size the fullscreen window reports is not the window's own and is not saved.
+    #[test]
+    fn fullscreen_follows_the_workspace_into_the_os_fullscreen_and_back() {
+        let (mut app, ..) = app_with_loading_video();
+        let size = app.window_size;
+        toggle_fullscreen(&mut app);
+        assert!(app.os_fullscreen);
+        let _ = app.update(Message::WindowResized(2560.0, 1440.0));
+        let _ = app.update(Message::WindowMoved(0.0, 0.0));
+        assert_eq!(
+            app.window_size, size,
+            "the fullscreen size is not remembered"
+        );
+        toggle_fullscreen(&mut app);
+        assert!(!app.os_fullscreen);
+        let _ = app.update(Message::WindowResized(1000.0, 700.0));
+        assert_eq!(
+            app.window_size,
+            (1000.0, 700.0),
+            "tracked again after leaving"
+        );
+    }
+
+    #[test]
+    fn escape_leaves_the_os_fullscreen() {
+        let (mut app, ..) = app_with_loading_video();
+        toggle_fullscreen(&mut app);
+        assert!(app.os_fullscreen);
+        let _ = app.update(Message::FolderWorkspace(
+            folder_workspace::Message::EscapePressed,
+        ));
+        assert!(!app.os_fullscreen);
+    }
+
+    /// #64: the title bar is outside the workspace's click-elsewhere layer, so its presses close
+    /// the workspace's menus themselves; Settings is taken by the app before the workspace.
+    #[test]
+    fn title_bar_presses_and_settings_close_the_recent_folders_list() {
+        let presses = [
+            Message::FolderWorkspace(folder_workspace::Message::Folder(
+                folder::Message::OpenSettings,
+            )),
+            Message::TitleBar(title_bar::Message::Pressed),
+            Message::TitleBar(title_bar::Message::Minimize),
+        ];
+        for press in presses {
+            let mut app = FrenameApp::new(window::Id::unique(), None);
+            let _ = app.update(Message::FolderWorkspace(
+                folder_workspace::Message::RecentFolders(
+                    crate::features::recent_folders::Message::Toggle,
+                ),
+            ));
+            assert!(app.folder_workspace.recent_folders().is_open());
+            let _ = app.update(press);
+            assert!(!app.folder_workspace.recent_folders().is_open());
+        }
+    }
+
+    #[test]
+    fn fullscreen_without_a_video_stays_a_window() {
+        let mut app = FrenameApp::new(window::Id::unique(), None);
+        toggle_fullscreen(&mut app);
+        assert!(!app.os_fullscreen);
+    }
+
+    fn unload(app: &mut FrenameApp) {
+        app.folder_workspace
+            .media_viewer_mut()
+            .pretend_video_loading(false);
+        let _ = app.update(Message::FolderWorkspace(
+            folder_workspace::Message::MediaViewer(media_viewer::Message::Unloaded),
+        ));
+    }
+
+    /// Issue #105: the Settings window's close used to overwrite the id the main window's close
+    /// was waiting on, so the one `Unloaded` closed only Settings and the app did not quit.
+    #[test]
+    fn closing_the_main_window_then_settings_before_the_unload_still_quits() {
+        let (mut app, main, settings) = app_with_loading_video();
+        let _ = app.update(Message::CloseRequested(main));
+        let _ = app.update(Message::CloseRequested(settings));
+        assert_eq!(app.pending_close, Some(main));
+        unload(&mut app);
+        assert_eq!(app.pending_close, None, "the main window was closed");
+    }
+
+    #[test]
+    fn closing_settings_then_the_main_window_before_the_unload_still_quits() {
+        let (mut app, main, settings) = app_with_loading_video();
+        let _ = app.update(Message::CloseRequested(settings));
+        assert_eq!(
+            app.pending_close, None,
+            "Settings never waits for an unload"
+        );
+        let _ = app.update(Message::CloseRequested(main));
+        assert_eq!(app.pending_close, Some(main));
+        unload(&mut app);
+        assert_eq!(app.pending_close, None, "the main window was closed");
+    }
+
+    #[test]
+    fn a_second_close_of_the_main_window_keeps_waiting_for_the_unload() {
+        let (mut app, main, _) = app_with_loading_video();
+        let _ = app.update(Message::CloseRequested(main));
+        let _ = app.update(Message::CloseRequested(main));
+        assert_eq!(app.pending_close, Some(main));
+        unload(&mut app);
+        assert_eq!(app.pending_close, None);
+        // Once unloaded, a close needs no waiting at all.
+        let _ = app.update(Message::CloseRequested(main));
+        assert_eq!(app.pending_close, None);
+    }
+
     fn ctrl_key(
         key: &str,
         code: keyboard::key::Code,
@@ -1130,6 +1614,202 @@ mod tests {
         assert!(matches!(
             shortcut("z", Code::KeyZ, false),
             Some(folder_workspace::Message::Undo)
+        ));
+    }
+
+    #[test]
+    fn ctrl_shift_c_and_v_copy_and_paste_a_timecode() {
+        use keyboard::key::{Code, Physical};
+        let mods = keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT;
+        let press = |ch: &str, code: Code| {
+            let key = keyboard::Key::Character(ch.into());
+            main_window_event(
+                iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: Physical::Code(code),
+                    location: keyboard::Location::Standard,
+                    modifiers: mods,
+                    text: None,
+                    repeat: false,
+                }),
+                event::Status::Ignored,
+                window::Id::unique(),
+            )
+        };
+        assert!(matches!(
+            press("C", Code::KeyC),
+            Some(Message::FolderWorkspace(
+                folder_workspace::Message::CopyTimecode
+            ))
+        ));
+        assert!(matches!(
+            press("V", Code::KeyV),
+            Some(Message::FolderWorkspace(
+                folder_workspace::Message::PasteTimecode
+            ))
+        ));
+    }
+
+    fn arrow(
+        named: keyboard::key::Named,
+        modifiers: keyboard::Modifiers,
+        status: event::Status,
+    ) -> Option<folder_workspace::Message> {
+        use keyboard::key::Code;
+        let code = match named {
+            keyboard::key::Named::ArrowRight => Code::ArrowRight,
+            keyboard::key::Named::Home => Code::Home,
+            _ => Code::ArrowLeft,
+        };
+        let key = keyboard::Key::Named(named);
+        let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: keyboard::key::Physical::Code(code),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: true,
+        });
+        match main_window_event(event, status, window::Id::unique()) {
+            Some(Message::FolderWorkspace(m)) => Some(m),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn alt_arrows_step_frames_and_ctrl_alt_arrows_still_rotate() {
+        use folder_workspace::Message as W;
+        use keyboard::key::Named;
+        use video_controls::FrameStep;
+        let alt = keyboard::Modifiers::ALT;
+        let idle = event::Status::Ignored;
+        assert!(matches!(
+            arrow(Named::ArrowLeft, alt, idle),
+            Some(W::StepFrame(FrameStep::Back))
+        ));
+        // Held: auto-repeat keeps stepping.
+        assert!(matches!(
+            arrow(Named::ArrowRight, alt, idle),
+            Some(W::StepFrame(FrameStep::Forward))
+        ));
+        // A text field had the keys: the workspace decides (not in the comment box).
+        assert!(matches!(
+            arrow(Named::ArrowRight, alt, event::Status::Captured),
+            Some(W::StepFrameWhileTyping(FrameStep::Forward))
+        ));
+        let ctrl_alt = keyboard::Modifiers::CTRL | keyboard::Modifiers::ALT;
+        assert!(!matches!(
+            arrow(Named::ArrowLeft, ctrl_alt, idle),
+            Some(W::StepFrame(_))
+        ));
+        assert!(matches!(
+            arrow(Named::ArrowLeft, keyboard::Modifiers::empty(), idle),
+            Some(W::TagPanel(_))
+        ));
+    }
+
+    #[test]
+    fn f6_adds_the_first_suggested_tag_and_shift_f6_all_of_them_once_per_press() {
+        use file_name_panel::Message as P;
+        use folder_workspace::Message as W;
+        let f6 = |modifiers: keyboard::Modifiers, repeat: bool, status: event::Status| {
+            let key = keyboard::Key::Named(keyboard::key::Named::F6);
+            let event = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key,
+                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::F6),
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: None,
+                repeat,
+            });
+            main_window_event(event, status, window::Id::unique())
+        };
+        let none = keyboard::Modifiers::empty();
+        assert!(matches!(
+            f6(none, false, event::Status::Ignored),
+            Some(Message::FolderWorkspace(W::FileNamePanel(
+                P::AddFirstSuggestedTag
+            )))
+        ));
+        // Like the other F-keys, also while a search field has the focus.
+        assert!(matches!(
+            f6(keyboard::Modifiers::SHIFT, false, event::Status::Captured),
+            Some(Message::FolderWorkspace(W::FileNamePanel(
+                P::AddAllSuggestedTags
+            )))
+        ));
+        // Ctrl+F6 asks for suggestions for the open clip.
+        assert!(matches!(
+            f6(keyboard::Modifiers::CTRL, false, event::Status::Captured),
+            Some(Message::FolderWorkspace(W::SuggestTagsOnOpenClip))
+        ));
+        assert!(
+            matches!(f6(none, true, event::Status::Ignored), Some(Message::Noop)),
+            "a held key adds once"
+        );
+    }
+
+    #[test]
+    fn home_goes_to_the_start_and_a_text_field_s_home_asks_the_workspace() {
+        use folder_workspace::Message as W;
+        use keyboard::key::Named;
+        let none = keyboard::Modifiers::empty();
+        assert!(matches!(
+            arrow(Named::Home, none, event::Status::Ignored),
+            Some(W::GoToStart)
+        ));
+        assert!(matches!(
+            arrow(Named::Home, none, event::Status::Captured),
+            Some(W::GoToStartWhileTyping)
+        ));
+        // Shift+Home selects text in a field; it is not this key.
+        assert!(!matches!(
+            arrow(
+                Named::Home,
+                keyboard::Modifiers::SHIFT,
+                event::Status::Captured
+            ),
+            Some(W::GoToStartWhileTyping)
+        ));
+    }
+
+    /// Issue #480: Ctrl+V a text field took pastes tags only if that field is the tag search
+    /// (the workspace asks); with no field focused it pastes tags as before.
+    #[test]
+    fn ctrl_v_in_a_text_field_asks_whether_it_is_the_tag_search() {
+        let (ev, _, id) = ctrl_key("v", keyboard::key::Code::KeyV, false);
+        assert!(matches!(
+            ctrl_v_paste_tags_handler(ev.clone(), event::Status::Captured, id),
+            Some(Message::FolderWorkspace(
+                folder_workspace::Message::PasteTagsWhileTyping
+            ))
+        ));
+        assert!(matches!(
+            ctrl_v_paste_tags_handler(ev, event::Status::Ignored, id),
+            Some(Message::FolderWorkspace(
+                folder_workspace::Message::PasteTags
+            ))
+        ));
+    }
+
+    /// Issue #480: Shift+Space typed into a text field (a capital after a space in the comment)
+    /// toggles a tag only if that field is the tag search; with no field focused it toggles.
+    #[test]
+    fn shift_space_in_a_text_field_asks_whether_it_is_the_tag_search() {
+        use keyboard::key::Named;
+        let shift = keyboard::Modifiers::SHIFT;
+        assert!(matches!(
+            arrow(Named::Space, shift, event::Status::Captured),
+            Some(folder_workspace::Message::ToggleSelectedTagWhileTyping)
+        ));
+        assert!(matches!(
+            arrow(Named::Space, shift, event::Status::Ignored),
+            Some(folder_workspace::Message::TagPanel(
+                tag_panel::Message::ToggleSelectedTag
+            ))
         ));
     }
 

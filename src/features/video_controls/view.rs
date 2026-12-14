@@ -2,11 +2,16 @@
 //! [`Command`]: the same one is drawn as an icon button in the bar or as an item of **More**
 //! when the pane is too narrow for it (see [`super::Fold`]).
 
+use std::time::Duration;
+
+use frename_core::{TimeFormat, TimecodeStyle};
+
 use iced::widget::{button as iced_button, container, mouse_area, row, stack, Row};
 use iced::{mouse, Alignment, Element, Length, Padding};
 
 use super::progress_bar::{BarMarker, ProgressBar};
-use super::{Message, VideoControlsState};
+use super::{FrameStep, Message, TimeEdit, VideoControlsState};
+use crate::ui::form;
 use crate::ui::icon_button::IconButton;
 use crate::ui::icons::{icon, Icon};
 use crate::ui::menu::MenuItem;
@@ -174,6 +179,24 @@ pub fn transport(state: &VideoControlsState) -> [Command<Message>; 3] {
     ]
 }
 
+/// One frame back and one frame forward: around the play button, or in More.
+pub fn frame_step() -> [Command<Message>; 2] {
+    [
+        Command::icon(
+            Icon::StepBack,
+            fl!("video-controls-frame-back"),
+            &["Alt", "←"],
+            Some(Message::StepFrame(FrameStep::Back)),
+        ),
+        Command::icon(
+            Icon::StepForward,
+            fl!("video-controls-frame-forward"),
+            &["Alt", "→"],
+            Some(Message::StepFrame(FrameStep::Forward)),
+        ),
+    ]
+}
+
 /// The in and out points: words, as they are on the keys.
 pub fn in_out() -> [Command<Message>; 2] {
     [
@@ -260,17 +283,72 @@ pub fn rotate(cannot_rotate: Option<String>) -> [Command<Message>; 2] {
     ]
 }
 
-/// `00:10 / 00:30`, fixed wide so it never moves.
-pub fn time_readout<'a>(state: &VideoControlsState, position_secs: f32) -> Element<'a, Message> {
-    let readout = format!(
-        "{} / {}",
-        clock(position_secs),
-        clock(state.duration_secs())
-    );
-    container(text::mono(readout).wrapping(iced::widget::text::Wrapping::None))
-        .width(TIME_READOUT_WIDTH)
-        .align_right(TIME_READOUT_WIDTH)
+/// `00:10 / 00:30`, fixed wide so it never moves. Paused, the playhead shows its milliseconds
+/// (`00:10.250 / 00:30`): the exact time of a frame stepped to. In a timecode style (#309) it is
+/// `00:00:10:06 / 00:00:30:00`, frames playing or paused.
+///
+/// `slow`: a frame step has waited long (#196); the readout dims to `text.disabled` while it does.
+pub fn time_readout<'a>(
+    state: &VideoControlsState,
+    position: Duration,
+    slow: bool,
+    format: TimeFormat,
+) -> Element<'a, Message> {
+    let width = readout_width(format);
+    if let Some(edit) = state.time_edit() {
+        return time_field(edit, width, format);
+    }
+    let playing = state.is_playing();
+    let millis = |at: Duration| u64::try_from(at.as_millis()).unwrap_or(u64::MAX);
+    let position = format.format_with(millis(position), |_| {
+        if playing {
+            clock(position.as_secs_f32())
+        } else {
+            precise_clock(position)
+        }
+    });
+    let duration = Duration::try_from_secs_f32(state.duration_secs().max(0.0)).unwrap_or_default();
+    let duration = format.format_with(millis(duration), |_| clock(state.duration_secs()));
+    let readout = format!("{position} / {duration}");
+    let readout = text::mono(readout).wrapping(iced::widget::text::Wrapping::None);
+    let readout = readout.color(time_readout_color(slow));
+    // A click types a time, a right click copies it (#308).
+    mouse_area(container(readout).width(width).align_right(width))
+        .on_press(Message::EditTime)
+        .on_right_press(Message::CopyTimecode)
+        .interaction(mouse::Interaction::Text)
         .into()
+}
+
+/// The id of the time field, to give it the keys when it opens.
+pub const TIME_EDIT_ID: &str = "time_edit";
+
+/// The readout's place while the editor types a time: `Enter` seeks, `Esc` leaves; the edge is
+/// red after an `Enter` the text did not pass.
+fn time_field<'a>(edit: &TimeEdit, width: f32, format: TimeFormat) -> Element<'a, Message> {
+    let hint = match format.effective_style() {
+        TimecodeStyle::Default => "00:00:00.000",
+        _ => "00:00:00:00",
+    };
+    let field = if edit.invalid {
+        form::invalid_text_field(hint, &edit.text)
+    } else {
+        form::text_field(hint, &edit.text)
+    };
+    field
+        .id(TIME_EDIT_ID)
+        .on_input(Message::TimeEdited)
+        .on_submit(Message::SubmitTime)
+        .width(width)
+        .into()
+}
+
+/// The readout's width: the timecode styles are longer than `mm:ss`.
+pub fn readout_width(format: TimeFormat) -> f32 {
+    match format.effective_style() {
+        TimecodeStyle::Default => TIME_READOUT_WIDTH,
+        _ => TIME_READOUT_FRAMES_WIDTH,
+    }
 }
 
 /// `mm:ss`, or `h:mm:ss` from an hour on.
@@ -282,6 +360,12 @@ pub fn clock(secs: f32) -> String {
     } else {
         format!("{minutes:02}:{seconds:02}")
     }
+}
+
+/// [`clock`] with milliseconds: `00:10.250`.
+pub fn precise_clock(position: Duration) -> String {
+    let millis = position.as_millis();
+    format!("{}.{:03}", clock((millis / 1000) as f32), millis % 1000)
 }
 
 /// The volume slider alone: in the bar after its icon, or in More.
@@ -377,22 +461,15 @@ pub struct MarkerLabel<'a> {
 
 /// Room the label's padding, edge and pencil take besides the name, and its margins.
 const LABEL_CHROME: f32 = 2.0 * SPACE_S + SPACE_TIGHT + ICON_S + 2.0 * RING + 2.0 * SPACE_XS;
-/// A generous average advance of a character of the label's 12 px text.
-const LABEL_CHAR_ADVANCE: f32 = 6.8;
-/// A name is never cut shorter than this many characters.
-const LABEL_MIN_CHARS: usize = 12;
 /// The label's edge in its marker's color: a little heavier than a line, so the color reads.
 const LABEL_EDGE: f32 = LINE * 1.5;
 
-/// `name`, cut with "…" so the label fits a player `width` px wide.
+/// `name`, cut with "…" so the label fits a player `width` px wide. The name is measured with the
+/// fonts it is drawn in, so a Chinese or Japanese name (about twice as wide a character as a
+/// Latin one) is cut where it really ends (#546).
 fn fit_label(name: &str, width: f32) -> String {
-    let fits = ((width - LABEL_CHROME) / LABEL_CHAR_ADVANCE).max(1.0) as usize;
-    let room = fits.max(LABEL_MIN_CHARS);
-    if name.chars().count() <= room {
-        return name.to_string();
-    }
-    let cut: String = name.chars().take(room.saturating_sub(1)).collect();
-    format!("{}…", cut.trim_end())
+    let room = (width - LABEL_CHROME).max(MARKER_LABEL_MIN_NAME_WIDTH);
+    text::fit_any_style(name, room, TEXT_TOOLTIP).into_owned()
 }
 
 const LABEL_PADDING: Padding = Padding {
@@ -432,17 +509,20 @@ fn marker_label_button(label: MarkerLabel<'_>) -> Element<'_, Message> {
                 status,
                 iced_button::Status::Hovered | iced_button::Status::Pressed
             );
+            // A pill tinted with the marker's color, without a shadow: it must not read as a
+            // tooltip (a `bg.overlay` box with a subtle edge) when one opens next to it.
+            let fill = over(BG_RAISED, faded(color, MARKER_LABEL_TINT));
             iced_button::Style {
                 background: Some(iced::Background::Color(if hovered {
-                    over(BG_OVERLAY, HOVER)
+                    over(fill, HOVER)
                 } else {
-                    BG_OVERLAY
+                    fill
                 })),
                 text_color: TEXT,
                 border: iced::Border {
                     color,
                     width: LABEL_EDGE,
-                    radius: RADIUS_M.into(),
+                    radius: RADIUS_FULL.into(),
                 },
                 ..style::button(ButtonKind::Ghost)(theme, status)
             }
@@ -454,6 +534,12 @@ fn marker_label_button(label: MarkerLabel<'_>) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_readout_dims_only_while_a_step_is_slow() {
+        assert_eq!(time_readout_color(false), TEXT_SECONDARY);
+        assert_eq!(time_readout_color(true), TEXT_DISABLED);
+    }
 
     #[test]
     fn scrolling_up_raises_volume_and_down_lowers_it_clamped() {
@@ -499,13 +585,27 @@ mod tests {
         let long = "Close-up of the blue Turkish Airlines sign hanging from the ceiling";
         let fitted = fit_label(long, 300.0);
         assert!(fitted.ends_with('…'), "{fitted}");
-        assert!(fitted.chars().count() as f32 * LABEL_CHAR_ADVANCE + LABEL_CHROME <= 300.0);
+        assert!(text::any_style_width(&fitted, TEXT_TOOLTIP) + LABEL_CHROME <= 300.0);
+    }
+
+    /// #546: a Japanese name draws about twice as wide a character as a Latin one. It is cut so
+    /// the label fits the player, where a Latin average let it run past the player's edge.
+    #[test]
+    fn a_japanese_marker_name_is_cut_to_the_player() {
+        let name =
+            "夜が東から近づくにつれて海岸沿いの街の明かりが次々と灯り始め港の船も明かりをともす";
+        let fitted = fit_label(name, 440.0);
+        assert!(fitted.ends_with('…'), "{fitted}");
+        assert!(text::any_style_width(&fitted, TEXT_TOOLTIP) + LABEL_CHROME <= 440.0);
     }
 
     #[test]
-    fn a_name_keeps_at_least_twelve_characters() {
+    fn a_name_keeps_its_minimum_room_in_a_tiny_player() {
         let fitted = fit_label("Close-up of the blue sign", 10.0);
-        assert_eq!(fitted.chars().count(), LABEL_MIN_CHARS);
+        assert!(fitted.ends_with('…'), "{fitted}");
+        let width = text::any_style_width(&fitted, TEXT_TOOLTIP);
+        assert!(width <= MARKER_LABEL_MIN_NAME_WIDTH, "{fitted}: {width}");
+        assert!(fitted.chars().count() >= 10, "{fitted}");
     }
 
     #[test]
@@ -513,6 +613,55 @@ mod tests {
         assert_eq!(clock(10.4), "00:10");
         assert_eq!(clock(3_725.0), "1:02:05");
         assert_eq!(clock(-1.0), "00:00");
+    }
+
+    #[test]
+    fn the_precise_clock_shows_milliseconds_of_a_frame() {
+        assert_eq!(precise_clock(Duration::from_millis(10_250)), "00:10.250");
+        // Whole milliseconds are shown as they are, however long the clip (an f32 of seconds
+        // is 1-2 ms off past ~2.3 h).
+        assert_eq!(
+            precise_clock(Duration::from_millis(35_999_999)),
+            "9:59:59.999"
+        );
+        assert_eq!(precise_clock(Duration::from_millis(7_517)), "00:07.517");
+        assert_eq!(
+            precise_clock(Duration::from_millis(3_725_999)),
+            "1:02:05.999"
+        );
+        assert_eq!(precise_clock(Duration::ZERO), "00:00.000");
+    }
+
+    /// The longest readout, a clip of under 10 hours paused, fits the readout's fixed width
+    /// (a clip of 10 h or more overflows it, `10:00:00.000 / 10:00:00`; §13.3.5).
+    #[test]
+    fn the_longest_readout_under_10_h_fits_its_width() {
+        let longest = format!(
+            "{} / {}",
+            precise_clock(Duration::from_millis(35_999_500)),
+            clock(35_999.0)
+        );
+        assert_eq!(longest, "9:59:59.500 / 9:59:59");
+        let width = longest.chars().count() as f32 * MONO_CHAR_WIDTH;
+        assert!(
+            width <= TIME_READOUT_WIDTH,
+            "{width} > {TIME_READOUT_WIDTH}"
+        );
+    }
+
+    #[test]
+    fn the_longest_timecode_readout_fits_its_width() {
+        let longest = "00:00:10:06 / 00:00:30:00";
+        let width = longest.chars().count() as f32 * MONO_CHAR_WIDTH;
+        assert!(
+            width <= TIME_READOUT_FRAMES_WIDTH,
+            "{width} > {TIME_READOUT_FRAMES_WIDTH}"
+        );
+        let steady = TimeFormat::new(TimecodeStyle::Premiere, Some(25.0));
+        assert_eq!(readout_width(steady), TIME_READOUT_FRAMES_WIDTH);
+        // Without a steady frame rate the readout keeps its default width.
+        let variable = TimeFormat::new(TimecodeStyle::Premiere, None);
+        assert_eq!(readout_width(variable), TIME_READOUT_WIDTH);
     }
 
     #[test]

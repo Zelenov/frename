@@ -3,21 +3,26 @@
 //! SemiBold and underlined, so it does not rest on color.
 
 use iced::border::Radius;
-use iced::widget::{button, column, container, row, space, Row};
+use iced::widget::{button, column, container, row, space, stack, Row};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use super::icons::{icon, Icon};
 use super::style::{self, ButtonKind};
 use super::text;
 use super::tokens::*;
+use super::tooltip::{self, Position};
 
-/// One segment: its icon, its words, an optional count after them.
+/// One segment: its icon, its words, an optional count after them and an optional tooltip.
 pub struct Segment<M> {
     pub icon: Option<Icon>,
     pub label: String,
-    pub count: Option<usize>,
+    pub count: Option<String>,
+    /// The widest count the segment can show: its width is kept while the count is hidden or
+    /// narrower, so the control never changes width (and moves nothing beside it).
+    pub count_room: Option<String>,
     pub selected: bool,
     pub on_press: M,
+    pub tip: Option<String>,
 }
 
 const PADDING: Padding = Padding {
@@ -41,15 +46,26 @@ fn corners(first: bool, last: bool) -> Radius {
 
 fn segment<'a, M: Clone + 'a>(s: Segment<M>, first: bool, last: bool) -> Element<'a, M> {
     let color = if s.selected { TEXT } else { TEXT_SECONDARY };
-    let label = if s.selected {
+    // Every segment reserves the width of its label in SemiBold (a transparent copy under the
+    // visible one), so selecting it moves nothing: the weight changes, not the width. The words
+    // start where they did and the count after them stays where it was.
+    let sizer = text::strong(s.label.clone()).color(Color::TRANSPARENT);
+    let shown = if s.selected {
         text::strong(s.label)
     } else {
         text::body(s.label).color(color)
     };
+    let label = stack![sizer, shown];
     let words = row![]
         .push(s.icon.map(|glyph| icon(glyph, ICON_M, color)))
         .push(label)
-        .push(s.count.map(|n| text::caption(n.to_string())))
+        .push(match (s.count, s.count_room) {
+            (count, Some(room)) => Some(Element::from(stack![
+                text::caption(room).color(Color::TRANSPARENT),
+                text::caption(count.unwrap_or_default()),
+            ])),
+            (count, None) => count.map(|c| text::caption(c).into()),
+        })
         .spacing(SPACE_TIGHT)
         .align_y(Alignment::Center);
     let underline = container(space())
@@ -70,7 +86,7 @@ fn segment<'a, M: Clone + 'a>(s: Segment<M>, first: bool, last: bool) -> Element
     .align_x(Alignment::Center);
     let kind = ButtonKind::Segment(s.selected);
     let radius = corners(first, last);
-    button(content)
+    let button = button(content)
         .padding(PADDING)
         .height(CONTROL_HEIGHT - 2.0 * LINE)
         .on_press(s.on_press)
@@ -80,8 +96,11 @@ fn segment<'a, M: Clone + 'a>(s: Segment<M>, first: bool, last: bool) -> Element
             look.border.width = 0.0;
             look.border.radius = radius;
             look
-        })
-        .into()
+        });
+    match s.tip {
+        Some(tip) => tooltip::tip_text(button, tip, Position::Bottom),
+        None => button.into(),
+    }
 }
 
 /// The segments side by side in one box, a line between each two.

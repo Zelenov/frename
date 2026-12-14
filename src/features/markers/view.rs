@@ -1,26 +1,33 @@
 //! The marker list (design system §13.3.6): one row per marker, read-only like a subtitle cue,
 //! except the one row open for renaming. A row is as tall as its name's lines; the list is
-//! scrolled to a row by an estimate of the rows above it ([`row_offset`]), as the subtitle list is.
+//! scrolled to a row by the measured heights of the rows above it ([`row_offset`]).
 
-use frename_core::{format_marker_time, Marker, MarkerColor, AI_MARKER_COLOR, MARKER_SNAP_MS};
+use std::borrow::Cow;
+
+use frename_core::{
+    format_marker_time, Marker, MarkerColor, TimeFormat, AI_MARKER_COLOR, MARKER_SNAP_MS,
+};
 use iced::widget::{
     button, column, container, hover, mouse_area, row, space, stack, text_editor, Column,
 };
 use iced::{Alignment, Background, Border, Element, Length, Padding};
 
-use super::{MarkersState, Message};
+use super::{describe, MarkersState, Message};
+use crate::features::batch::describe_ai;
+use crate::features::media_viewer::video::SideSearch;
 use crate::ui::button::{self as ui_button};
 use crate::ui::icon_button::IconButton;
-use crate::ui::icons::{icon, Icon};
+use crate::ui::icons::{icon, spinner, Icon};
 use crate::ui::palette::marker_color;
 use crate::ui::style::{self, ButtonKind};
 use crate::ui::tokens::*;
 use crate::ui::tooltip::{self, Position, Tip};
 use crate::ui::{empty, list, scroll, text};
+use crate::widgets::bounds_reporter::BoundsReporter;
 
 pub const MARKER_LIST_SCROLLABLE_ID: &str = "marker_list";
 pub const MARKER_NAME_INPUT_ID: &str = "marker_name_input";
-/// (Scroll estimate only.) Room for a name's text in a row of the list at its widest: the list less its inset, the
+/// (Comment clamp only.) Room for a name's text in a row of the list at its widest: the list less its inset, the
 /// row's inset and the scroll gutter.
 const NAME_ROOM: f32 = SIDE_LIST_MAX_WIDTH - SPACE_S - SPACE_S - SPACE_S - SCROLL_GUTTER;
 /// A generous average advance of a character of the name.
@@ -40,25 +47,53 @@ const FIELD_INSET: Padding = Padding {
     right: SPACE_S,
 };
 
-/// How many lines the name of `marker` wraps to in the list, as an estimate: good enough to
-/// scroll a row into view.
-fn name_lines(marker: &Marker) -> usize {
-    let per_line = (NAME_ROOM / NAME_CHAR_ADVANCE) as usize;
-    marker.name.chars().count().div_ceil(per_line).max(1)
+/// A comment shows at most this many lines in a row that is not open.
+const COMMENT_LINES: usize = 3;
+
+/// `comment` cut to [`COMMENT_LINES`] lines of a row (by [`text::wrap_estimate`]), ending in
+/// "…" when cut.
+fn clamped_comment(comment: &str) -> Cow<'_, str> {
+    let all = comment.lines().count();
+    let mut left = COMMENT_LINES;
+    let mut kept: Vec<String> = Vec::new();
+    for line in comment.lines() {
+        let estimate = text::wrap_estimate(line, NAME_ROOM, NAME_CHAR_ADVANCE, left);
+        if let Some(cut) = estimate.cut {
+            kept.push(format!("{}…", line[..cut].trim_end()));
+            return Cow::Owned(kept.join("\n"));
+        }
+        left -= estimate.rows;
+        if left == 0 && kept.len() + 1 < all {
+            // More lines follow: this one ends in "…", within the rows it had. A line that
+            // filled them leaves no room for it, so it is cut (#557).
+            let with = format!("{}…", line.trim_end());
+            let fit = text::wrap_estimate(&with, NAME_ROOM, NAME_CHAR_ADVANCE, estimate.rows);
+            kept.push(match fit.cut {
+                Some(cut) => format!("{}…", with[..cut].trim_end()),
+                None => with,
+            });
+            return Cow::Owned(kept.join("\n"));
+        }
+        kept.push(line.to_string());
+    }
+    Cow::Borrowed(comment)
 }
 
-/// Estimated height of `marker`'s row, for scrolling to a row only: the row itself is as tall as
-/// its content.
-fn row_height(marker: &Marker) -> f32 {
-    MARKER_ROW_HEIGHT + (name_lines(marker) - 1) as f32 * LINE_BODY
+/// Distance from the top of the list to the top of row `index`, from the heights the rows
+/// reported (see [`MarkersState::row_heights`]). A row that has not reported yet counts as one
+/// line, the least it can be.
+pub fn row_offset(heights: &[f32], index: usize) -> f32 {
+    (0..index)
+        .map(|i| heights.get(i).copied().unwrap_or(MARKER_ROW_HEIGHT) + SPACE_XXS)
+        .sum()
 }
 
-/// Distance from the top of the list to the top of row `index`, from the rows above it.
-pub fn row_offset(markers: &[Marker], index: usize) -> f32 {
-    markers
+/// Distance from the top of a list that shows only the markers `shown` to the row of `index`.
+pub fn filtered_row_offset(heights: &[f32], shown: &[usize], index: usize) -> f32 {
+    shown
         .iter()
-        .take(index)
-        .map(|m| row_height(m) + SPACE_XXS)
+        .take_while(|&&i| i < index)
+        .map(|&i| heights.get(i).copied().unwrap_or(MARKER_ROW_HEIGHT) + SPACE_XXS)
         .sum()
 }
 
@@ -66,20 +101,20 @@ pub fn row_offset(markers: &[Marker], index: usize) -> f32 {
 /// tall: `offset`, unless the lit marker (the last one the playhead passed) is out of view, then
 /// the offset the follow uses for it. `None` when the list is right as it is.
 pub fn offset_showing_lit(
-    markers: &[Marker],
+    heights: &[f32],
     passed: Option<usize>,
     offset: f32,
     viewport: f32,
 ) -> Option<f32> {
     let index = passed?;
-    let top = row_offset(markers, index);
-    let bottom = row_offset(markers, index + 1) - SPACE_XXS;
+    let top = row_offset(heights, index);
+    let bottom = row_offset(heights, index + 1) - SPACE_XXS;
     let wanted = crate::ui::scroll::keep_row_in_view(
         offset,
         viewport,
         top,
         bottom,
-        row_offset(markers, index.saturating_sub(1)),
+        row_offset(heights, index.saturating_sub(1)),
     );
     (wanted != offset).then_some(wanted)
 }
@@ -116,31 +151,258 @@ pub fn passed_index(markers: &[Marker], position_ms: u64) -> Option<usize> {
     markers.iter().rposition(|m| m.start_ms <= position_ms)
 }
 
+/// The open clip's playhead and how its times are written.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    pub position_ms: u64,
+    pub format: TimeFormat,
+    /// The in and out points, when both are set.
+    pub in_out: Option<(u64, u64)>,
+}
+
+/// What a search over the list leaves of it: the indices of the markers that match (`None`: all
+/// of them) and the search, for the words to mark.
+#[derive(Clone, Copy)]
+pub struct Narrowed<'a> {
+    pub shown: Option<&'a [usize]>,
+    pub search: &'a SideSearch,
+}
+
+/// The indices of the markers the narrowed list shows: those that match `words`, and always the
+/// marker whose row is open, whose `F2` is still held or that was just added, so an edit that no longer matches (or a
+/// new, nameless marker) does not vanish under the cursor.
+pub fn shown_markers(markers: &[Marker], state: &MarkersState, words: &[String]) -> Vec<usize> {
+    let mut shown = frename_core::matching_markers(markers, words);
+    let keep = [
+        state.edit().map(|edit| edit.guid.as_str()),
+        state.recording().map(|recording| recording.guid.as_str()),
+        state.last_added_guid(),
+    ];
+    for (index, marker) in markers.iter().enumerate() {
+        let kept = marker
+            .guid
+            .as_deref()
+            .is_some_and(|guid| keep.contains(&Some(guid)));
+        if kept && !shown.contains(&index) {
+            shown.push(index);
+        }
+    }
+    shown.sort_unstable();
+    shown
+}
+
 /// The marker list for the side overlay. `markers` is `None` when the file cannot hold them.
 pub fn view<'a>(
     markers: Option<&'a [Marker]>,
     state: &'a MarkersState,
-    position_ms: u64,
-    in_out: Option<(u64, u64)>,
+    clock: Clock,
+    spinner_frame: usize,
+    unnamed: usize,
+    price_usd: Option<f64>,
+    narrowed: Narrowed<'_>,
 ) -> Element<'a, Message> {
-    let list = marker_list(markers, state, position_ms);
-    match in_out {
-        Some(span) => column![in_out_line(span), list].into(),
-        None => list,
+    let time_format = clock.format;
+    let in_out = clock.in_out;
+    let list = marker_list(
+        markers,
+        state,
+        clock.position_ms,
+        spinner_frame,
+        time_format,
+        narrowed.shown,
+        narrowed.search,
+    );
+    let describe_all =
+        markers.and_then(|_| describe_all_bar(state, spinner_frame, unnamed, price_usd));
+    // The list keeps its place in the column whatever shows above it: a child that is missing
+    // moves the ones after it, and a widget that moved starts over, so the name field open in
+    // a row would lose its focus the moment "Describe N unnamed" went away (the first letter
+    // typed into the only unnamed marker).
+    let share = markers.and_then(|markers| share_bar(!markers.is_empty()));
+    column![
+        slot(in_out.map(|span| in_out_line(span, time_format))),
+        slot(share),
+        slot(describe_all),
+        list
+    ]
+    .into()
+}
+
+/// Over the list: "Copy" and "Export…" the markers as text. Nothing for a list with no markers.
+fn share_bar<'a>(any: bool) -> Option<Element<'a, Message>> {
+    if !any {
+        return None;
     }
+    let copy = tooltip::tip(
+        ui_button::with_icon(ButtonKind::Ghost, Icon::Copy, fl!("markers-copy"), true)
+            .on_press(Message::CopyText),
+        Tip::new(fl!("markers-copy-tip")),
+        Position::Bottom,
+    );
+    let export = tooltip::tip(
+        ui_button::with_icon(
+            ButtonKind::Ghost,
+            Icon::FileText,
+            fl!("markers-export"),
+            true,
+        )
+        .on_press(Message::ExportText),
+        Tip::new(fl!("markers-export-tip")),
+        Position::Bottom,
+    );
+    Some(
+        container(row![copy, export].spacing(SPACE_XS))
+            .padding(Padding {
+                left: SPACE_S,
+                right: SCROLL_GUTTER,
+                top: SPACE_XS,
+                bottom: 0.0,
+            })
+            .width(Length::Fill)
+            .into(),
+    )
+}
+
+/// `line`, or an empty element that holds its place in the column.
+fn slot<'a>(line: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    line.unwrap_or_else(|| space().into())
+}
+
+/// Over the list, under the in/out points: while a run is on its way, how many markers are
+/// described and how many wait, with "Stop all" (so no row's ⊗ has to be pressed one by one);
+/// otherwise "Describe N unnamed" with the `unnamed` count it is handed. Nothing when there is
+/// nothing to offer. `price_usd` is what one request is expected to cost: the button's tooltip
+/// says what all would, and above `describe::CONFIRM_ABOVE` markers a pressed button asks first.
+fn describe_all_bar<'a>(
+    state: &MarkersState,
+    spinner_frame: usize,
+    unnamed: usize,
+    price_usd: Option<f64>,
+) -> Option<Element<'a, Message>> {
+    let (waiting, describing) = (state.waiting_count(), state.in_flight());
+    let content: Element<'a, Message> = if waiting > 0 || describing > 1 {
+        let progress = if waiting > 0 {
+            fl!("markers-ai-run", describing = describing, waiting = waiting)
+        } else {
+            fl!("markers-ai-run-last", describing = describing)
+        };
+        row![
+            spinner(spinner_frame, ICON_S, TEXT_SECONDARY),
+            text::caption(progress),
+            space::horizontal(),
+            ui_button::ghost(fl!("markers-ai-stop-all")).on_press(Message::StopDescribingAll),
+        ]
+        .spacing(SPACE_S)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        if unnamed == 0 {
+            return None;
+        }
+        // A question about another count is out of date: the button asks again. The question
+        // takes the button's place, inside the same padding (#469).
+        if state.describe_all_asked() == Some(unnamed) {
+            confirm_bar(unnamed, price_usd)
+        } else {
+            describe_unnamed_button(unnamed, price_usd)
+        }
+    };
+    Some(
+        container(content)
+            .padding(Padding {
+                left: SPACE_S,
+                right: SCROLL_GUTTER,
+                top: SPACE_XS,
+                bottom: SPACE_XS,
+            })
+            .width(Length::Fill)
+            .into(),
+    )
+}
+
+/// "Describe N unnamed", with its price in the tooltip.
+fn describe_unnamed_button<'a>(unnamed: usize, price_usd: Option<f64>) -> Element<'a, Message> {
+    let button = ui_button::with_icon(
+        ButtonKind::Secondary,
+        Icon::Sparkles,
+        fl!("markers-ai-describe-unnamed", count = unnamed),
+        true,
+    )
+    .on_press(Message::DescribeUnnamed);
+    tooltip::tip(
+        button,
+        Tip::new(describe_unnamed_tip(unnamed, price_usd)),
+        Position::Bottom,
+    )
+}
+
+/// "about $0.35" or "under $0.01": the price as the batch panel words it.
+fn price_text(usd: f64) -> String {
+    if usd < 0.01 {
+        describe_ai::dollars(usd)
+    } else {
+        fl!(
+            "markers-ai-price-about",
+            dollars = describe_ai::dollars(usd)
+        )
+    }
+}
+
+/// The button's tooltip: what it does, and with a known price what it costs.
+fn describe_unnamed_tip(unnamed: usize, price_usd: Option<f64>) -> String {
+    let hint = fl!("markers-ai-describe-unnamed-hint");
+    match price_usd {
+        Some(each) => format!(
+            "{hint} {}",
+            fl!(
+                "markers-ai-describe-unnamed-cost",
+                each = price_text(each),
+                total = price_text(describe::run_price_usd(unnamed, each))
+            )
+        ),
+        None => hint,
+    }
+}
+
+/// Instead of the button, for more markers than `describe::CONFIRM_ABOVE`: the count and the
+/// price, to send or to leave.
+fn confirm_bar<'a>(unnamed: usize, price_usd: Option<f64>) -> Element<'a, Message> {
+    let question = match price_usd {
+        Some(each) => fl!(
+            "markers-ai-confirm",
+            count = unnamed,
+            total = price_text(describe::run_price_usd(unnamed, each))
+        ),
+        None => fl!("markers-ai-confirm-unpriced", count = unnamed),
+    };
+    column![
+        text::caption(question),
+        row![
+            ui_button::primary(fl!("markers-ai-confirm-yes"))
+                .on_press(Message::ConfirmDescribeUnnamed),
+            ui_button::ghost(fl!("markers-ai-confirm-no")).on_press(Message::CancelDescribeUnnamed),
+        ]
+        .spacing(SPACE_S),
+    ]
+    .spacing(SPACE_XS)
+    .into()
 }
 
 /// The in/out points, above the markers: not a marker (it has no name to change and is set
 /// with `[` `]`), but a span of the clip like one. A click jumps to the in point.
-fn in_out_line<'a>((start, end): (u64, u64)) -> Element<'a, Message> {
-    let times = format!("{}–{}", format_marker_time(start), format_marker_time(end));
+fn in_out_line<'a>((start, end): (u64, u64), time_format: TimeFormat) -> Element<'a, Message> {
+    let times = format!(
+        "{}–{}",
+        time_format.format_with(start, format_marker_time),
+        time_format.format_with(end, format_marker_time)
+    );
     let content = row![
         container(space())
             .width(MARKER_DOT)
             .height(ICON_S)
             .style(style::fill(VIDEO_SEGMENT_EDGE)),
         text::mono(times),
-        text::secondary(fl!("markers-in-out")),
+        tooltip::fitted_secondary(fl!("markers-in-out")),
     ]
     .spacing(SPACE_S)
     .align_y(Alignment::Center);
@@ -163,6 +425,10 @@ fn marker_list<'a>(
     markers: Option<&'a [Marker]>,
     state: &'a MarkersState,
     position_ms: u64,
+    spinner_frame: usize,
+    time_format: TimeFormat,
+    shown: Option<&[usize]>,
+    search: &SideSearch,
 ) -> Element<'a, Message> {
     let Some(markers) = markers else {
         return cannot_hold();
@@ -171,10 +437,29 @@ fn marker_list<'a>(
         return empty_list();
     }
     let lit = lit_index(markers, position_ms);
-    let rows = markers
-        .iter()
-        .enumerate()
-        .map(|(index, marker)| marker_row(marker, state, lit == Some(index)));
+    // Each row reports its height, which is what the list is scrolled to a row by.
+    // Rows keep their index in the whole list when a search hides the others: that is what
+    // their heights and the scroll are reported by.
+    let indices: Vec<usize> = match shown {
+        Some(shown) => shown.to_vec(),
+        None => (0..markers.len()).collect(),
+    };
+    let rows = indices.into_iter().map(|index| {
+        let marker = &markers[index];
+        let row = marker_row(
+            marker,
+            state,
+            lit == Some(index),
+            spinner_frame,
+            time_format,
+            search,
+        );
+        stack![
+            row,
+            BoundsReporter::new(move |bounds| Message::RowHeight(index, bounds.height)).passive()
+        ]
+        .into()
+    });
     scroll::vertical_with_id(
         MARKER_LIST_SCROLLABLE_ID,
         Column::with_children(rows)
@@ -220,13 +505,15 @@ fn empty_list<'a>() -> Element<'a, Message> {
     empty::small(fl!("markers-empty"), Some(add)).into()
 }
 
-/// `m:ss` or `m:ss–m:ss` (a ranged marker read from the file).
-fn time_label(marker: &Marker) -> String {
-    let start = format_marker_time(marker.start_ms);
+/// `m:ss` or `m:ss–m:ss` (a ranged marker read from the file), or the same in the timecode
+/// style (`00:00:41:12–00:00:47:00`).
+fn time_label(marker: &Marker, time_format: TimeFormat) -> String {
+    let start = time_format.format_with(marker.start_ms, format_marker_time);
     if marker.duration_ms == 0 {
         start
     } else {
-        format!("{start}–{}", format_marker_time(marker.end_ms()))
+        let end = time_format.format_with(marker.end_ms(), format_marker_time);
+        format!("{start}–{end}")
     }
 }
 
@@ -329,10 +616,17 @@ fn color_picker<'a>(marker: &Marker, guid: &str) -> Element<'a, Message> {
         .into()
 }
 
-fn marker_row<'a>(marker: &'a Marker, state: &'a MarkersState, lit: bool) -> Element<'a, Message> {
+fn marker_row<'a>(
+    marker: &'a Marker,
+    state: &'a MarkersState,
+    lit: bool,
+    spinner_frame: usize,
+    time_format: TimeFormat,
+    search: &SideSearch,
+) -> Element<'a, Message> {
     let guid = marker.guid.as_deref();
     let open = state.edit().filter(|edit| guid == Some(edit.guid.as_str()));
-    let time = button(text::mono(time_label(marker)))
+    let time = button(text::mono(time_label(marker, time_format)))
         .on_press(Message::JumpTo(marker.start_ms))
         .padding(Padding {
             left: SPACE_XS,
@@ -346,6 +640,7 @@ fn marker_row<'a>(marker: &'a Marker, state: &'a MarkersState, lit: bool) -> Ele
     let (first_line, actions): (Element<'a, Message>, Option<Element<'a, Message>>) = match guid {
         Some(guid) if state.color_picker() == Some(guid) => (color_picker(marker, guid), None),
         Some(guid) => {
+            let describing = state.is_describing(guid);
             let done = open.is_some().then(|| {
                 row_action(
                     Icon::Check,
@@ -353,12 +648,23 @@ fn marker_row<'a>(marker: &'a Marker, state: &'a MarkersState, lit: bool) -> Ele
                     Message::Close,
                 )
             });
+            // While it is described, its stop sits on the "Describing…" line, apart from ✕.
+            let ai = (!describing).then(|| {
+                // `Ctrl+F2` describes the marker the playhead is on: the lit row.
+                let tip = Tip::new(fl!("markers-ai-describe"));
+                let tip = if lit { tip.keys(&["Ctrl", "F2"]) } else { tip };
+                row_action(Icon::Sparkles, tip, Message::Describe(guid.to_string()))
+            });
             let delete = row_action(
                 Icon::X,
                 Tip::new(fl!("markers-delete")),
                 Message::Delete(guid.to_string()),
             );
-            let actions = row![].push(done).push(delete).align_y(Alignment::Center);
+            let actions = row![]
+                .push(done)
+                .push(ai)
+                .push(delete)
+                .align_y(Alignment::Center);
             let line = row![
                 dot(
                     marker.color,
@@ -404,19 +710,59 @@ fn marker_row<'a>(marker: &'a Marker, state: &'a MarkersState, lit: bool) -> Ele
                 }
             })
             .size(TEXT_BODY)
-            .font(FONT)
+            .font(font())
             .padding(FIELD_INSET)
             .style(style::text_editor)
             .into(),
         None if marker.name.is_empty() => text::body("—").color(TEXT_SECONDARY).into(),
+        None if search.is_filtering() => {
+            text::body_marked(&marker.name, &search.marks(&marker.name), TEXT)
+        }
         None => text::body(marker.name.as_str()).into(),
     };
+    // The comment (an AI's description, or Premiere's comment) under the name, read-only: a few
+    // lines, the whole of it while the row is open.
+    let comment = (!marker.comment.trim().is_empty()).then(|| -> Element<'a, Message> {
+        let comment = marker.comment.trim();
+        if open.is_some() {
+            text::secondary(comment).into()
+        } else if search.is_filtering() {
+            let shown = clamped_comment(comment);
+            text::body_marked(&shown, &search.marks(&shown), TEXT_SECONDARY)
+        } else {
+            text::secondary(clamped_comment(comment).into_owned()).into()
+        }
+    });
+    // A request on its way, under the name and its comment: shown whether or not the actions
+    // are (it goes on in the background), and clear of them.
+    let working = marker
+        .guid
+        .as_deref()
+        .filter(|guid| state.is_describing(guid))
+        .map(|guid| {
+            row![
+                spinner(spinner_frame, ICON_S, TEXT_SECONDARY),
+                text::caption(if state.is_waiting(guid) {
+                    fl!("markers-ai-waiting")
+                } else {
+                    fl!("markers-ai-describing")
+                }),
+                row_action(
+                    Icon::CircleX,
+                    Tip::new(fl!("markers-ai-stop")),
+                    Message::StopDescribing(guid.to_string()),
+                ),
+            ]
+            .spacing(SPACE_XS)
+            .align_y(Alignment::Center)
+        });
     let body = column![first_line, name]
+        .push(comment)
+        .push(working)
         .spacing(SPACE_XXS)
         .padding(ROW_INSET);
-    // The row is as tall as its content, not as the estimate of [`row_height`]: a name that wraps
-    // to more lines than estimated (a narrow list, a long name) must not be cut off, and the list
-    // sizes its scroll range from what is rendered.
+    // The row is as tall as its content: a name that wraps (a narrow list, a long name) must not
+    // be cut off, and the list sizes its scroll range from what is rendered.
     let item = list::row_item(body, lit || open.is_some(), OVERLAY_HOVER, Length::Shrink);
 
     // The actions sit at the right end of the first line, over the row.
@@ -449,6 +795,23 @@ fn marker_row<'a>(marker: &'a Marker, state: &'a MarkersState, lit: bool) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_price_is_about_a_figure_or_under_a_cent() {
+        assert_eq!(price_text(0.0042), "under $0.01");
+        assert_eq!(price_text(0.0499), "about $0.05");
+        assert_eq!(price_text(0.35), "about $0.35");
+        let tip = describe_unnamed_tip(12, Some(0.0042));
+        assert!(
+            tip.ends_with("One request each: under $0.01 a marker, about $0.05 for all."),
+            "{tip}"
+        );
+        assert_eq!(
+            describe_unnamed_tip(12, None),
+            fl!("markers-ai-describe-unnamed-hint"),
+            "no price, no figure"
+        );
+    }
 
     #[test]
     fn the_lit_row_is_the_marker_the_playhead_is_on() {
@@ -513,42 +876,173 @@ mod tests {
         );
     }
 
+    /// The name field of the open row keeps its focus only while the list keeps its place in
+    /// the widget tree: the lines above it come and go (#303).
     #[test]
-    fn ranged_markers_show_both_ends() {
-        let mut marker = Marker::new(41_000);
-        assert_eq!(time_label(&marker), "0:41");
-        marker.duration_ms = 6_000;
-        assert_eq!(time_label(&marker), "0:41–0:47");
+    fn the_list_keeps_its_place_whatever_shows_above_it() {
+        let mut marker = Marker::new(1_000);
+        marker.guid = Some("a".into());
+        let markers = [marker];
+        let state = MarkersState::default();
+        let children = |in_out, unnamed| {
+            view(
+                Some(&markers),
+                &state,
+                Clock {
+                    position_ms: 0,
+                    format: TimeFormat::default(),
+                    in_out,
+                },
+                0,
+                unnamed,
+                None,
+                Narrowed {
+                    shown: None,
+                    search: &SideSearch::default(),
+                },
+            )
+            .as_widget()
+            .children()
+            .len()
+        };
+        let all = children(Some((0, 1_000)), 1);
+        assert_eq!(all, 4);
+        assert_eq!(children(None, 1), all, "no in and out points");
+        assert_eq!(children(None, 0), all, "nothing unnamed to describe");
+        assert_eq!(children(Some((0, 1_000)), 0), all);
+        let none: [Marker; 0] = [];
+        let no_search = SideSearch::default();
+        let without = view(
+            Some(&none),
+            &state,
+            Clock {
+                position_ms: 0,
+                format: TimeFormat::default(),
+                in_out: None,
+            },
+            0,
+            0,
+            None,
+            Narrowed {
+                shown: None,
+                search: &no_search,
+            },
+        );
+        assert_eq!(
+            without.as_widget().children().len(),
+            all,
+            "no markers to copy or export"
+        );
+    }
+
+    /// #548: a Japanese character draws about twice as wide as the Latin average. A long Japanese
+    /// comment is cut to as many characters as fit in three lines, not twice that.
+    #[test]
+    fn a_long_japanese_comment_is_cut_to_three_lines() {
+        let line =
+            "夜が東から近づくにつれて海岸沿いの街の明かりが次々と灯り始め港の船も明かりをともす。";
+        let long = line.repeat(4);
+        let cut = clamped_comment(&long);
+        assert!(cut.ends_with('…'), "{cut}");
+        // Each character is at least one em of body text wide.
+        let ems = cut.chars().count() as f32 * TEXT_BODY;
+        assert!(
+            ems <= COMMENT_LINES as f32 * NAME_ROOM,
+            "{} chars",
+            cut.chars().count()
+        );
+        assert_eq!(
+            cut.lines()
+                .map(
+                    |line| text::wrap_estimate(line, NAME_ROOM, NAME_CHAR_ADVANCE, usize::MAX).rows
+                )
+                .sum::<usize>(),
+            COMMENT_LINES
+        );
     }
 
     #[test]
-    fn a_long_name_makes_its_row_taller_and_moves_the_rows_below() {
-        let short = Marker::new(1_000);
-        let mut long = Marker::new(2_000);
-        long.name = "x".repeat(200);
-        assert_eq!(row_height(&short), MARKER_ROW_HEIGHT);
-        assert!(row_height(&long) > MARKER_ROW_HEIGHT + LINE_BODY);
-        let markers = [long.clone(), short];
-        assert_eq!(row_offset(&markers, 1), row_height(&long) + SPACE_XXS);
+    fn a_long_comment_shows_three_lines_and_an_ellipsis() {
+        let per_line = (NAME_ROOM / NAME_CHAR_ADVANCE) as usize;
+        let short = "A lion walks past.";
+        assert_eq!(clamped_comment(short), short);
+        let long = "x".repeat(per_line * 5);
+        let cut = clamped_comment(&long);
+        assert!(cut.ends_with('…'), "{cut}");
+        assert_eq!(
+            cut.lines()
+                .map(
+                    |line| text::wrap_estimate(line, NAME_ROOM, NAME_CHAR_ADVANCE, usize::MAX).rows
+                )
+                .sum::<usize>(),
+            COMMENT_LINES
+        );
+        let many = "one\ntwo\nthree\nfour";
+        assert_eq!(clamped_comment(many), "one\ntwo\nthree…");
+        // #557: lines that fill the three rows exactly, with more after them: the "…" takes
+        // the place of the last characters, not a fourth row.
+        let full = format!("{}\nmore", "x".repeat(per_line * COMMENT_LINES));
+        let cut = clamped_comment(&full);
+        assert!(cut.ends_with('…'), "{cut}");
+        assert!(!cut.contains("more"), "{cut}");
+        let rows: usize = cut
+            .lines()
+            .map(|line| text::wrap_estimate(line, NAME_ROOM, NAME_CHAR_ADVANCE, usize::MAX).rows)
+            .sum();
+        assert_eq!(rows, COMMENT_LINES, "{cut}");
+    }
+
+    #[test]
+    fn ranged_markers_show_both_ends() {
+        let mut marker = Marker::new(41_000);
+        assert_eq!(time_label(&marker, TimeFormat::default()), "0:41");
+        marker.duration_ms = 6_000;
+        assert_eq!(time_label(&marker, TimeFormat::default()), "0:41–0:47");
+        let resolve = TimeFormat::new(frename_core::TimecodeStyle::Resolve, Some(25.0));
+        assert_eq!(time_label(&marker, resolve), "00:00:41:00–00:00:47:00");
+    }
+
+    #[test]
+    fn a_row_starts_below_the_measured_heights_of_the_rows_above_it() {
+        let heights = [
+            MARKER_ROW_HEIGHT,
+            180.0,
+            MARKER_ROW_HEIGHT + 2.0 * LINE_BODY,
+        ];
+        assert_eq!(row_offset(&heights, 0), 0.0);
+        assert_eq!(row_offset(&heights, 1), MARKER_ROW_HEIGHT + SPACE_XXS);
+        assert_eq!(
+            row_offset(&heights, 3),
+            MARKER_ROW_HEIGHT + 180.0 + MARKER_ROW_HEIGHT + 2.0 * LINE_BODY + 3.0 * SPACE_XXS
+        );
+    }
+
+    #[test]
+    fn a_row_not_measured_yet_counts_as_one_line() {
+        assert_eq!(row_offset(&[], 2), 2.0 * (MARKER_ROW_HEIGHT + SPACE_XXS));
+        assert_eq!(
+            row_offset(&[300.0], 2),
+            300.0 + MARKER_ROW_HEIGHT + 2.0 * SPACE_XXS
+        );
     }
 
     #[test]
     fn a_restored_list_keeps_its_offset_unless_the_lit_marker_is_out_of_view() {
-        let markers: Vec<Marker> = (0..30).map(|i| Marker::new(i * 1_000)).collect();
-        let row = row_offset(&markers, 1);
+        let heights = vec![MARKER_ROW_HEIGHT; 30];
+        let row = row_offset(&heights, 1);
         let lit = Some(20);
-        let top = row_offset(&markers, 20);
+        let top = row_offset(&heights, 20);
         // Shown: kept.
         assert_eq!(
-            offset_showing_lit(&markers, lit, top - row, 3.0 * row),
+            offset_showing_lit(&heights, lit, top - row, 3.0 * row),
             None
         );
         // Below the fold (the viewport got shorter): the follow's offset, one row of context.
         assert_eq!(
-            offset_showing_lit(&markers, lit, 0.0, 3.0 * row),
-            Some(row_offset(&markers, 19))
+            offset_showing_lit(&heights, lit, 0.0, 3.0 * row),
+            Some(row_offset(&heights, 19))
         );
         // No marker passed yet: nothing to show.
-        assert_eq!(offset_showing_lit(&markers, None, 0.0, 3.0 * row), None);
+        assert_eq!(offset_showing_lit(&heights, None, 0.0, 3.0 * row), None);
     }
 }

@@ -197,10 +197,6 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         let stored_tags = store.get_stored_tags().unwrap_or_default();
         let color_mapping = store.get_tag_color_mapping().unwrap_or_default();
         let snapshot_tags = file_snapshot.tags();
-        let stored_values: HashSet<String> = stored_tags
-            .iter()
-            .map(|st| st.value().to_string())
-            .collect();
 
         // 1. Stored [all] → hash (checked = exists in snapshot, order = from db, starred = from db)
         let mut tags_by_id = HashMap::new();
@@ -217,11 +213,12 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             value_to_id.insert(st.value().to_string(), id);
         }
 
-        // 2. Snapshot [where value not in stored] → hash (checked = true, order = 0)
-        for name in snapshot_tags
-            .iter()
-            .filter(|name| !stored_values.contains(name.as_str()))
-        {
+        // 2. Snapshot [where value has no tag yet] → hash (checked = true, order = 0). A name the
+        //    clip repeats (rough.rough.clip.mp4) gets one tag, not an orphan copy (#637).
+        for name in snapshot_tags.iter() {
+            if value_to_id.contains_key(name.as_str()) {
+                continue;
+            }
             let id = TagId::new();
             let tag = Tag::with_id_order_checked(id, name.as_str(), 0, false, 0, true);
             tags_by_id.insert(id, tag);
@@ -366,39 +363,64 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     }
 
     /// Toggle the tag with the given id. No-op if id not found.
-    pub fn toggle_by_id(&mut self, id: TagId) {
-        if let Some(tag) = self.tags_by_id.get_mut(&id) {
-            tag.toggle();
+    ///
+    /// A tag whose name a file name cannot hold as that tag ([`tag_name_problem`]) is not checked:
+    /// one stored before such names were refused (#421) would break the clip's name. Returns
+    /// whether the tag changed.
+    pub fn toggle_by_id(&mut self, id: TagId) -> bool {
+        let refused = self
+            .tags_by_id
+            .get(&id)
+            .is_some_and(|tag| !tag.is_checked() && !is_allowed_tag_name(tag.tag()));
+        if refused {
+            log::warn!("TagList: not checking a tag a file name cannot hold");
+            return false;
         }
+        self.restore_toggle_by_id(id)
+    }
+
+    /// [`Self::toggle_by_id`] without its refusal, for undo and redo: they put back a state the
+    /// clip had (a tag its file name already held, #421), never a new one.
+    pub fn restore_toggle_by_id(&mut self, id: TagId) -> bool {
+        let Some(tag) = self.tags_by_id.get_mut(&id) else {
+            return false;
+        };
+        tag.toggle();
         self.update_is_selected_match_display_order();
+        true
     }
 
     /// Check or uncheck the tag named `name` (case-insensitive), as a click in the tag panel
     /// would. Checking a name the list does not have yet adds it as a new, checked, saved tag
     /// with the lowest priority: last in the tag panel and last among the file name's tags.
-    pub fn set_checked_by_name(&mut self, name: &str, checked: bool) {
-        let existing = self
-            .tags_by_id
-            .values()
-            .find(|t| t.tag().eq_ignore_ascii_case(name))
-            .map(|t| (t.id(), t.is_checked()));
+    /// `false` when that new tag could not be saved to the folder's tag file (#633).
+    pub fn set_checked_by_name(&mut self, name: &str, checked: bool) -> bool {
+        let existing = self.tag_named(name).map(|t| (t.id(), t.is_checked()));
         match existing {
-            Some((id, is_checked)) if is_checked != checked => self.toggle_by_id(id),
+            Some((id, is_checked)) if is_checked != checked => {
+                self.toggle_by_id(id);
+            }
             Some(_) => {}
             // Saved right away, like a tag created in the search bar: an unsaved tag is listed
             // first, and this one belongs last.
             None if checked => {
                 let Some(id) = self.insert_new_tag(name, Position::Last) else {
-                    return;
+                    return true;
                 };
-                if let Err(e) = self.save_tag(id) {
-                    log::error!("TagList: could not save the new tag {name:?}: {e}");
-                }
+                let saved = match self.save_tag(id) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        log::error!("TagList: could not save the new tag {name:?}: {e}");
+                        false
+                    }
+                };
                 // Now stored, it leaves the unsaved section at the top of the panel.
                 self.rebuild_filtered_display_tag_ids();
+                return saved;
             }
             None => {}
         }
+        true
     }
 
     /// Starred stored tags that match the search filter, sorted by name.
@@ -461,19 +483,47 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             self.store.update_tag_orders(&tag_orders)?;
             self.display_tags_rebalanced = false;
         }
+        // Saved tags move from the unsaved section to the stored one.
+        self.rebuild_filtered_display_tag_ids();
         Ok(())
+    }
+
+    /// Save a tag to the store only if it is not stored yet (Enter / the save button).
+    /// Returns `true` when it was saved now, `false` when it was already stored (nothing is
+    /// written), so a caller records an undo step only for a real save.
+    pub fn save_tag_once(
+        &mut self,
+        id: TagId,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let stored = self
+            .tags_by_id
+            .get(&id)
+            .ok_or_else(|| {
+                Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "tag not found",
+                )) as Box<dyn std::error::Error + Send + Sync>
+            })?
+            .is_stored();
+        if stored {
+            return Ok(false);
+        }
+        self.save_tag(id)?;
+        Ok(true)
     }
 
     /// Reorders tags (file name panel): place `moved_id` at `index` in the checked (selected) list. Index is in the checked-only view; order is changed only in [selected_tag_ids].
     /// When `sync_locked` is true, the new order is immediately persisted to display/DB as well.
-    pub fn reorder_tag_to_index(&mut self, moved_id: TagId, index: usize) {
+    /// `false` when that persisting failed (a read-only tag file, #633); the new order stands in
+    /// the list.
+    pub fn reorder_tag_to_index(&mut self, moved_id: TagId, index: usize) -> bool {
         let was_locked = self.sync_locked;
         let checked = self.checked_ids_in_selected_order();
         if !checked.contains(&moved_id) {
-            return;
+            return true;
         }
         if checked.iter().position(|&id| id == moved_id) == Some(index) {
-            return;
+            return true;
         }
         self.selected_tag_ids.remove(&moved_id);
         let checked_after: Vec<TagId> = checked.into_iter().filter(|id| *id != moved_id).collect();
@@ -489,12 +539,15 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         } else {
             self.selected_tag_ids.insert_before(moved_id, (), None);
         }
+        let mut saved = true;
         if was_locked {
             if let Err(e) = self.sync_selected_to_display() {
                 log::error!("reorder locked: failed to persist display order: {}", e);
+                saved = false;
             }
         }
         self.update_is_selected_match_display_order();
+        saved
     }
 
     /// Build a FileSnapshot from checked (selected) tags in [selected_tag_ids] order (file name panel order).
@@ -584,6 +637,19 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         true
     }
 
+    /// Change the marker with this GUID as the editor does: it is theirs from then on, no
+    /// longer the AI's ([`Marker::ai`] goes, so a new AI run keeps it; #388). Returns whether
+    /// it was the AI's before, `None` when it was not found.
+    pub fn edit_marker(&mut self, guid: &str, change: impl FnOnce(&mut Marker)) -> Option<bool> {
+        let mut was_ai = None;
+        self.update_marker(guid, |m| {
+            was_ai = Some(m.ai);
+            change(m);
+            m.ai = false;
+        });
+        was_ai
+    }
+
     /// Segment start in seconds, if set.
     pub fn segment_start_secs(&self) -> Option<f32> {
         self.segment_start
@@ -608,12 +674,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     pub fn has_tag_with_name(&self, name: &str) -> bool {
         self.tags_by_id
             .values()
-            .any(|t| t.tag().eq_ignore_ascii_case(name))
+            .any(|t| super::same_tag_name(t.tag(), name))
     }
 
     /// Create a new unsaved tag with the given name, insert it at the front of both display and
     /// selected collections, mark it checked=true. Returns the new tag's id.
-    /// Returns None if a tag with this name already exists (case-insensitive).
+    /// Returns None if a tag with this name already exists (case-insensitive), or if the name
+    /// is not [allowed](is_allowed_tag_name).
     pub fn create_new_tag(&mut self, name: impl Into<String>) -> Option<TagId> {
         self.insert_new_tag(name, Position::First)
     }
@@ -622,6 +689,10 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     fn insert_new_tag(&mut self, name: impl Into<String>, position: Position) -> Option<TagId> {
         let name = name.into();
         if self.has_tag_with_name(&name) {
+            return None;
+        }
+        if !is_allowed_tag_name(&name) {
+            log::warn!("TagList: not creating the tag {name:?}: a file name cannot hold it");
             return None;
         }
         let id = TagId::new();
@@ -664,11 +735,18 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     }
 
     /// Capture all data needed to undo a delete for the tag with the given id.
-    /// Returns (name, color_index, was_stored, was_starred, was_checked, sort_order).
+    /// Returns (name, color_index, was_stored, was_starred, was_checked, sort_order,
+    /// selected_order): `sort_order` is the key in the grid order, `selected_order` the key in the
+    /// file name order (the two differ once the name's tag order differs from the grid's).
     /// Returns None if the tag is not found.
-    pub fn capture_delete_data(&self, id: TagId) -> Option<(String, u8, bool, bool, bool, i64)> {
+    #[allow(clippy::type_complexity)]
+    pub fn capture_delete_data(
+        &self,
+        id: TagId,
+    ) -> Option<(String, u8, bool, bool, bool, i64, i64)> {
         let tag = self.tags_by_id.get(&id)?;
         let sort_order = self.display_tag_ids.get_order(&id).unwrap_or(0);
+        let selected_order = self.selected_tag_ids.get_order(&id).unwrap_or(sort_order);
         Some((
             tag.tag().to_string(),
             tag.color_index(),
@@ -676,11 +754,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             tag.is_starred(),
             tag.is_checked(),
             sort_order,
+            selected_order,
         ))
     }
 
     /// Restore a tag that was previously deleted. Inserts back into the store (if stored) and
-    /// both ordered collections using the original sort_order.
+    /// both ordered collections, each with the key it had (`sort_order` in the grid order,
+    /// `selected_order` in the file name order).
     #[allow(clippy::too_many_arguments)]
     pub fn restore_deleted_tag(
         &mut self,
@@ -691,6 +771,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         was_starred: bool,
         was_checked: bool,
         sort_order: i64,
+        selected_order: i64,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         if was_stored {
             let st = StoredTag::with_all(tag_id.0, tag_name, sort_order, was_starred);
@@ -707,10 +788,72 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         tag.set_starred(was_starred);
         self.tags_by_id.insert(tag_id, tag);
         self.display_tag_ids.insert(tag_id, (), sort_order);
-        self.selected_tag_ids.insert(tag_id, (), sort_order);
+        self.selected_tag_ids.insert(tag_id, (), selected_order);
         self.rebuild_filtered_display_tag_ids();
         self.update_is_selected_match_display_order();
         Ok(())
+    }
+
+    /// The name of the checked tag just before `id` in the file name order, `None` when `id` is
+    /// first or not in the list. Where [`Self::restore_unsaved_tag`] puts a tag back (#619).
+    pub fn checked_name_before(&self, id: TagId) -> Option<String> {
+        let mut before = None;
+        for (other, _, _) in self.selected_tag_ids.iter() {
+            if *other == id {
+                return before;
+            }
+            if let Some(tag) = self.tags_by_id.get(other).filter(|t| t.is_checked()) {
+                before = Some(tag.tag().to_string());
+            }
+        }
+        None
+    }
+
+    /// The id of the tag named exactly `name` (capitals included), saved or not. Unlike
+    /// [`Self::tag_id_by_name`], a tag that differs only in capitals is never taken: a folder can
+    /// hold "Rough" beside a clip's own "rough", and an undo step must find its own (#619).
+    /// A tag on screen is picked before any other of that name (panel order); the rest are looked
+    /// through after (#637).
+    pub fn tag_id_named_exactly(&self, name: &str) -> Option<TagId> {
+        self.display_tag_ids
+            .iter()
+            .filter_map(|(id, _, _)| self.tags_by_id.get(id))
+            .chain(self.tags_by_id.values())
+            .find(|t| t.tag() == name)
+            .map(|t| t.id())
+    }
+
+    /// `id` when the list has it, else the tag named exactly `name`, else `id`. A list built
+    /// again gives a tag that is only in the clip's name a new id, and saving it in between makes
+    /// it a folder tag: an undo step that held its old id follows it by name (#619, #627).
+    pub fn follow(&self, id: TagId, name: &str) -> TagId {
+        if self.tags_by_id.contains_key(&id) {
+            return id;
+        }
+        self.tag_id_named_exactly(name).unwrap_or(id)
+    }
+
+    /// Put back a checked tag that is only in the clip's name (not one of the folder's tags) into
+    /// a list built without it: right after the tag named `after` in the name and in the grid, or
+    /// first when there is no such tag (#619). Returns false, changing nothing, when the list
+    /// already has the id or a tag of exactly that name (a folder tag differing only in capitals
+    /// can sit beside it, as when the list is built from the name).
+    pub fn restore_unsaved_tag(&mut self, id: TagId, name: &str, after: Option<&str>) -> bool {
+        if self.tags_by_id.contains_key(&id) || self.tags_by_id.values().any(|t| t.tag() == name) {
+            return false;
+        }
+        let anchor = after.and_then(|after| self.tag_id_by_name(after));
+        let tag = Tag::with_id_order_checked(id, name, 0, false, 0, true);
+        self.tags_by_id.insert(id, tag);
+        self.display_tags_rebalanced |= self.display_tag_ids.insert_after(id, (), anchor.as_ref());
+        self.selected_tag_ids.insert_after(id, (), anchor.as_ref());
+        let order = self.display_tag_ids.get_order(&id).unwrap_or(0);
+        if let Some(t) = self.tags_by_id.get_mut(&id) {
+            t.set_order(order);
+        }
+        self.rebuild_filtered_display_tag_ids();
+        self.update_is_selected_match_display_order();
+        true
     }
 
     /// Create a new unsaved tag with a specific id (for redo of CreateTagCommand so the UUID
@@ -771,6 +914,8 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             self.store.update_tag_orders(&tag_orders)?;
             self.display_tags_rebalanced = false;
         }
+        // Saved tags move from the unsaved section to the stored one.
+        self.rebuild_filtered_display_tag_ids();
         Ok(())
     }
 
@@ -785,6 +930,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         if let Some(t) = self.tags_by_id.get_mut(&id) {
             t.set_stored(false);
         }
+        self.rebuild_filtered_display_tag_ids();
         Ok(())
     }
 
@@ -893,20 +1039,57 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         }
     }
 
-    /// Characters of the longest tag name in the whole list, whatever the filter: the tag grid
-    /// is sized by it, so it does not reflow while a search narrows the list.
-    pub fn longest_tag_name_chars(&self) -> usize {
+    /// How wide the widest tag name of the whole list is, by `width`, whatever the filter: the
+    /// tag grid is sized by it, so it does not reflow while a search narrows the list. The UI
+    /// measures with its font, so a CJK name counts for what it draws (#528). 0 with no tags.
+    pub fn widest_tag_name(&self, width: impl Fn(&str) -> f32) -> f32 {
         self.display_tag_ids
             .iter()
             .filter_map(|(id, _, _)| self.tags_by_id.get(id))
-            .map(|t| t.tag().chars().count())
-            .max()
-            .unwrap_or_default()
+            .map(|t| width(t.tag()))
+            .fold(0.0, f32::max)
     }
 
     /// Whether the list has any tag at all, whatever the filter.
     pub fn has_tags(&self) -> bool {
         !self.display_tag_ids.is_empty()
+    }
+
+    /// The folder's own tags (the saved ones), in the tag panel's order, whatever the filter:
+    /// what "Describe with AI" may suggest from.
+    pub fn saved_tag_names(&self) -> Vec<String> {
+        self.display_tag_ids
+            .iter()
+            .filter_map(|(id, _, _)| self.tags_by_id.get(id))
+            .filter(|t| t.is_stored())
+            .map(|t| t.tag().to_string())
+            .collect()
+    }
+
+    /// The id of the tag named `name` (case-insensitive), saved or not.
+    pub fn tag_id_by_name(&self, name: &str) -> Option<TagId> {
+        self.tag_named(name).map(|t| t.id())
+    }
+
+    /// The tag named `name`, capitals ignored ([`super::same_tag_name`]). A folder can hold two
+    /// tags that differ only in capitals (made before #494, or read from file names): the one
+    /// spelled exactly as `name` wins, else the first in the tag panel, so the same tag is picked
+    /// on every start (`tags_by_id` has no order).
+    fn tag_named(&self, name: &str) -> Option<&Tag> {
+        self.tags_by_id
+            .values()
+            .find(|t| t.tag() == name)
+            .or_else(|| {
+                self.display_tag_ids
+                    .iter()
+                    .filter_map(|(id, _, _)| self.tags_by_id.get(id))
+                    .find(|t| super::same_tag_name(t.tag(), name))
+            })
+            .or_else(|| {
+                self.tags_by_id
+                    .values()
+                    .find(|t| super::same_tag_name(t.tag(), name))
+            })
     }
 
     /// Cached result of whether the checked-tag order matches in both collections.
@@ -1019,6 +1202,46 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     }
 }
 
+/// Whether `name` holds a character no file name can (`\\ / : * ? " < > |` on Windows; `/`
+/// moves a file into a folder elsewhere) or a control character. The one rule for a name typed
+/// for a file and for a tag, which becomes part of a file name.
+pub fn has_forbidden_file_name_char(name: &str) -> bool {
+    name.chars().any(|c| {
+        matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+    })
+}
+
+/// Why `name` cannot be a tag, if it cannot: a tag becomes part of the clip's file name and
+/// must read back from it as the same tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagNameProblem {
+    /// A character no file name can hold (#418).
+    BadCharacter,
+    /// A `.`, which separates the tags in a file name: "v1.2" reads back as "v1" and "2" (#420).
+    Dot,
+    /// It reads as an in or out point older versions wrote into names (`in_00_00_07`), so the
+    /// clip reads back without it (#428).
+    InOutPoint,
+}
+
+/// Why `name` cannot be a tag; `None` when it can.
+pub fn tag_name_problem(name: &str) -> Option<TagNameProblem> {
+    if has_forbidden_file_name_char(name) {
+        Some(TagNameProblem::BadCharacter)
+    } else if name.contains('.') {
+        Some(TagNameProblem::Dot)
+    } else if super::file_snapshot::is_name_in_out_part(name.trim()) {
+        Some(TagNameProblem::InOutPoint)
+    } else {
+        None
+    }
+}
+
+/// Whether `name` can be a tag ([`tag_name_problem`] finds nothing).
+pub fn is_allowed_tag_name(name: &str) -> bool {
+    tag_name_problem(name).is_none()
+}
+
 /// Where [`TagList::insert_new_tag`] puts a new tag.
 #[derive(Clone, Copy)]
 enum Position {
@@ -1034,6 +1257,209 @@ mod tests {
     use crate::db::fake_app_storage::FakeAppStorage;
 
     use super::*;
+
+    /// A folder with the stored tags `pick`, `wide`, and a file named `wide.Zork`: `Zork` is unsaved.
+    fn list_with_unsaved_zork() -> TagList<FakeAppStorage> {
+        let store = FakeAppStorage::new()
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "pick", 1, false), 0)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "wide", 2, false), 1);
+        let snapshot = FileSnapshot::new(
+            vec!["wide".to_string(), "Zork".to_string()],
+            "file",
+            "mp4",
+            "file.mp4",
+        );
+        TagList::new(store, snapshot)
+    }
+
+    fn stored_flags(list: &TagList<FakeAppStorage>) -> Vec<bool> {
+        list.filtered_display_tag_ids()
+            .iter()
+            .map(|&id| list.get_tag(id).unwrap().is_stored())
+            .collect()
+    }
+
+    /// The unsaved tags come first in the filtered order, whatever the save/unsave history
+    /// (the tag grid groups them under their own caption).
+    fn assert_unsaved_first(list: &TagList<FakeAppStorage>, when: &str) {
+        let flags = stored_flags(list);
+        let unsaved = flags.iter().take_while(|stored| !**stored).count();
+        assert!(
+            flags[unsaved..].iter().all(|stored| *stored),
+            "{when}: unsaved tags are not all first: stored flags {flags:?}"
+        );
+    }
+
+    /// #642: the snapshot the open clip is saved from keeps the spelling it was opened under,
+    /// so leaving it unchanged keeps its name; a tag change builds the name anew.
+    #[test]
+    fn the_open_clip_is_saved_under_its_own_spelling_until_changed() {
+        let mut list = TagList::new(
+            FakeAppStorage::new(),
+            FileSnapshot::parse("Food. Goat. clip.mp4"),
+        );
+        assert_eq!(
+            list.file_snapshot().file_name_to_save(),
+            "Food. Goat. clip.mp4"
+        );
+        let goat = list.tag_id_by_name("Goat").expect("the name's tag");
+        list.toggle_by_id(goat);
+        assert_eq!(list.file_snapshot().file_name_to_save(), "Food.clip.mp4");
+    }
+
+    /// #494: a tag name in other capitals is the same tag in any alphabet, not only A–Z: "лес"
+    /// finds "Лес", is not created next to it, and checks it.
+    #[test]
+    fn a_tag_name_in_other_capitals_is_the_same_tag_in_any_alphabet() {
+        let store = FakeAppStorage::new()
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "Лес", 1, false), 0)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "Été", 2, false), 1)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "Forest", 3, false), 2)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "ΔΡΟΜΟΣ", 4, false), 3);
+        let mut list = TagList::new(store, FileSnapshot::new(vec![], "file", "mp4", "file.mp4"));
+        let count = list.display_tag_names_ordered().len();
+        for (typed, existing) in [
+            ("лес", "Лес"),
+            ("ЛЕС", "Лес"),
+            ("été", "Été"),
+            ("forest", "Forest"),
+            ("δρομος", "ΔΡΟΜΟΣ"),
+        ] {
+            assert!(list.has_tag_with_name(typed), "{typed}");
+            assert!(list.create_new_tag(typed).is_none(), "{typed}");
+            let id = list.tag_id_by_name(typed).expect(typed);
+            assert_eq!(list.get_tag(id).expect(typed).tag(), existing);
+        }
+        list.set_checked_by_name("лес", true);
+        let id = list.tag_id_by_name("Лес").expect("Лес");
+        assert!(list.get_tag(id).expect("Лес").is_checked());
+        assert_eq!(
+            list.display_tag_names_ordered().len(),
+            count,
+            "no second tag"
+        );
+        assert!(
+            !list.has_tag_with_name("лесок"),
+            "a longer name is another tag"
+        );
+    }
+
+    /// #494: of two tags that differ only in capitals (made before the fix), a name finds the one
+    /// spelled exactly so, else the first in the tag panel, the same one every time.
+    #[test]
+    fn of_two_tags_differing_only_in_capitals_a_name_finds_the_same_one_every_time() {
+        let (upper, lower) = (Uuid::new_v4(), Uuid::new_v4());
+        let store = FakeAppStorage::new()
+            .add_stored_tag(StoredTag::with_all(upper, "Лес", 1, false), 0)
+            .add_stored_tag(StoredTag::with_all(lower, "лес", 2, false), 1);
+        let list = TagList::new(store, FileSnapshot::new(vec![], "file", "mp4", "file.mp4"));
+        let id_of = |name: &str| {
+            list.tag_id_by_name(name)
+                .map(|id| list.get_tag(id).expect(name).tag().to_string())
+        };
+        assert_eq!(id_of("Лес").as_deref(), Some("Лес"));
+        assert_eq!(id_of("лес").as_deref(), Some("лес"));
+        let first = list.display_tag_names_ordered().into_iter().next();
+        assert_eq!(
+            id_of("ЛЕС"),
+            first,
+            "neither spelled so: the first in the panel"
+        );
+    }
+
+    /// #418: a tag with a character a file name cannot hold ("AC/DC" would move the clip into
+    /// a folder `AC`) is never created, typed or suggested.
+    #[test]
+    fn a_tag_a_file_name_cannot_hold_is_not_created() {
+        let mut list = list_with_unsaved_zork();
+        for name in ["AC/DC", "a\\b", "why?", "x:y", "tab\tname"] {
+            assert!(!is_allowed_tag_name(name), "{name}");
+            assert!(list.create_new_tag(name).is_none(), "{name}");
+            list.set_checked_by_name(name, true);
+            assert!(!list.has_tag_with_name(name), "{name}");
+        }
+        // #420: a dot separates the tags in a file name.
+        for name in ["v1.2", "Mr. Smith", ".hidden"] {
+            assert!(!is_allowed_tag_name(name), "{name}");
+            assert!(list.create_new_tag(name).is_none(), "{name}");
+            list.set_checked_by_name(name, true);
+            assert!(!list.has_tag_with_name(name), "{name}");
+        }
+        // #428: a name read as an old in/out point.
+        for name in ["in_00_00_07", "out_01_02_03"] {
+            assert_eq!(
+                tag_name_problem(name),
+                Some(TagNameProblem::InOutPoint),
+                "{name}"
+            );
+            assert!(list.create_new_tag(name).is_none(), "{name}");
+            assert!(
+                FileSnapshot::parse(&format!("{name}.clip.mp4"))
+                    .tags()
+                    .is_empty(),
+                "why: it does not read back as a tag"
+            );
+        }
+        assert!(is_allowed_tag_name("in_take"));
+        assert!(is_allowed_tag_name("Rock & Roll"));
+        assert!(is_allowed_tag_name("Кадр 2"));
+        assert!(list.create_new_tag("Rock & Roll").is_some());
+    }
+
+    /// #421: a tag stored before #418/#420/#428 with a name a file name cannot hold as that tag
+    /// is never checked; unchecking still works.
+    #[test]
+    fn a_stored_tag_a_file_name_cannot_hold_is_not_checked() {
+        let store = FakeAppStorage::new()
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "AC/DC", 1, false), 0)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "v1.2", 2, false), 1)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "pick", 3, false), 2);
+        let mut list = TagList::new(store, FileSnapshot::new(vec![], "file", "mp4", "file.mp4"));
+        for name in ["AC/DC", "v1.2"] {
+            let id = list.tag_id_by_name(name).expect(name);
+            assert!(!list.toggle_by_id(id), "{name}");
+            assert!(!list.get_tag(id).unwrap().is_checked(), "{name}");
+            list.set_checked_by_name(name, true);
+            assert!(!list.get_tag(id).unwrap().is_checked(), "{name}");
+        }
+        let pick = list.tag_id_by_name("pick").expect("pick");
+        assert!(list.toggle_by_id(pick));
+        assert!(list.toggle_by_id(pick), "unchecked again");
+    }
+
+    #[test]
+    fn unsaved_tags_stay_first_after_save_undo_redo_of_a_new_tag() {
+        let mut list = list_with_unsaved_zork();
+        let id = list.create_new_tag("Mew").unwrap();
+        assert_unsaved_first(&list, "created");
+
+        list.save_tag(id).unwrap();
+        assert_unsaved_first(&list, "saved");
+        let color_index = list.get_tag(id).unwrap().color_index();
+
+        list.unsave_tag(id).unwrap();
+        assert_unsaved_first(&list, "unsaved (undo)");
+
+        list.save_tag_with_color(id, color_index).unwrap();
+        assert_unsaved_first(&list, "saved again (redo)");
+        assert!(
+            !stored_flags(&list)[0],
+            "Zork (unsaved) leads, then the stored tags"
+        );
+    }
+
+    #[test]
+    fn an_unsaved_tag_goes_back_ahead_of_the_stored_ones_after_unsave() {
+        let mut list = list_with_unsaved_zork();
+        let id = list
+            .insert_new_tag("Tail", Position::Last)
+            .expect("a new tag");
+        list.save_tag(id).unwrap();
+        assert_unsaved_first(&list, "saved");
+
+        list.unsave_tag(id).unwrap();
+        assert_unsaved_first(&list, "unsaved (undo)");
+    }
 
     #[test]
     fn test_tag_creation() {
@@ -1418,6 +1844,41 @@ mod tests {
         );
     }
 
+    /// A clip whose name repeats a tag gets one tag of that name, the one on screen (#637).
+    #[test]
+    fn a_name_that_repeats_a_tag_gives_one_tag() {
+        let snapshot = FileSnapshot::parse("rough.rough.clip.mp4");
+        assert_eq!(
+            snapshot.tags(),
+            ["rough", "rough"],
+            "the name repeats the tag"
+        );
+        let list = TagList::new(FakeAppStorage::new(), snapshot);
+        let rough: Vec<_> = list
+            .tags_by_id
+            .values()
+            .filter(|t| t.tag() == "rough")
+            .collect();
+        assert_eq!(rough.len(), 1, "no orphan copy");
+        let id = list.tag_id_named_exactly("rough").expect("found");
+        assert!(list.display_tag_ids.get(&id).is_some(), "the tag on screen");
+        assert_eq!(list.tags_by_id.len(), list.display_tag_ids.iter().count());
+    }
+
+    /// With other tags of the same name that are not on screen, the one on screen is found
+    /// (#637): the pick does not depend on `tags_by_id`'s order.
+    #[test]
+    fn the_tag_on_screen_is_the_one_named_exactly() {
+        let mut list = TagList::new(FakeAppStorage::new(), FileSnapshot::parse("rough.clip.mp4"));
+        let on_screen = list.tag_id_named_exactly("rough").expect("found");
+        for _ in 0..50 {
+            let id = TagId::new();
+            let orphan = Tag::with_id_order_checked(id, "rough", 0, false, 0, true);
+            list.tags_by_id.insert(id, orphan);
+        }
+        assert_eq!(list.tag_id_named_exactly("rough"), Some(on_screen));
+    }
+
     /// Paste (new_unlocked) must produce selected order = snapshot order regardless of DB order.
     #[test]
     fn new_selected_matches_snapshot_order_regardless_of_db_order() {
@@ -1491,7 +1952,8 @@ mod tests {
         let snapshot = FileSnapshot::new(vec![], "name", "mp4", "name.mp4");
         let mut list = TagList::new(store, snapshot);
         list.set_filter("wide");
-        assert_eq!(list.longest_tag_name_chars(), "golden-hour".len());
+        let chars = |name: &str| name.chars().count() as f32;
+        assert_eq!(list.widest_tag_name(chars), "golden-hour".len() as f32);
         assert!(list.has_tags());
         list.set_filter("nothing like it");
         assert!(list.has_tags());

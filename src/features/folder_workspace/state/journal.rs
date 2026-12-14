@@ -9,17 +9,21 @@ use frename_core::FileId;
 use iced::Task;
 
 use super::FolderWorkspace;
+use crate::features::file_name_panel::{save_status, SaveStatus};
 use crate::features::folder_workspace::Message;
-use crate::features::media_viewer::{self, video};
 
 impl FolderWorkspace {
     /// The open clip as it is now, as a journal entry.
     fn journal_entry(&self) -> Option<(FileId, Entry)> {
-        let (id, _) = self.file_workspace.get_snapshot()?;
-        // Where the clip is on disk now: an in-place rename reaches the open file's own path
-        // only with its next open, but the directory knows at once.
-        let path = self
-            .directory
+        let path = self.open_clip_path()?;
+        self.journal_entry_at(&path)
+    }
+
+    /// Where the open clip is on disk now: an in-place rename reaches the open file's own path
+    /// only with its next open, but the directory knows at once.
+    pub(super) fn open_clip_path(&self) -> Option<std::path::PathBuf> {
+        let id = self.file_workspace.file()?.id();
+        self.directory
             .as_ref()
             .and_then(|dir| dir.file_by_id(id))
             .map(|file| file.file_path().to_path_buf())
@@ -27,8 +31,7 @@ impl FolderWorkspace {
                 self.file_workspace
                     .file()
                     .map(|f| f.file_path().to_path_buf())
-            })?;
-        self.journal_entry_at(&path)
+            })
     }
 
     /// The open clip's state as an entry for the clip at `path`.
@@ -38,15 +41,16 @@ impl FolderWorkspace {
     }
 
     /// The clip just opened is the reference: only what differs from it is unsaved. A clip
-    /// opened again while its save still waits for the video to unload has edits that are not
-    /// on disk: they count as unsaved from the start.
+    /// opened again while its save still waits for the video to unload, or brought back by an
+    /// undone move with the edits that move had saved (#611), has edits that are not on disk:
+    /// they count as unsaved from the start.
     pub(super) fn journal_reset_baseline(&mut self) {
         self.journal_baseline = self.journal_entry();
         self.journal_written = None;
-        self.journal_force = self
-            .journal_baseline
-            .as_ref()
-            .is_some_and(|(id, _)| self.pending_file_updates.iter().any(|(p, _)| p == id));
+        self.journal_force = self.journal_baseline.as_ref().is_some_and(|(id, _)| {
+            self.pending_file_updates.iter().any(|(p, _)| p == id)
+                || self.unsaved_after_undo.contains(id)
+        });
     }
 
     /// Once a second: write the open clip's edits into the journal when they changed, and take
@@ -78,11 +82,11 @@ impl FolderWorkspace {
     /// What the journal needs written now, if anything; an entry that is not needed any more is
     /// removed here.
     pub(super) fn journal_next_write(&mut self) -> Option<(FileId, Entry)> {
-        // A running job locks the folder and writes its files itself.
-        if self.batch.is_running() {
+        let (id, now) = self.journal_entry()?;
+        // The job writes the clip it works on itself.
+        if self.busy_clip() == Some(id) {
             return None;
         }
-        let (id, now) = self.journal_entry()?;
         // The baseline is set when a clip opens; these only catch a tick before that.
         let Some((baseline_id, baseline)) = self.journal_baseline.as_ref() else {
             self.journal_baseline = Some((id, now));
@@ -160,8 +164,10 @@ impl FolderWorkspace {
                 self.journal_written = Some((written_id, entry));
             }
         }
-        self.journal_force = false;
+        // The flag is the open clip's: the save of a clip left a moment ago, landing after the
+        // open one came back with edits not on disk, must not clear it (#611).
         if self.file_workspace.file().is_some_and(|f| f.id() == id) {
+            self.journal_force = false;
             // What was saved is the reference, not what the clip is now: edits made since are
             // not on disk, so they are unsaved. The new name, as the rename reaches the open
             // clip only with its next open.
@@ -172,6 +178,33 @@ impl FolderWorkspace {
                 None => self.journal_force = true,
             }
         }
+    }
+
+    /// What the line at the foot of the file name card says about the open clip: whether its
+    /// edits are in its file, or only in the recovery journal. Asked on every frame, so it
+    /// compares without touching the disk.
+    pub fn save_status(&self) -> Option<SaveStatus> {
+        let file = self.file_workspace.file()?;
+        let id = file.id();
+        let (baseline_id, baseline) = self.journal_baseline.as_ref()?;
+        if *baseline_id != id || self.busy_clip() == Some(id) {
+            return None;
+        }
+        let path = self.open_clip_path()?;
+        let snapshot = self.file_workspace.tag_list().file_snapshot();
+        let unsaved = self.journal_force
+            || !baseline.same_state_as(&snapshot)
+            || self.unsaved_markers.contains_key(&id);
+        // Size and modification time are not compared (that needs the disk): a clip changed on
+        // disk keeps "in recovery" for at most a tick.
+        let in_journal = self
+            .journal_written
+            .as_ref()
+            .is_some_and(|(written_id, entry)| {
+                // The journal keeps an entry per path: a clip renamed since has none yet.
+                *written_id == id && entry.path == path && entry.same_state_as(&snapshot)
+            });
+        save_status(unsaved, in_journal)
     }
 
     /// A message from the start (edits restored after a crash) to show once a clip is open.
@@ -186,8 +219,6 @@ impl FolderWorkspace {
             return Task::none();
         }
         let text = std::mem::take(&mut self.startup_notes).join(" ");
-        Task::done(Message::MediaViewer(media_viewer::Message::Video(
-            video::Message::ShowLongNotice(text),
-        )))
+        Self::long_notice(text)
     }
 }

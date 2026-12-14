@@ -11,12 +11,19 @@ pub enum Message {
     NextFile,
     /// Folder list scrolled: current scroll offset and viewport height.
     Scrolled { scroll_y: f32, viewport_height: f32 },
+    /// The rows' area was laid out at this height (it changes when the batch header comes,
+    /// goes or wraps, without a scroll report) (#694).
+    ListHeight(f32),
+    /// Batch mode's header under the rows was laid out at this height (#682, #694).
+    BatchHeaderHeight(f32),
     /// Scroll the folder list to the currently selected file.
     ScrollToSelected,
     /// Open a native folder picker dialog (📂 in the controls bar).
     OpenFolder,
     /// Open a native file picker dialog (right-click on 📂): its folder opens with it selected.
     OpenFile,
+    /// Open or close the list of recent folders (the ▾ next to 📂).
+    ToggleRecentFolders,
     /// Show only files without tags (true) or every file (false).
     SetUntaggedOnly(bool),
     /// Show only files with a subtitle file (true) or every file (false).

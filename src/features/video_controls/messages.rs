@@ -1,5 +1,12 @@
 //! Messages for video controls feature
 
+/// Which way a frame step goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameStep {
+    Back,
+    Forward,
+}
+
 /// Messages handled by video controls
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -17,6 +24,8 @@ pub enum Message {
     SeekBack10,
     /// Seek 10 seconds forward (button or F3)
     SeekForward10,
+    /// One frame back or forward, paused (button or `Alt`+`←` / `→`).
+    StepFrame(FrameStep),
     /// Set segment start marker at the current video position ([ key or button)
     SetSegmentStart,
     /// Set segment end marker at the current video position (] key or button)
@@ -38,12 +47,28 @@ pub enum Message {
     PlayRange(f32, f32),
     /// Delete the marker under the playhead (Shift+F2).
     DeleteMarker,
+    /// `Ctrl+F2`: describe the marker the playhead is on with AI.
+    DescribeMarker,
     /// Jump to the previous marker (Shift+F1).
     PreviousMarker,
     /// Jump to the next marker (Shift+F3).
     NextMarker,
     /// The label over the progress bar was clicked: rename the marker with this GUID.
     EditMarker(String),
+    /// A click on the time readout: type a time in its place (#308).
+    EditTime,
+    /// The time field's text changed.
+    TimeEdited(String),
+    /// `Enter` in the time field: seek there.
+    SubmitTime,
+    /// `Esc` in the time field, or a new clip: leave it as it was.
+    CancelTimeEdit,
+    /// The typed time could not be read (internal).
+    TimeRejected,
+    /// A right click on the readout, or `Ctrl+Shift+C`: copy the playhead's timecode.
+    CopyTimecode,
+    /// `Ctrl+Shift+V`: seek to the timecode on the clipboard.
+    PasteTimecode,
     /// `↺` / `↻`: turn the video by this many quarter turns clockwise (-1: counter-clockwise).
     /// Bubbles up to FolderWorkspace, which changes the file.
     Rotate(i32),

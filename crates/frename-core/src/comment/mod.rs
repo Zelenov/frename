@@ -33,16 +33,19 @@ pub fn is_comment_file(path: &Path) -> bool {
 const UTF8_BOM: char = '\u{feff}';
 
 /// Load the comment file for a file. Returns empty string if absent or empty.
+///
+/// A file another editor saved in another encoding is read too (#458): Notepad's "Unicode"
+/// (UTF-16 with its byte order mark) and "ANSI" (the system's code page, such as Windows-1251).
+/// Read as nothing, its text would be gone at the next save, which writes the comment shown.
 pub fn load_comment(file_path: &Path) -> String {
-    let text = std::fs::read_to_string(comment_path(file_path)).unwrap_or_default();
-    text.strip_prefix(UTF8_BOM)
-        .unwrap_or(&text)
-        .trim()
-        .to_string()
+    let bytes = std::fs::read(comment_path(file_path)).unwrap_or_default();
+    crate::text_encoding::decode(&bytes).trim().to_string()
 }
 
 /// Save (or delete) the comment file for a file.
-/// If `comment` is empty/whitespace, removes the comment file (if any).
+/// If `comment` is empty/whitespace, removes the comment file (if any). Saves use
+/// [`try_save_comment`], which says whether the write took.
+#[cfg(test)]
 pub fn save_comment(file_path: &Path, comment: &str) {
     if let Err(e) = try_save_comment(file_path, comment) {
         log::error!(
@@ -53,17 +56,27 @@ pub fn save_comment(file_path: &Path, comment: &str) {
     }
 }
 
-/// Like [`save_comment`], but says when the file could not be written or removed.
+/// Like [`save_comment`], but says when the file could not be written or removed. A read-only
+/// comment file is the editor's: it is neither replaced nor removed, on every system (#601).
 pub fn try_save_comment(file_path: &Path, comment: &str) -> std::io::Result<()> {
     let trimmed = comment.trim();
     let path = comment_path(file_path);
+    crate::refuse_read_only(&path)?;
     if trimmed.is_empty() {
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
+        try_remove_comment(file_path)
     } else {
-        std::fs::write(path, format!("{UTF8_BOM}{trimmed}"))
+        crate::write_atomically(&path, format!("{UTF8_BOM}{trimmed}"))
+    }
+}
+
+/// Remove the comment file of a file, if there is one, saying when that failed. Unlike
+/// [`try_save_comment`] it does not spare a read-only file: it is for a comment file left over
+/// once the comment went into the video, whose text would otherwise win over the video's when
+/// the clip is read back.
+pub fn try_remove_comment(file_path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(comment_path(file_path)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -78,20 +91,29 @@ pub fn remove_comment_file(file_path: &Path) {
 }
 
 /// Rename the comment file when its parent file is renamed.
-/// If no comment file exists, does nothing.
-pub fn rename_comment_file(old_file_path: &Path, new_file_path: &Path) {
+/// If no comment file exists, does nothing. Does not overwrite a comment under the new name,
+/// except one spelled the same in other case (on Windows and macOS that is this file).
+pub(crate) fn rename_comment_file(
+    old_file_path: &Path,
+    new_file_path: &Path,
+    moves: &mut crate::tags::SidecarMove,
+) {
     let old_comment = comment_path(old_file_path);
     let new_comment = comment_path(new_file_path);
-    if old_comment.exists() {
-        if let Err(e) = std::fs::rename(&old_comment, &new_comment) {
-            log::warn!(
-                "comment: failed to rename {:?} → {:?}: {}",
-                old_comment,
-                new_comment,
-                e
-            );
-        }
+    if !old_comment.exists() {
+        return;
     }
+    // Never over another clip's comment. A change of case only is the same file on Windows and
+    // macOS, where the new name "exists" already.
+    let same_name_other_case = old_comment
+        .file_name()
+        .zip(new_comment.file_name())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+    if new_comment.exists() && !same_name_other_case {
+        log::warn!("comment: not renaming {old_comment:?}: {new_comment:?} already exists");
+        return;
+    }
+    moves.rename("comment", &old_comment, &new_comment);
 }
 
 #[cfg(test)]
@@ -99,10 +121,45 @@ mod tests {
     use super::*;
 
     fn temp_folder(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("frename-comment-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        dir
+        crate::test_support::fresh_dir(&format!("comment-{name}"))
+    }
+
+    /// #458: a comment Notepad saved as "Unicode" (UTF-16 LE with its byte order mark) is read,
+    /// not shown as empty and then deleted by the next save; UTF-8 reads as before.
+    #[test]
+    fn utf16_and_utf8_comments_are_read() {
+        let dir = crate::test_support::fresh_dir("comment-encodings");
+        let clip = dir.join("goat.mov");
+        let text = "Привет, вода в кадре";
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+        std::fs::write(comment_path(&clip), utf16).expect("write");
+        assert_eq!(load_comment(&clip), text);
+        std::fs::write(comment_path(&clip), format!("{UTF8_BOM}{text}")).expect("write");
+        assert_eq!(load_comment(&clip), text);
+        std::fs::write(comment_path(&clip), text).expect("write");
+        assert_eq!(load_comment(&clip), text);
+    }
+
+    /// #458, on Windows: a short "ANSI" comment is read in the system's code page, whatever
+    /// detection would guess. Runs where that code page is 1251 or 1252 (CI's is 1252).
+    #[cfg(windows)]
+    #[test]
+    fn a_short_ansi_comment_reads_in_the_system_code_page() {
+        let Some((_, encoding)) = crate::text_encoding::ansi_sample() else {
+            eprintln!("system code page: nothing to check");
+            return;
+        };
+        let word = if encoding == encoding_rs::WINDOWS_1251 {
+            "брак"
+        } else {
+            "naïve"
+        };
+        let dir = crate::test_support::fresh_dir("comment-acp");
+        let clip = dir.join("goat.mov");
+        let (ansi, _, _) = encoding.encode(word);
+        std::fs::write(comment_path(&clip), &*ansi).expect("write");
+        assert_eq!(load_comment(&clip), word);
     }
 
     #[test]

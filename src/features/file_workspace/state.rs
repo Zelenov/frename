@@ -111,6 +111,13 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
         }
     }
 
+    /// Show `markers` for the open clip instead of the ones read from its comment or video: the
+    /// clip was opened from edits not saved yet, which hold the markers they were left with.
+    /// What the video holds stays noted: the save of those edits has still to take it out.
+    pub fn take_markers(&mut self, markers: Vec<frename_core::Marker>) {
+        self.tag_list.set_markers(Some(markers));
+    }
+
     /// The markers the open clip's video holds that are shown because the comment has none, as
     /// they were read; see [`Self::set_file`].
     pub fn markers_from_video(&self) -> Option<&[frename_core::Marker]> {
@@ -177,12 +184,13 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     }
 
     /// Apply a text_editor action to the comment content and sync the string to tag_list.
-    pub fn apply_comment_action(&mut self, action: text_editor::Action) {
+    /// `false` when a commented tag it added could not be saved to the folder's tag file (#633).
+    pub fn apply_comment_action(&mut self, action: text_editor::Action) -> bool {
         self.comment_content.perform(action);
         let text = self.comment_content.text();
         // text() appends a trailing newline; strip it for storage.
         let trimmed = text.trim_end_matches('\n').to_string();
-        self.store_comment(trimmed);
+        self.store_comment(trimmed)
     }
 
     /// Show the tag list's comment in the comment box again, after an undo or redo changed it.
@@ -197,15 +205,17 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     /// description) goes from empty to non-empty the commented tag is checked, and when it is
     /// cleared the tag is unchecked; any other edit leaves the tag to the user. An AI
     /// description alone never counts. See [`frename_core::active_commented_tag`].
-    fn store_comment(&mut self, comment: String) {
+    /// `false` when the commented tag it added could not be saved (#633).
+    fn store_comment(&mut self, comment: String) -> bool {
         let was_empty = !block::has_editor_comment(self.tag_list.comment());
         let is_empty = !block::has_editor_comment(&comment);
         self.tag_list.set_comment(comment);
         if was_empty == is_empty {
-            return;
+            return true;
         }
-        if let Some(tag) = frename_core::active_commented_tag() {
-            self.tag_list.set_checked_by_name(&tag, !is_empty);
+        match frename_core::active_commented_tag() {
+            Some(tag) => self.tag_list.set_checked_by_name(&tag, !is_empty),
+            None => true,
         }
     }
 
@@ -220,8 +230,9 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     }
 
     /// Toggle stored tag by id. Only updates workspace tag_list; file is synced after save.
-    pub fn toggle_tag_by_id(&mut self, id: TagId) {
-        self.tag_list.toggle_by_id(id);
+    /// `false` when it did not change: a tag a file name cannot hold is not checked (#421).
+    pub fn toggle_tag_by_id(&mut self, id: TagId) -> bool {
+        self.tag_list.toggle_by_id(id)
     }
 
     /// Remove a stored tag by id from the store and rebuild the tag list. Delegates to TagList.
@@ -232,9 +243,13 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
         self.tag_list.remove_stored_tag_by_id(id)
     }
 
-    /// Save a snapshot-only tag to the store (add to DB). Delegates to TagList.
-    pub fn save_tag(&mut self, id: TagId) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        self.tag_list.save_tag(id)
+    /// Save a snapshot-only tag to the store (add to DB). Delegates to TagList. `Ok(false)`: it
+    /// was stored already and nothing changed.
+    pub fn save_tag(
+        &mut self,
+        id: TagId,
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        self.tag_list.save_tag_once(id)
     }
 
     /// Returns true if any tag in the list has the given name (case-insensitive exact match). Used to
@@ -249,10 +264,11 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
         &mut self,
         name: String,
     ) -> Result<TagId, Box<dyn std::error::Error + Send + Sync>> {
+        // An existing name is `AlreadyExists`; a tag file that refuses the save is another error.
         let id = self.tag_list.create_new_tag(name).ok_or_else(|| {
             Box::new(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                "tag with this name already exists",
+                "a tag with this name exists, or a file name cannot hold it",
             )) as Box<dyn std::error::Error + Send + Sync>
         })?;
         self.tag_list.save_tag(id)?;
@@ -261,8 +277,8 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     }
 
     /// Reorders tags: place `dragged_id` at `drop_index` (file name panel drag). Only reorder entry point.
-    pub fn reorder_tag_to_index(&mut self, dragged_id: TagId, drop_index: usize) {
-        self.tag_list.reorder_tag_to_index(dragged_id, drop_index);
+    pub fn reorder_tag_to_index(&mut self, dragged_id: TagId, drop_index: usize) -> bool {
+        self.tag_list.reorder_tag_to_index(dragged_id, drop_index)
     }
 
     /// Star a stored tag (pin to section 2). Delegates to TagList.

@@ -3,13 +3,14 @@
 //! figures, what it cost, the files not done, and Run again / Close.
 
 use frename_core::FileId;
-use iced::widget::{column, container, progress_bar, row, Column};
+use iced::widget::{column, container, mouse_area, progress_bar, row, Column};
 use iced::{Alignment, Color, Element, Length, Padding};
 
 use crate::features::folder_workspace::Directory;
+use crate::ui::icons::spinner;
 use crate::ui::layout::{self, NoticeKind};
 use crate::ui::tokens::*;
-use crate::ui::{button, scroll, style, text};
+use crate::ui::{button, scroll, style, text, tooltip};
 
 use super::actions::{describe_ai::duration_text, spend_line};
 use super::page;
@@ -63,20 +64,24 @@ pub fn view<'a>(
     state: &'a BatchState,
     progress: Progress,
     directory: Option<&'a Directory>,
+    waiting: Vec<(Action, FileId)>,
+    narrow: bool,
 ) -> Element<'a, Message> {
     let action = state.job_action().unwrap_or(state.action());
     if progress.running {
-        running(state, action, progress, directory)
+        running(state, action, progress, directory, waiting, narrow)
     } else {
-        result(state, action, progress, directory)
+        result(state, action, progress, directory, narrow)
     }
 }
 
-/// The action's name as the page's heading, with the job's state after it.
+/// The action's name as the page's heading, with the job's state after it, or under it when
+/// the page is too narrow for both (#545).
 fn heading<'a>(action: Action, state_word: String) -> Element<'a, Message> {
     row![text::heading(action.label()), text::secondary(state_word)]
         .spacing(SPACE_S)
         .align_y(Alignment::Center)
+        .wrap()
         .into()
 }
 
@@ -89,32 +94,126 @@ fn file_name(directory: Option<&Directory>, id: FileId) -> String {
         .unwrap_or_default()
 }
 
+/// The strip over the file list's toolbar while a job runs behind a closed panel (#249): the
+/// action, how far it is, what it cost so far and the clip in work. A press brings the panel
+/// back (`on_press`). `None` when no job runs or the panel is open.
+pub fn indicator<'a, M: Clone + 'a>(
+    state: &'a BatchState,
+    directory: Option<&'a Directory>,
+    spinner_frame: usize,
+    waiting: usize,
+    on_press: M,
+) -> Option<Element<'a, M>> {
+    if state.is_active() {
+        return None;
+    }
+    let progress = state.progress().filter(|progress| progress.running)?;
+    let action = state.job_action().unwrap_or(state.action());
+    let (item_fraction, _) = state.item_now();
+    let name = state
+        .current()
+        .map(|id| file_name(directory, id))
+        .unwrap_or_default();
+    let mut head = row![
+        spinner(spinner_frame, ICON_M, TEXT_SECONDARY),
+        text::strong(action.label()),
+        text::secondary(fl!(
+            "batch-progress-files",
+            finished = (progress.finished as i64),
+            total = (progress.total as i64)
+        )),
+    ]
+    .spacing(SPACE_S)
+    .align_y(Alignment::Center);
+    if let Some(usage) = progress.usage {
+        let spend = spend_line(state.job_ai_model(), usage);
+        head = head.push(text::secondary(if progress.usage_unknown {
+            format!("{} {spend}", fl!("batch-ai-at-least"))
+        } else {
+            spend
+        }));
+    }
+    // What a click does, so the strip is found to be the way to Cancel; and the runs of one clip
+    // waiting behind this job.
+    let hint = if waiting > 0 {
+        format!(
+            "{} · {}",
+            fl!("batch-indicator-waiting", count = (waiting as i64)),
+            fl!("batch-indicator-hint")
+        )
+    } else {
+        fl!("batch-indicator-hint")
+    };
+    let head = column![head, text::secondary(hint)].spacing(SPACE_XXS);
+    let bar = progress_bar(
+        0.0..=progress.total.max(1) as f32,
+        progress.finished as f32 + item_fraction,
+    )
+    .girth(PROGRESS_HEIGHT)
+    .style(style::progress);
+    let name = tooltip::fitted_mono(name);
+    let strip = container(column![head, bar, name].spacing(SPACE_XS))
+        .padding([SPACE_S, SPACE_S])
+        .width(iced::Length::Fill)
+        .style(style::panel);
+    Some(
+        column![
+            container(iced::widget::space())
+                .width(iced::Length::Fill)
+                .height(LINE)
+                .style(style::divider),
+            mouse_area(strip)
+                .on_press(on_press)
+                .interaction(iced::mouse::Interaction::Pointer),
+        ]
+        .into(),
+    )
+}
+
 fn running<'a>(
     state: &'a BatchState,
     action: Action,
     progress: Progress,
     directory: Option<&'a Directory>,
+    waiting: Vec<(Action, FileId)>,
+    narrow: bool,
 ) -> Element<'a, Message> {
     let (item_fraction, step) = state.item_now();
     let time_left = match progress.time_left() {
         Some(left) => fl!("batch-time-left", time = duration_text(left.as_secs_f64())),
         None => fl!("batch-time-estimating"),
     };
-    let counts = row![
-        text::strong(fl!(
-            "batch-progress-files",
-            finished = (progress.finished as i64),
-            total = (progress.total as i64)
-        )),
-        iced::widget::space::horizontal(),
-        text::secondary(time_left),
-        text::secondary(fl!(
-            "batch-time-spent",
-            time = duration_text(progress.elapsed.as_secs_f64())
-        )),
-    ]
-    .spacing(SPACE_M)
-    .align_y(Alignment::Center);
+    let files = text::strong(fl!(
+        "batch-progress-files",
+        finished = (progress.finished as i64),
+        total = (progress.total as i64)
+    ));
+    let spent = text::secondary(fl!(
+        "batch-time-spent",
+        time = duration_text(progress.elapsed.as_secs_f64())
+    ));
+    // A narrow page (under 440, §13.9) puts the times under the count, wrapping, instead of
+    // squeezing them a word a line beside it (#552).
+    let counts: Element<'a, Message> = if narrow {
+        column![
+            files,
+            row![text::secondary(time_left), spent]
+                .spacing(SPACE_M)
+                .wrap()
+        ]
+        .spacing(SPACE_XS)
+        .into()
+    } else {
+        row![
+            files,
+            iced::widget::space::horizontal(),
+            text::secondary(time_left),
+            spent,
+        ]
+        .spacing(SPACE_M)
+        .align_y(Alignment::Center)
+        .into()
+    };
     let bar = progress_bar(
         0.0..=progress.total.max(1) as f32,
         progress.finished as f32 + item_fraction,
@@ -122,18 +221,22 @@ fn running<'a>(
     .girth(PROGRESS_HEIGHT)
     .style(style::progress);
     let current = state.current().map(|id| file_name(directory, id));
-    // A long name is cut at the page's edge instead of running past it.
-    let current = row![]
-        .push(current.map(|name| {
-            container(text::mono(name).wrapping(iced::widget::text::Wrapping::None)).clip(true)
-        }))
-        .push((!step.is_empty()).then(|| text::secondary(step)))
-        .spacing(SPACE_S);
+    let name = current.map(tooltip::fitted_mono);
+    let step = (!step.is_empty()).then(|| text::secondary(step));
+    // On a narrow page the step goes under the name, where it can wrap (#552). Beside it, the
+    // name takes what the step leaves (a `Fill` child is laid out last), so a long name is cut
+    // instead of squeezing the step (#562), ending in "…" (#698).
+    let current: Element<'a, Message> = if narrow {
+        Column::new().push(name).push(step).spacing(SPACE_XS).into()
+    } else {
+        row![].push(name).push(step).spacing(SPACE_S).into()
+    };
     let body = column![
         heading(action, fl!("batch-job-running")),
         column![counts, bar, current].spacing(SPACE_S),
         figures(action, &progress),
     ]
+    .push(waiting_runs(waiting, directory, narrow))
     .spacing(SPACE_XL);
     let cancel = if progress.cancelled {
         button::secondary(fl!("batch-stopping"))
@@ -142,8 +245,53 @@ fn running<'a>(
     };
     with_button_bar(
         page_body(body),
-        fl!("batch-locked-until-end"),
+        Some(text::secondary(fl!("batch-runs-in-background")).into()),
         [cancel.into()],
+        narrow,
+    )
+}
+
+/// The runs of one clip waiting behind the job, each with a button that takes it out of the line.
+/// On a narrow page the action and its button go on a line under the clip's name, which would
+/// otherwise be squeezed to nothing (#563).
+fn waiting_runs<'a>(
+    waiting: Vec<(Action, FileId)>,
+    directory: Option<&'a Directory>,
+    narrow: bool,
+) -> Option<Element<'a, Message>> {
+    if waiting.is_empty() {
+        return None;
+    }
+    let count = waiting.len();
+    let rows = Column::with_children(waiting.into_iter().map(|(action, clip)| {
+        let name = tooltip::fitted_mono(file_name(directory, clip));
+        let label = text::secondary(action.label());
+        let remove = button::secondary(fl!("batch-waiting-remove"))
+            .on_press(Message::Withdraw(action, clip));
+        if narrow {
+            column![
+                name,
+                row![container(label).width(iced::Length::Fill), remove]
+                    .spacing(SPACE_M)
+                    .align_y(Alignment::Center)
+            ]
+            .spacing(SPACE_XS)
+            .into()
+        } else {
+            row![name, label, remove]
+                .spacing(SPACE_M)
+                .align_y(Alignment::Center)
+                .into()
+        }
+    }))
+    .spacing(SPACE_S);
+    Some(
+        column![
+            text::title(fl!("batch-waiting-title", count = (count as i64))),
+            rows
+        ]
+        .spacing(SPACE_S)
+        .into(),
     )
 }
 
@@ -152,6 +300,7 @@ fn result<'a>(
     action: Action,
     progress: Progress,
     directory: Option<&'a Directory>,
+    narrow: bool,
 ) -> Element<'a, Message> {
     let outcome = Outcome::of(&progress, state.stopped());
     let mut body = Column::new()
@@ -173,6 +322,7 @@ fn result<'a>(
     }
     body = body.push(files_not_done(state, action, &outcome, directory));
     body = body.push(files_written(state, action, directory));
+    body = body.push(similar_footage(state, action));
 
     let retry = state.retryable();
     let again = (!retry.is_empty()).then(|| {
@@ -183,7 +333,12 @@ fn result<'a>(
     let close = button::primary(fl!("batch-close"))
         .on_press(Message::CloseReport)
         .into();
-    with_button_bar(page_body(body), "", again.into_iter().chain([close]))
+    with_button_bar(
+        page_body(body),
+        None,
+        again.into_iter().chain([close]),
+        narrow,
+    )
 }
 
 /// The one notice that says how the job ended, with the fix when there is one.
@@ -216,17 +371,73 @@ fn notice<'a>(state: &BatchState, outcome: &Outcome, progress: &Progress) -> Ele
             None,
         ),
     };
-    let fix = state
-        .out_of_credit()
-        .then(|| state.job_action().unwrap_or(state.action()).service())
-        .flatten()
-        .map(|service| {
+    // Credit is added, and a key made, where the job's model is billed.
+    let service = || match state.job_action().unwrap_or(state.action()) {
+        Action::DescribeAi => Some(frename_core::ai::key_of(state.job_ai_model())),
+        action => action.service(),
+    };
+    let fix = if state.out_of_credit() {
+        service().map(|service| {
             button::secondary(fl!("batch-add-credit"))
                 .on_press(Message::OpenBilling(service))
                 .into()
-        });
+        })
+    } else if state.key_rejected() {
+        service().map(|service| {
+            button::secondary(fl!("settings-key-get"))
+                .on_press(Message::OpenKeyPage(service))
+                .into()
+        })
+    } else {
+        None
+    };
     layout::notice(outcome.kind(), headline, detail, fix)
 }
+
+/// The groups of similar footage a finished Prepare clips run found (clips that look like the
+/// same shot), each with a button that checks exactly its clips, so another batch action can be
+/// run on one group.
+fn similar_footage<'a>(state: &'a BatchState, action: Action) -> Option<Element<'a, Message>> {
+    if action != Action::PrepareClips {
+        return None;
+    }
+    let mut groups: Vec<_> = state.actions().prepare_groups().iter().collect();
+    if groups.is_empty() {
+        return None;
+    }
+    groups.sort_by_key(|group| std::cmp::Reverse(group.files.len()));
+    let rows = Column::with_children(groups.into_iter().take(SIMILAR_GROUPS_SHOWN).map(|group| {
+        row![
+            column![
+                text::body(group.label.clone()),
+                text::secondary(fl!(
+                    "batch-prepare-group-clips",
+                    count = (group.files.len() as i64)
+                )),
+            ]
+            .spacing(SPACE_XXS)
+            .width(iced::Length::Fill),
+            button::secondary(fl!("batch-prepare-check-group"))
+                .on_press(Message::CheckOnly(group.files.clone())),
+        ]
+        .spacing(SPACE_M)
+        .align_y(Alignment::Center)
+        .into()
+    }))
+    .spacing(SPACE_S);
+    Some(
+        column![
+            text::title(fl!("batch-prepare-groups-title")),
+            text::secondary(fl!("batch-prepare-groups-hint")),
+            rows,
+        ]
+        .spacing(SPACE_S)
+        .into(),
+    )
+}
+
+/// How many groups of similar footage the result lists.
+const SIMILAR_GROUPS_SHOWN: usize = 12;
 
 /// Changed, unchanged, not done, and not reached when the job stopped early: a number over its
 /// word each, "not done" in red only when there are some.
@@ -249,7 +460,8 @@ fn figures<'a>(action: Action, progress: &Progress) -> Element<'a, Message> {
             TEXT_SECONDARY,
         ));
     }
-    figures.into()
+    // A narrow page takes the figures onto a second line instead of past its edge (#545).
+    figures.wrap().vertical_spacing(SPACE_L).into()
 }
 
 fn figure<'a>(count: usize, word: String, color: Color) -> Element<'a, Message> {
@@ -258,6 +470,11 @@ fn figure<'a>(count: usize, word: String, color: Color) -> Element<'a, Message> 
         text::secondary(word)
     ]
     .into()
+}
+
+/// Whether the report lists the files `action` left alone with a reason next to the failed ones.
+fn lists_skipped_reasons(action: Action) -> bool {
+    matches!(action, Action::GenerateSubtitles | Action::ExportMarkers)
 }
 
 /// The files the job did not do, with why, as a table; for some actions also the files it left
@@ -277,11 +494,12 @@ fn files_not_done<'a>(
         let reason = reason.filter(|r| Some(*r) != stop_reason);
         (id, reason.map(str::to_string))
     });
-    // Generating subtitles also says why each video it left alone got none, and moving in/out
-    // points out of names which files kept the points they had stored.
-    let listed = match action {
-        Action::GenerateSubtitles => state.skipped_with_reason(),
-        _ => Vec::new(),
+    // Generating subtitles also says why each video it left alone got none, and exporting
+    // markers which clip left its text file to another of the same name (#495).
+    let listed = if lists_skipped_reasons(action) {
+        state.skipped_with_reason()
+    } else {
+        Vec::new()
     };
     let rows: Vec<(FileId, Option<String>)> = failed
         .chain(
@@ -327,23 +545,38 @@ fn files_not_done<'a>(
     Some(column![title, table].spacing(SPACE_S).into())
 }
 
-/// The videos that got subtitle files and which ones, when the action says (a Premiere
-/// transcript was written), as a table.
+/// The videos that got something worth listing and what, when the action says: the subtitle
+/// files written (a Premiere transcript), the duplicate markers merged away, or why a clip's
+/// description file was not written, as a table.
 fn files_written<'a>(
     state: &'a BatchState,
     action: Action,
     directory: Option<&'a Directory>,
 ) -> Option<Element<'a, Message>> {
-    if action != Action::GenerateSubtitles {
-        return None;
-    }
-    let written = state.done_with_reason();
+    let (title, caption, written) = match action {
+        Action::GenerateSubtitles => (
+            fl!("batch-written-subtitles"),
+            fl!("batch-table-written"),
+            state.done_with_reason(),
+        ),
+        Action::MarkersComment => (
+            fl!("batch-merged-markers"),
+            fl!("batch-table-merged"),
+            state.done_with_reason(),
+        ),
+        Action::DescribeAi | Action::PrepareClips => (
+            fl!("batch-describe-files-not-written"),
+            fl!("batch-table-why"),
+            state.done_with_note(),
+        ),
+        _ => return None,
+    };
     if written.is_empty() {
         return None;
     }
     let header = table_row(
         text::caption(fl!("batch-table-file")).into(),
-        Some(text::caption(fl!("batch-table-written")).into()),
+        Some(text::caption(caption).into()),
     );
     let lines = Column::with_children(written.into_iter().map(|(id, files)| {
         table_row(
@@ -358,11 +591,7 @@ fn files_written<'a>(
     let table = column![]
         .push(header)
         .push(container(scroll::vertical(lines)).max_height(shown));
-    Some(
-        column![text::title(fl!("batch-written-subtitles")), table]
-            .spacing(SPACE_S)
-            .into(),
-    )
+    Some(column![text::title(title), table].spacing(SPACE_S).into())
 }
 
 /// A row of the table: the file name, then why, with a line under it.
@@ -415,6 +644,15 @@ mod tests {
             Outcome::of(&progress(1, 1, false), Some("Stopped: no credit.")),
             Outcome::Stopped("Stopped: no credit.".to_string())
         );
+    }
+
+    /// #495: a clip that Export markers left to another of the same name says why in the
+    /// report, as a video Generate subtitles left alone does.
+    #[test]
+    fn export_markers_lists_the_clips_it_left_alone_with_their_reason() {
+        assert!(lists_skipped_reasons(Action::GenerateSubtitles));
+        assert!(lists_skipped_reasons(Action::ExportMarkers));
+        assert!(!lists_skipped_reasons(Action::FixTags));
     }
 
     #[test]

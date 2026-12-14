@@ -13,7 +13,7 @@ use frename_core::demo::DemoScenario;
 use iced::{window, Task};
 
 use crate::features::{
-    batch, folder, folder_workspace, media_viewer, media_viewer::video, settings,
+    batch, folder, folder_workspace, media_viewer, media_viewer::video, settings, video_controls,
 };
 
 /// Time from the video being ready to the screenshot: covers the seek, the subtitles, and the
@@ -37,6 +37,10 @@ pub enum Message {
     TimedOut,
 }
 
+/// Where the title bar says a demo's folder is, instead of the throwaway folder in the user's
+/// temp directory (whose path names the user): the same in every screenshot, on every OS.
+pub const SHOWN_PARENT: &str = r"D:\Footage";
+
 /// A demo in progress.
 #[derive(Debug, Clone)]
 pub struct DemoRun {
@@ -49,7 +53,11 @@ pub struct DemoRun {
     ai: bool,
     /// Capture the settings window, on this page, instead of the main one.
     settings: Option<settings::Page>,
+    /// Keys pressed in the settings window before its shot.
+    keys: Vec<SettingsKey>,
     video_ready: bool,
+    /// A newer version is staged as found by the update check.
+    update_ready: bool,
 }
 
 impl DemoRun {
@@ -62,8 +70,15 @@ impl DemoRun {
             batch: args.batch,
             ai: args.ai,
             settings: args.settings,
+            keys: args.keys.clone(),
             video_ready: false,
+            update_ready: args.update_ready.is_some(),
         }
+    }
+
+    /// Whether the demo stages a found update: the app then counts as installed.
+    pub fn update_ready(&self) -> bool {
+        self.update_ready
     }
 
     /// The settings page the demo captures, when it captures the settings window (the app opens
@@ -72,7 +87,12 @@ impl DemoRun {
         self.settings
     }
 
-    /// What a demo reads instead of the renderer's own API keys: Anthropic saved, Soniox missing,
+    /// The keys to press in the settings window before its shot.
+    pub fn settings_keys(&self) -> Vec<settings::Message> {
+        self.keys.iter().map(|key| key.message()).collect()
+    }
+
+    /// What a demo reads instead of the renderer's own API keys: Anthropic saved, OpenAI and Soniox missing,
     /// so one screenshot has both states and no server is asked for languages. `request`
     /// numbers each answer the way a real read would be numbered.
     pub fn key_states(
@@ -80,6 +100,8 @@ impl DemoRun {
     ) -> Vec<(ApiKey, settings::KeyMessage)> {
         [
             (ApiKey::Anthropic, KeyState::Saved),
+            (ApiKey::OpenAi, KeyState::Missing),
+            (ApiKey::Gemini, KeyState::Missing),
             (ApiKey::Soniox, KeyState::Missing),
         ]
         .into_iter()
@@ -118,9 +140,9 @@ impl DemoRun {
         // The screenshot re-renders what was last drawn. A message would rebuild the UI first,
         // and a text editor's rebuilt text is not in the last drawing, so the comment box would
         // come out empty: chain the screenshot straight onto the wait, with no message between.
-        // A turn shows a note over the picture for 2 s: take the shot while it is there (the
+        // A turn, or a held press, shows a note for 2 s: take the shot while it is there (the
         // reopened clip of a demo is small and ready well before).
-        let settle = if self.scenario.rotate != 0 {
+        let settle = if self.scenario.rotate != 0 || self.scenario.press_held {
             ROTATE_SETTLE
         } else {
             SETTLE
@@ -160,12 +182,101 @@ impl DemoRun {
 fn steps(scenario: &DemoScenario, batch: bool, ai: bool) -> Vec<folder_workspace::Message> {
     let video =
         |message| folder_workspace::Message::MediaViewer(media_viewer::Message::Video(message));
-    let mut steps = vec![video(video::Message::Seek(scenario.seek))];
+    // A clip opened where playback stopped is already there (#161): a seek would move it on.
+    let mut steps = if scenario.resume.is_some() {
+        Vec::new()
+    } else {
+        vec![video(video::Message::Seek(scenario.seek))]
+    };
+    if let Some(name) = &scenario.timecode_style {
+        steps.push(video(video::Message::SetTimecodeStyle(
+            frename_core::TimecodeStyle::from_name(name),
+        )));
+    }
     if scenario.subtitle_list {
         steps.push(video(video::Message::ToggleCueList));
     }
     if scenario.marker_list {
         steps.push(video(video::Message::ShowMarkerList));
+    }
+    if let Some(text) = &scenario.side_search {
+        steps.push(video(video::Message::SideSearch(
+            video::SearchMessage::Open,
+        )));
+        steps.push(video(video::Message::SideSearch(
+            video::SearchMessage::Input(text.clone()),
+        )));
+    }
+    if let Some(text) = &scenario.tag_filter {
+        steps.push(folder_workspace::Message::TagPanel(
+            crate::features::tag_panel::Message::SetFilter(text.clone()),
+        ));
+    }
+    if scenario.toggle_tag {
+        steps.push(folder_workspace::Message::TagPanel(
+            crate::features::tag_panel::Message::ToggleSelectedTag,
+        ));
+    }
+    if scenario.more {
+        steps.push(video(video::Message::ToggleMore));
+    }
+    if scenario.fullscreen {
+        steps.push(folder_workspace::Message::ToggleMediaFullscreen);
+    }
+    if scenario.slow_step {
+        steps.push(video(video::Message::ShowSlowStep));
+    }
+    if let Some(text) = &scenario.time_edit {
+        steps.push(video(video::Message::Controls(
+            video_controls::Message::TimeEdited(text.clone()),
+        )));
+        if scenario.time_edit_invalid {
+            steps.push(video(video::Message::Controls(
+                video_controls::Message::TimeRejected,
+            )));
+        }
+    }
+    if scenario.recent_menu {
+        steps.push(folder_workspace::Message::Folder(
+            folder::Message::ToggleRecentFolders,
+        ));
+    }
+    if let Some(name) = &scenario.describing {
+        steps.push(folder_workspace::Message::ShowDescribing(name.clone()));
+    }
+    if scenario.confirming_describe_unnamed {
+        steps.push(folder_workspace::Message::ShowConfirmingDescribeUnnamed);
+    }
+    if scenario.describing_unnamed {
+        steps.push(folder_workspace::Message::ShowDescribingUnnamed);
+    }
+    if scenario.marker_declined {
+        // A long note, so it is still there when the shot is taken.
+        steps.push(folder_workspace::Message::MediaViewer(
+            media_viewer::Message::Video(video::Message::ShowLongNotice(fl!(
+                "markers-ai-failed",
+                reason = fl!("batch-ai-fail-refused")
+            ))),
+        ));
+    }
+    // Demo only: an edit made as typing does it, which the recovery journal picks up on its next
+    // tick (the shot is taken after `SETTLE`).
+    for c in scenario
+        .type_in_comment
+        .iter()
+        .flat_map(|text| text.chars())
+    {
+        steps.push(folder_workspace::Message::CommentAction(
+            iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(c)),
+        ));
+    }
+    if scenario.next_file {
+        steps.push(folder_workspace::Message::Folder(folder::Message::NextFile));
+    }
+    if scenario.comment_expanded {
+        steps.push(folder_workspace::Message::CommentLayout(
+            crate::features::file_workspace::CommentLayout::ToggleExpanded,
+        ));
     }
     if scenario.rotate != 0 {
         steps.push(folder_workspace::Message::RotateVideo(scenario.rotate));
@@ -227,6 +338,32 @@ fn steps(scenario: &DemoScenario, batch: bool, ai: bool) -> Vec<folder_workspace
             steps.push(folder_workspace::Message::Batch(
                 batch::Message::SelectAction(action),
             ));
+            if scenario.batch_run {
+                steps.push(folder_workspace::Message::Batch(batch::Message::Run));
+            }
+        }
+    }
+    if scenario.describe_files_kept && batch {
+        steps.push(folder_workspace::Message::ShowDescribeFilesKept);
+    }
+    if scenario.describe_declined && batch {
+        steps.push(folder_workspace::Message::ShowDescribeDeclined);
+    }
+    if let Some(stage) = scenario.subtitles_stage.clone().filter(|_| batch) {
+        steps.push(folder_workspace::Message::ShowSubtitleStage(stage));
+    }
+    if let Some(seconds) = scenario.ai_retry_wait_s.filter(|_| batch) {
+        steps.push(folder_workspace::Message::ShowBatchRetry(seconds));
+        if scenario.close_batch_panel {
+            steps.push(folder_workspace::Message::Folder(
+                folder::Message::SetBatchMode(false),
+            ));
+            if scenario.press_held {
+                steps.push(folder_workspace::Message::ShowHeldPress);
+            }
+        }
+        if scenario.queue_waiting {
+            steps.push(folder_workspace::Message::ShowWaitingRuns);
         }
     }
     steps
@@ -249,8 +386,39 @@ fn save_png(shot: &window::Screenshot, expected: (u32, u32), path: &Path) -> Res
         .map_err(|e| format!("cannot save {}: {e}", path.display()))
 }
 
+/// A key `--keys` presses in the settings window (#167).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsKey {
+    Tab,
+    ShiftTab,
+    Space,
+    Enter,
+}
+
+impl SettingsKey {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "tab" => Some(Self::Tab),
+            "shift+tab" => Some(Self::ShiftTab),
+            "space" => Some(Self::Space),
+            "enter" => Some(Self::Enter),
+            _ => None,
+        }
+    }
+
+    /// What the key sends in the settings window.
+    fn message(self) -> settings::Message {
+        match self {
+            Self::Tab => settings::Message::FocusNext,
+            Self::ShiftTab => settings::Message::FocusPrevious,
+            Self::Space => settings::Message::Press(settings::focus::Press::Space),
+            Self::Enter => settings::Message::Press(settings::focus::Press::Enter),
+        }
+    }
+}
+
 /// What `--demo <scenario> --out <png> [--batch] [--mono] [--ai] [--settings [page]]
-/// [--lang <code>]` asks for.
+/// [--keys tab,tab,space] [--lang <code>]` asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DemoArgs {
     pub scenario: PathBuf,
@@ -267,6 +435,15 @@ pub struct DemoArgs {
     /// The UI language setting: `en` unless given, so screenshots never follow the renderer's
     /// OS language; `--lang ""` follows it (System).
     pub lang: String,
+    /// With `--settings`: keys to press in the settings window before the shot, to show the
+    /// keyboard focus (`--keys tab,tab,space`; also `shift+tab`, `enter`).
+    pub keys: Vec<SettingsKey>,
+    /// Start as the first run after an update from this version (`--updated-from 0.172.0`): the
+    /// release notes since it are offered. Needs a build whose version is known (`APP_VERSION`).
+    pub updated_from: Option<String>,
+    /// Show a newer version as found by the update check (`--update-ready 0.176.0`), in a build
+    /// that counts as installed, so the Updates page lists the notes up to it.
+    pub update_ready: Option<String>,
 }
 
 /// The demo the command line asks for; `None` for a normal start.
@@ -282,6 +459,9 @@ pub fn demo_args(args: &[String]) -> Option<Result<DemoArgs, String>> {
     let out_at = args.iter().position(|a| a == "--out");
     let lang_at = args.iter().position(|a| a == "--lang");
     let settings_at = args.iter().position(|a| a == "--settings");
+    let keys_at = args.iter().position(|a| a == "--keys");
+    let updated_at = args.iter().position(|a| a == "--updated-from");
+    let ready_at = args.iter().position(|a| a == "--update-ready");
     Some(value("--demo", Some(at)).and_then(|scenario| {
         let out =
             value("--out", out_at).map_err(|_| "--demo needs --out <file.png>".to_string())?;
@@ -303,6 +483,36 @@ pub fn demo_args(args: &[String]) -> Option<Result<DemoArgs, String>> {
                 ),
             },
         };
+        let keys = match keys_at {
+            None => Vec::new(),
+            Some(_) if settings.is_none() => {
+                return Err("--keys presses keys in Settings: it needs --settings".to_string())
+            }
+            Some(_) => value("--keys", keys_at)?
+                .to_string_lossy()
+                .split(',')
+                .map(|name| {
+                    SettingsKey::from_name(name.trim())
+                        .ok_or(format!("--keys: no key called {name}"))
+                })
+                .collect::<Result<_, _>>()?,
+        };
+        let updated_from = match updated_at {
+            None => None,
+            Some(_) => Some(
+                value("--updated-from", updated_at)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        };
+        let update_ready = match ready_at {
+            None => None,
+            Some(_) => Some(
+                value("--update-ready", ready_at)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+        };
         Ok(DemoArgs {
             scenario,
             out,
@@ -311,6 +521,9 @@ pub fn demo_args(args: &[String]) -> Option<Result<DemoArgs, String>> {
             ai: args.iter().any(|a| a == "--ai"),
             settings,
             lang,
+            keys,
+            updated_from,
+            update_ready,
         })
     }))
 }
@@ -345,20 +558,19 @@ pub fn prepare(args: &DemoArgs, work: &Path) -> Result<DemoRun, String> {
         .map_err(|e| format!("cannot read {}: {e}", scenario_path.display()))?;
     let scenario = DemoScenario::parse(&text).map_err(|e| e.to_string())?;
     let scenario_dir = scenario_path.parent().unwrap_or(Path::new("."));
-    let folder = work.join("folder");
+    let folder = work.join(scenario.folder_name.as_deref().unwrap_or("folder"));
     let file = frename_core::demo::stage(&scenario, scenario_dir, &folder)
         .map_err(|e| format!("cannot stage the demo folder: {e}"))?;
     let db = frename_core::AppDatabase::new();
-    for credit in &scenario.credit {
-        let service = match credit.service.as_str() {
-            "anthropic" => ApiKey::Anthropic,
-            "soniox" => ApiKey::Soniox,
-            other => return Err(format!("no service is named {other:?}")),
-        };
-        db.set_ai_top_up(service, credit.top_up, None);
-        db.record_ai_spend(service, credit.spent);
-    }
     frename_core::demo::seed(&db, &scenario, &folder, &file, args.mono, &args.lang);
+    if args.updated_from.is_some() || args.update_ready.is_some() {
+        use frename_core::AppStateStore;
+        db.set_update_check(frename_core::UpdateCheckState {
+            seen_version: args.updated_from.clone().unwrap_or_default(),
+            newest_version: args.update_ready.clone().unwrap_or_default(),
+            ..Default::default()
+        });
+    }
     Ok(DemoRun::new(
         scenario,
         args.out.clone(),
@@ -392,6 +604,9 @@ mod tests {
                 ai: false,
                 settings: None,
                 lang: "en".to_string(),
+                keys: vec![],
+                updated_from: None,
+                update_ready: None,
             }))
         );
         assert_eq!(
@@ -407,8 +622,34 @@ mod tests {
                 ai: false,
                 settings: None,
                 lang: "ru".to_string(),
+                keys: vec![],
+                updated_from: None,
+                update_ready: None,
             }))
         );
+    }
+
+    #[test]
+    fn keys_are_pressed_in_settings_only_and_must_be_known() {
+        let with = |keys: &[&str]| {
+            let mut all = vec!["frename", "--demo", "a.toml", "--out", "a.png"];
+            all.extend_from_slice(keys);
+            demo_args(&args(&all))
+        };
+        assert!(matches!(
+            with(&["--settings", "ai", "--keys", "tab,shift+tab,space,enter"]),
+            Some(Ok(DemoArgs { keys, .. })) if keys == [
+                SettingsKey::Tab,
+                SettingsKey::ShiftTab,
+                SettingsKey::Space,
+                SettingsKey::Enter,
+            ]
+        ));
+        assert!(matches!(with(&["--keys", "tab"]), Some(Err(_))));
+        assert!(matches!(
+            with(&["--settings", "--keys", "tab,escape"]),
+            Some(Err(_))
+        ));
     }
 
     #[test]
@@ -513,6 +754,12 @@ mod tests {
                 batch::Message::SelectAction(batch::Action::Rotate)
             ))
         ));
+
+        run.batch_run = true;
+        assert!(matches!(
+            steps(&run, true, false).last(),
+            Some(folder_workspace::Message::Batch(batch::Message::Run))
+        ));
     }
 
     #[test]
@@ -551,6 +798,31 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_is_asked_for_by_the_scenario() {
+        let mut full = scenario();
+        full.fullscreen = true;
+        let steps = steps(&full, false, false);
+        assert!(matches!(
+            steps.last(),
+            Some(folder_workspace::Message::ToggleMediaFullscreen)
+        ));
+        assert_eq!(super::steps(&scenario(), false, false).len(), 1);
+    }
+
+    #[test]
+    fn the_comment_is_expanded_when_the_scenario_asks() {
+        let mut expanded = scenario();
+        expanded.comment_expanded = true;
+        assert!(matches!(
+            steps(&expanded, false, false).last(),
+            Some(folder_workspace::Message::CommentLayout(
+                crate::features::file_workspace::CommentLayout::ToggleExpanded
+            ))
+        ));
+        assert_eq!(steps(&scenario(), false, false).len(), 1);
+    }
+
+    #[test]
     fn ai_selects_describe_with_ai_in_batch_mode() {
         assert_eq!(
             steps(&scenario(), false, true).len(),
@@ -576,6 +848,9 @@ mod tests {
             ai: false,
             settings: None,
             lang: "en".to_string(),
+            keys: vec![],
+            updated_from: None,
+            update_ready: None,
         };
         let mut run = DemoRun::new(scenario(), "o.png".into(), "w".into(), &args);
         assert!(run.video_ready().is_some());
@@ -612,6 +887,14 @@ mod tests {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
             let scenario = DemoScenario::parse(&std::fs::read_to_string(&path).unwrap())
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
+            // A scenario that names a batch action shows that action: a name no action has any
+            // more (one removed or renamed) would show another one, with only a warning (#699).
+            if let Some(action) = scenario.batch_action.as_deref() {
+                assert!(
+                    batch::Action::ALL.iter().any(|a| a.log_id() == action),
+                    "{name}: no batch action is named {action:?}"
+                );
+            }
             let source = path.parent().unwrap().join(&scenario.source);
             for file in &scenario.files {
                 assert!(source.join(&file.from).is_file(), "{name}: {}", file.from);
@@ -622,7 +905,17 @@ mod tests {
                     "{name}: {} is not in tests/self-test-clips.txt",
                     file.from
                 );
-                if name == "mono.toml" {
+                // These stage tags the folder does not have, on purpose: the mono scenario for
+                // tags it does not know, the others for an unsaved tag's "+" (#216) and a CJK
+                // tag's width in the tag grid (#528) and in a file list row (#535), and an emoji
+                // or a decomposed Korean tag's in both (#572, #573).
+                if name == "mono.toml"
+                    || name == "unsaved-tag-plus.toml"
+                    || name == "cjk-tag.toml"
+                    || name == "cjk-mini-chip.toml"
+                    || name == "emoji-tag.toml"
+                    || name == "nfd-tag.toml"
+                {
                     continue;
                 }
                 for tag in frename_core::FileSnapshot::parse(&file.name).tags() {

@@ -1,17 +1,20 @@
 //! State for batch mode: the checked files, the chosen action, and the job running it.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clipscribe::AiUsage;
-use frename_core::ai::key::ApiKey;
 use frename_core::{File, FileId, FileSnapshot};
 
 use super::actions::{generate_subtitles, Actions};
 use super::{Action, Message, Operation};
+
+/// The key prefix of Prepare clips' options in another action's saved record
+/// ([`BatchState::last_run`]).
+const PREPARE_PREFIX: &str = "prepare.";
 
 /// How far the file in work is, told by its operation from the worker thread. Only slow
 /// operations (AI descriptions) tell; the others finish before anyone could look.
@@ -25,6 +28,10 @@ struct ItemStep {
     /// A step of unknown length: when it began, the fraction it heads for and how long it
     /// usually takes.
     creep: Option<(Instant, f32, Duration)>,
+    /// A label shown instead of `label` until the instant, then `label` again.
+    note: Option<(String, Instant)>,
+    /// The part of the file's bar this step may fill, for an item made of steps (from, to).
+    window: Option<(f32, f32)>,
 }
 
 impl ItemProgress {
@@ -35,6 +42,8 @@ impl ItemProgress {
                 fraction,
                 label: label.into(),
                 creep: None,
+                note: None,
+                window: step.window,
             };
         }
     }
@@ -47,7 +56,28 @@ impl ItemProgress {
                 fraction,
                 label: label.into(),
                 creep: Some((Instant::now(), to, usual)),
+                note: None,
+                window: step.window,
             };
+        }
+    }
+
+    /// From now on the steps' own 0..=1 fill only `from..=to` of the file's bar: an item made of
+    /// several steps (Prepare clips) gives each its share. The bar stays where it was.
+    pub fn window(&self, from: f32, to: f32) {
+        if let Ok(mut step) = self.0.lock() {
+            step.window = Some((from, to));
+            step.fraction = 0.0;
+            step.creep = None;
+            step.note = None;
+        }
+    }
+
+    /// Say `label` for `hold`, without moving the bar; after that the label from `set` or
+    /// `creep` shows again. For a wait of known length inside a step.
+    pub fn note(&self, label: impl Into<String>, hold: Duration) {
+        if let Ok(mut step) = self.0.lock() {
+            step.note = Some((label.into(), Instant::now() + hold));
         }
     }
 
@@ -63,7 +93,15 @@ impl ItemProgress {
             }
             None => step.fraction,
         };
-        (fraction.clamp(0.0, 1.0), step.label.clone())
+        let label = match &step.note {
+            Some((note, until)) if Instant::now() < *until => note.clone(),
+            _ => step.label.clone(),
+        };
+        let fraction = fraction.clamp(0.0, 1.0);
+        let fraction = step
+            .window
+            .map_or(fraction, |(from, to)| from + fraction * (to - from));
+        (fraction, label)
     }
 }
 
@@ -101,11 +139,13 @@ pub struct ItemResult {
     /// Stop the job with this summary line once [`REPEATS_THAT_STOP`] files in a row end with
     /// it (e.g. the network is gone), instead of failing every file left the same way.
     pub stop_if_repeated: Option<String>,
-    /// The service's account has no credit left: the report offers to add some, and what is
-    /// left of the recorded top-up becomes zero.
+    /// The service's account has no credit left: the report offers to add some.
     pub out_of_credit: bool,
-    /// What this file cost on its paid service, for the spend ledger.
-    pub spend: Option<(ApiKey, f64)>,
+    /// The service rejected the API key: the report offers the page where a key is made.
+    pub key_rejected: bool,
+    /// What the report says about a file that was done all the same: its description file
+    /// (`clip.describe.json`) was not written, and why (#388).
+    pub note: Option<String>,
 }
 
 /// How many files in a row may fail the same way before the job stops.
@@ -122,18 +162,9 @@ impl ItemResult {
             stop_job: None,
             stop_if_repeated: None,
             out_of_credit: false,
-            spend: None,
+            key_rejected: false,
+            note: None,
         }
-    }
-
-    /// What the file writes to the spend ledger: what it cost, and the service that has no credit
-    /// left when the file failed for that (`job_service` is the paid service the job's action
-    /// bills).
-    pub fn ledger_entry(
-        &self,
-        job_service: Option<ApiKey>,
-    ) -> (Option<(ApiKey, f64)>, Option<ApiKey>) {
-        (self.spend, job_service.filter(|_| self.out_of_credit))
     }
 
     /// A failure with the reason the failed list shows.
@@ -161,6 +192,8 @@ struct Job {
     item: Arc<ItemProgress>,
     /// Why failed files failed, when their action said.
     reasons: HashMap<FileId, String>,
+    /// What the report says about files done all the same (see [`ItemResult::note`]).
+    notes: HashMap<FileId, String>,
     /// What the job's AI requests cost so far; `None` when it made none.
     usage: Option<AiUsage>,
     /// Some request may have been billed without reporting its cost.
@@ -171,6 +204,8 @@ struct Job {
     repeated: Option<(String, usize)>,
     /// A file failed because the AI account has no credit left.
     out_of_credit: bool,
+    /// A file failed because the service rejected the API key.
+    key_rejected: bool,
     /// False once the job has finished or stopped; the report stays until it is closed.
     running: bool,
     /// When it started, and when it ended: the time it took and the time left.
@@ -232,6 +267,12 @@ pub struct BatchState {
     actions: Actions,
     checked: HashSet<FileId>,
     job: Option<Job>,
+    /// Run was pressed while the open clip's marker requests still hold it: the job starts once
+    /// they let go (the workspace knows), unless it is cancelled first.
+    waiting_for_markers: bool,
+    /// A run of one clip has borrowed the selection (`borrow_for_one`): the action reads what it
+    /// needs for that clip as if its panel were shown.
+    borrowed: bool,
 }
 
 impl Default for BatchState {
@@ -242,6 +283,8 @@ impl Default for BatchState {
             actions: Actions::default(),
             checked: HashSet::new(),
             job: None,
+            waiting_for_markers: false,
+            borrowed: false,
         }
     }
 }
@@ -249,16 +292,24 @@ impl Default for BatchState {
 impl BatchState {
     /// Apply a message. `Run` is started by the workspace through [`Self::start`].
     pub fn update(&mut self, message: Message) {
-        // Nothing changes under a running job but its own cancel, and what background reads
-        // bring in (clip lengths, the key's state).
+        // Nothing changes under a running job but its own cancel, showing or hiding its panel,
+        // and what background reads bring in (clip lengths, the key's state).
+        // A run waiting for the open clip's marker requests is given up by anything but an
+        // option change and Run itself: leaving batch mode, Cancel, another action, other files.
+        if !matches!(message, Message::Action(_) | Message::Run) {
+            self.waiting_for_markers = false;
+        }
         let background = matches!(&message, Message::Action(m) if m.applies_while_running());
-        if self.is_running() && !matches!(message, Message::Cancel) && !background {
+        // Showing or hiding the panel is the editor's own business: the job goes on behind it
+        // (#249).
+        let panel = matches!(message, Message::SetActive(_));
+        if self.is_running() && !matches!(message, Message::Cancel) && !background && !panel {
             return;
         }
         match message {
             Message::SetActive(active) => {
                 // Files may have been renamed or got subtitles outside batch mode.
-                if active && !self.active {
+                if active && !self.active && !self.is_running() {
                     self.actions.generate_subtitles_mut().invalidate_plan();
                 }
                 self.active = active;
@@ -284,6 +335,16 @@ impl BatchState {
                     self.checked.insert(id);
                 }
             }
+            Message::CheckOnly(ids) => {
+                self.dismiss(
+                    self.checked
+                        .iter()
+                        .copied()
+                        .chain(ids.iter().copied())
+                        .collect::<Vec<_>>(),
+                );
+                self.checked = ids.into_iter().collect();
+            }
             Message::CheckAll(ids) => {
                 self.dismiss(ids.iter().copied());
                 self.checked.extend(ids);
@@ -307,7 +368,15 @@ impl BatchState {
                 }
             }
             Message::CloseReport => self.job = None,
-            Message::Run | Message::Retry | Message::OpenLog | Message::OpenBilling(_) => {}
+            // Cleared above, with every message that gives the wait up.
+            Message::StopWaiting => {}
+            Message::WaitForMarkers => self.waiting_for_markers = true,
+            Message::Run
+            | Message::Retry
+            | Message::Withdraw(..)
+            | Message::OpenLog
+            | Message::OpenBilling(_)
+            | Message::OpenKeyPage(_) => {}
         }
     }
 
@@ -319,6 +388,40 @@ impl BatchState {
         };
         self.action = action;
         self.actions.restore(action, &run.options);
+        // Prepare clips' own choices, and the clips it did not reach, ride along with any other
+        // action's record (`last_run`).
+        if action != Action::PrepareClips {
+            let prepare: Vec<(String, String)> = run
+                .options
+                .iter()
+                .filter_map(|(key, value)| {
+                    let key = key.strip_prefix(PREPARE_PREFIX)?;
+                    Some((key.to_string(), value.clone()))
+                })
+                .collect();
+            if !prepare.is_empty() {
+                self.actions.restore(Action::PrepareClips, &prepare);
+            }
+        }
+    }
+
+    /// The record of a run of `action` to keep for the next start: its options, and Prepare
+    /// clips' own under [`PREPARE_PREFIX`] when it is another action. The record is one row, so
+    /// without them any other run would forget the clips Prepare clips did not reach (#505).
+    pub fn last_run(&self, action: Action) -> frename_core::BatchRun {
+        let mut options = self.actions.persist(action);
+        if action != Action::PrepareClips {
+            options.extend(
+                self.actions
+                    .persist(Action::PrepareClips)
+                    .into_iter()
+                    .map(|(key, value)| (format!("{PREPARE_PREFIX}{key}"), value)),
+            );
+        }
+        frename_core::BatchRun {
+            action: action.id().to_string(),
+            options,
+        }
     }
 
     /// Start the selected action on `files` (the checked ones, in list order). Returns false
@@ -340,10 +443,12 @@ impl BatchState {
             cancel: Arc::new(AtomicBool::new(false)),
             item: Arc::default(),
             reasons: HashMap::new(),
+            notes: HashMap::new(),
             usage: None,
             usage_unknown: false,
             stopped: None,
             out_of_credit: false,
+            key_rejected: false,
             repeated: None,
             running: true,
             started: Instant::now(),
@@ -357,6 +462,14 @@ impl BatchState {
     /// checks, or end the job when it is cancelled, stopped, or has no files left (`None`).
     pub fn begin_next(&mut self) -> Option<(FileId, Operation, Arc<AtomicBool>)> {
         let job = self.job.as_mut().filter(|job| job.running)?;
+        // A clip withdrawn from the line (`withdraw`) is passed over.
+        while job
+            .order
+            .get(job.next)
+            .is_some_and(|id| job.statuses.get(id) != Some(&ItemStatus::Pending))
+        {
+            job.next += 1;
+        }
         let Some(id) = job
             .order
             .get(job.next)
@@ -388,6 +501,27 @@ impl BatchState {
         Some((id, job.operation.clone(), job.cancel.clone()))
     }
 
+    /// A clip was renamed while the job runs (the editor saved a tag change on one it has not
+    /// reached): what the action keeps by path follows it.
+    pub fn path_changed(&self, old: &Path, new: &Path) {
+        if let Some(job) = self.job.as_ref().filter(|job| job.running) {
+            job.operation.path_changed(old, new);
+        }
+    }
+
+    /// Take a clip the running job has not reached out of its line: it is left alone (counted as
+    /// unchanged). False when it is not waiting in the job (done, in work, or not part of it).
+    pub fn withdraw(&mut self, id: FileId) -> bool {
+        let Some(job) = self.job.as_mut().filter(|job| job.running) else {
+            return false;
+        };
+        if job.statuses.get(&id) != Some(&ItemStatus::Pending) {
+            return false;
+        }
+        job.statuses.insert(id, ItemStatus::Skipped);
+        true
+    }
+
     /// Where the file in work tells how far it is; handed to its operation.
     pub fn item_progress(&self) -> Option<Arc<ItemProgress>> {
         self.job.as_ref().map(|job| job.item.clone())
@@ -410,6 +544,9 @@ impl BatchState {
         if let Some(reason) = result.reason.clone() {
             job.reasons.insert(id, reason);
         }
+        if let Some(note) = result.note.clone() {
+            job.notes.insert(id, note);
+        }
         if let Some(usage) = result.usage {
             *job.usage.get_or_insert_with(AiUsage::default) += usage;
         }
@@ -421,6 +558,7 @@ impl BatchState {
             job.stopped = Some(stop);
         }
         job.out_of_credit |= result.out_of_credit;
+        job.key_rejected |= result.key_rejected;
         job.repeated = match (job.repeated.take(), result.stop_if_repeated.clone()) {
             (Some((last, n)), Some(stop)) if last == stop => Some((stop, n + 1)),
             (_, Some(stop)) => Some((stop, 1)),
@@ -483,6 +621,11 @@ impl BatchState {
         self.job.as_ref().is_some_and(|job| job.out_of_credit)
     }
 
+    /// Whether a file of the current job failed because the service rejected the API key.
+    pub fn key_rejected(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.key_rejected)
+    }
+
     /// Show the check boxes of `ids` again instead of their outcome in the finished job.
     fn dismiss(&mut self, ids: impl IntoIterator<Item = FileId>) {
         if let Some(job) = self.job.as_mut() {
@@ -494,6 +637,7 @@ impl BatchState {
     pub fn reset_files(&mut self) {
         self.checked.clear();
         self.job = None;
+        self.borrowed = false;
         self.actions.describe_ai_mut().reset_files();
         self.actions.generate_subtitles_mut().invalidate_plan();
     }
@@ -502,7 +646,10 @@ impl BatchState {
     /// for `checked` (in list order): its plan, the price, whether a key is saved. Each is
     /// marked as asked for.
     pub fn subtitle_reads(&mut self, checked: &[&File]) -> generate_subtitles::Reads {
-        if !self.active || self.action != Action::GenerateSubtitles || self.is_running() {
+        if !(self.active || self.borrowed)
+            || !self.actions.reads_subtitles(self.action)
+            || self.is_running()
+        {
             return generate_subtitles::Reads::default();
         }
         self.actions.generate_subtitles_mut().reads(checked)
@@ -515,11 +662,26 @@ impl BatchState {
         &mut self,
         checked: impl Iterator<Item = &'a File>,
     ) -> (Vec<(FileId, PathBuf)>, bool) {
-        if !self.active || self.action != Action::DescribeAi {
+        if !(self.active || self.borrowed) || !self.actions.reads_clips(self.action) {
             return (Vec::new(), false);
         }
         let options = self.actions.describe_ai_mut();
         (options.missing_probes(checked), options.request_key_state())
+    }
+
+    /// Whether Run waits for the open clip's marker requests to let go of it.
+    pub fn is_waiting_for_markers(&self) -> bool {
+        self.waiting_for_markers
+    }
+
+    /// The open folder's own tags, which "Describe with AI" may suggest from.
+    pub fn set_folder_tags(&mut self, tags: Vec<String>) {
+        self.actions.set_folder_tags(tags);
+    }
+
+    /// The next "Describe with AI" run is (or is not) a "Suggest tags" of the open clip (#250).
+    pub fn request_tags(&mut self, on: bool) {
+        self.actions.request_tags(on);
     }
 
     /// Whether the right half shows the batch panel instead of the open file.
@@ -527,13 +689,24 @@ impl BatchState {
         self.active
     }
 
-    /// Whether a job is running; the folder and its files are locked meanwhile.
+    /// Whether a job is running. The folder stays locked (no other folder opens) and the clip in
+    /// work is busy; the rest of the app works on (#249).
     pub fn is_running(&self) -> bool {
         self.job.as_ref().is_some_and(|job| job.running)
     }
 
     pub fn action(&self) -> Action {
         self.action
+    }
+
+    /// The notes for the AI of the folder just opened, from its `.frename` (#310).
+    pub fn set_ai_notes(&mut self, notes: &str) {
+        self.actions.describe_ai_mut().set_folder_notes(notes);
+    }
+
+    /// A run took the one-off line of "Describe with AI": it is spent.
+    pub fn clear_ai_one_off(&mut self) {
+        self.actions.describe_ai_mut().clear_one_off();
     }
 
     /// The options of every action, for the selected action's panel.
@@ -548,6 +721,33 @@ impl BatchState {
 
     pub fn is_checked(&self, id: FileId) -> bool {
         self.checked.contains(&id)
+    }
+
+    /// Select `action` and check only `file`, as a run of one clip needs; what the panel had
+    /// selected and checked is returned, to be put back with [`Self::restore_selection`]. A
+    /// finished job's result is kept until the next job replaces it. Does nothing while a job runs.
+    pub fn borrow_for_one(
+        &mut self,
+        action: Action,
+        file: FileId,
+    ) -> Option<(Action, HashSet<FileId>)> {
+        if self.is_running() {
+            return None;
+        }
+        self.borrowed = true;
+        let action = std::mem::replace(&mut self.action, action);
+        Some((
+            action,
+            std::mem::replace(&mut self.checked, HashSet::from([file])),
+        ))
+    }
+
+    /// Put the action and the checks back as they were. Not a message: it works while a job
+    /// runs, which the checks of the panel do not.
+    pub fn restore_selection(&mut self, (action, checked): (Action, HashSet<FileId>)) {
+        self.action = action;
+        self.checked = checked;
+        self.borrowed = false;
     }
 
     pub fn checked_count(&self) -> usize {
@@ -599,6 +799,19 @@ impl BatchState {
         })
     }
 
+    /// Files of the current job that were done with a note (see [`ItemResult::note`]), in job
+    /// order.
+    pub fn done_with_note(&self) -> Vec<(FileId, &str)> {
+        self.job.as_ref().map_or_else(Vec::new, |job| {
+            job.order
+                .iter()
+                .copied()
+                .filter(|id| job.statuses.get(id) == Some(&ItemStatus::Done))
+                .filter_map(|id| job.notes.get(&id).map(|n| (id, n.as_str())))
+                .collect()
+        })
+    }
+
     /// Files of the current job that were done and say what they got (e.g. the subtitle files
     /// written), in job order.
     pub fn done_with_reason(&self) -> Vec<(FileId, &str)> {
@@ -610,6 +823,48 @@ impl BatchState {
                 .filter_map(|id| job.reasons.get(&id).map(|r| (id, r.as_str())))
                 .collect()
         })
+    }
+
+    /// The clips of the finished job it never reached (it stopped or was cancelled first), in job
+    /// order. Empty while it runs.
+    pub fn not_reached(&self) -> Vec<FileId> {
+        self.job
+            .as_ref()
+            .filter(|job| !job.running)
+            .map_or_else(Vec::new, |job| {
+                job.order
+                    .iter()
+                    .copied()
+                    .filter(|id| job.statuses.get(id) == Some(&ItemStatus::Pending))
+                    .collect()
+            })
+    }
+
+    /// The clips of the current job, in the order it takes them.
+    pub fn job_files(&self) -> Vec<FileId> {
+        self.job
+            .as_ref()
+            .map_or_else(Vec::new, |job| job.order.clone())
+    }
+
+    /// The operation of the current job, as it was started.
+    pub fn job_operation(&self) -> Option<&Operation> {
+        self.job.as_ref().map(|job| &job.operation)
+    }
+
+    /// Forget the groups of the last Prepare clips run: a new run starts.
+    pub fn forget_prepare_groups(&mut self) {
+        self.actions.clear_prepare_groups();
+    }
+
+    /// Tell Prepare clips which clips the last run left, and how many of them the open folder has.
+    pub fn set_prepare_left(&mut self, names: Vec<String>, folder: &Path, found: usize) {
+        self.actions.set_prepare_left(names, folder, found);
+    }
+
+    /// How many of the clips the last run left the open folder has.
+    pub fn set_prepare_left_found(&mut self, found: usize) {
+        self.actions.set_prepare_left_found(found);
     }
 
     /// The action of the current job, which the report's wording follows.
@@ -658,6 +913,34 @@ mod tests {
                 .id()
             })
             .collect()
+    }
+
+    /// Another action's run after a Prepare clips run that stopped keeps what Prepare clips
+    /// needs at the next start: the clips it did not reach, and its cap (#505).
+    #[test]
+    fn another_runs_record_keeps_the_clips_prepare_clips_did_not_reach() {
+        let folder = Path::new("C:/clips");
+        let mut batch = BatchState::default();
+        batch.update(Message::Action(super::super::ActionMessage::PrepareClips(
+            super::super::actions::pipeline::Message::SetCap("1.50".into()),
+        )));
+        batch.set_prepare_left(vec!["b.mp4".into(), "c.mp4".into()], folder, 2);
+        let record = batch.last_run(Action::FixTags);
+        assert_eq!(record.action, Action::FixTags.id());
+
+        let mut restarted = BatchState::default();
+        restarted.restore_last_run(record);
+        assert_eq!(restarted.action(), Action::FixTags);
+        assert_eq!(restarted.actions().prepare_left(folder), ["b.mp4", "c.mp4"]);
+        let saved = restarted.actions().persist(Action::PrepareClips);
+        assert!(saved.contains(&("cap".to_string(), "1.50".to_string())));
+
+        // Prepare clips' own record is as before, without a prefix.
+        let own = batch.last_run(Action::PrepareClips);
+        assert!(own
+            .options
+            .iter()
+            .all(|(key, _)| !key.starts_with(PREPARE_PREFIX)));
     }
 
     fn done() -> ItemResult {
@@ -756,6 +1039,55 @@ mod tests {
     }
 
     #[test]
+    fn the_panel_closes_under_a_running_job_and_a_strip_shows_the_job() {
+        let strip = |batch: &BatchState| {
+            super::super::job_view::indicator::<()>(batch, None, 0, 0, ()).is_some()
+        };
+        let mut batch = state();
+        batch.update(Message::SetActive(true));
+        assert!(batch.start(ids(1)));
+        assert!(!strip(&batch), "the panel shows the job itself");
+
+        batch.update(Message::SetActive(false));
+        assert!(!batch.is_active());
+        assert!(batch.is_running(), "the job goes on behind the panel");
+        assert!(strip(&batch));
+
+        let (id, _, _) = batch.begin_next().expect("the file");
+        batch.finish(id, &ItemResult::new(ItemStatus::Done, None));
+        assert!(batch.begin_next().is_none());
+        assert!(!strip(&batch), "nothing runs any more");
+    }
+
+    /// A run of one clip has no panel, yet its action reads what it needs (the key, the plan, the
+    /// clip's length) for that clip, and gives the selection back after.
+    #[test]
+    fn a_run_of_one_clip_reads_what_it_needs_without_the_panel() {
+        let files = ids(2);
+        let video =
+            frename_core::File::from_path("C:/none/0.mp4", std::time::SystemTime::UNIX_EPOCH);
+        let mut batch = state();
+        batch.update(Message::SelectAction(Action::Rotate));
+        batch.update(Message::CheckAll(vec![files[1]]));
+        assert!(!batch.is_active());
+        assert!(!batch.subtitle_reads(&[&video]).key_state);
+
+        let saved = batch
+            .borrow_for_one(Action::GenerateSubtitles, video.id())
+            .expect("idle");
+        assert!(batch.is_checked(video.id()));
+        assert!(!batch.is_checked(files[1]));
+        let reads = batch.subtitle_reads(&[&video]);
+        assert!(reads.key_state, "the key is asked for");
+        assert!(reads.plan.is_some(), "the plan is worked out");
+
+        batch.restore_selection(saved);
+        assert_eq!(batch.action(), Action::Rotate);
+        assert!(batch.is_checked(files[1]));
+        assert!(!batch.is_checked(video.id()));
+    }
+
+    #[test]
     fn picking_an_action_after_a_job_leaves_its_result() {
         let files = ids(1);
         let mut batch = state();
@@ -809,7 +1141,7 @@ mod tests {
         assert!(!batch.start(Vec::new()), "nothing checked");
         for action in Action::ALL {
             batch.update(Message::SelectAction(action));
-            if action == Action::GenerateSubtitles {
+            if matches!(action, Action::GenerateSubtitles | Action::PrepareClips) {
                 // Waits for its plan, key and price.
                 assert_eq!(batch.operation(), None);
                 continue;
@@ -903,36 +1235,6 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_file_writes_its_cost_and_a_used_up_service_to_the_ledger() {
-        let plain = ItemResult::new(ItemStatus::Done, None);
-        assert_eq!(plain.ledger_entry(Some(ApiKey::Anthropic)), (None, None));
-
-        let billed = ItemResult {
-            spend: Some((ApiKey::Anthropic, 0.31)),
-            ..ItemResult::new(ItemStatus::Done, None)
-        };
-        assert_eq!(
-            billed.ledger_entry(Some(ApiKey::Anthropic)),
-            (Some((ApiKey::Anthropic, 0.31)), None)
-        );
-
-        let broke = ItemResult {
-            out_of_credit: true,
-            ..ItemResult::failed("no credit")
-        };
-        assert_eq!(
-            broke.ledger_entry(Some(ApiKey::Soniox)),
-            (None, Some(ApiKey::Soniox)),
-            "the service of the job's action"
-        );
-        assert_eq!(
-            broke.ledger_entry(None),
-            (None, None),
-            "an action without one"
-        );
-    }
-
-    #[test]
     fn a_file_out_of_credit_makes_the_report_offer_to_add_some() {
         let files = ids(2);
         let mut batch = state();
@@ -952,6 +1254,68 @@ mod tests {
         assert!(batch.begin_next().is_none());
         batch.update(Message::CloseReport);
         assert!(!batch.out_of_credit(), "gone with the report");
+    }
+
+    #[test]
+    fn a_rejected_key_makes_the_report_offer_the_page_to_make_one() {
+        let mut batch = state();
+        batch.start(ids(1));
+        let (id, _, _) = batch.begin_next().expect("first");
+        assert!(!batch.key_rejected());
+        batch.finish(
+            id,
+            &ItemResult {
+                key_rejected: true,
+                ..ItemResult::failed("Gemini rejected the key")
+            },
+        );
+        assert!(batch.key_rejected());
+        assert!(!batch.out_of_credit(), "a different fix");
+        assert!(batch.begin_next().is_none());
+        batch.update(Message::CloseReport);
+        assert!(!batch.key_rejected(), "gone with the report");
+    }
+
+    #[test]
+    fn checking_only_some_clips_replaces_the_checks_and_clears_their_old_results() {
+        let files = ids(4);
+        let mut batch = state();
+        batch.start(files.clone());
+        let (id, _, _) = batch.begin_next().expect("first");
+        batch.finish(id, &ItemResult::new(ItemStatus::Done, None));
+        while let Some((id, _, _)) = batch.begin_next() {
+            batch.finish(id, &ItemResult::new(ItemStatus::Done, None));
+        }
+        batch.update(Message::CheckAll(files[..2].to_vec()));
+        batch.update(Message::CheckOnly(files[2..].to_vec()));
+        assert!(!batch.is_checked(files[0]) && !batch.is_checked(files[1]));
+        assert!(batch.is_checked(files[2]) && batch.is_checked(files[3]));
+        assert_eq!(batch.status(files[0]), None, "the old result is gone");
+    }
+
+    #[test]
+    fn a_withdrawn_clip_is_skipped_and_the_job_moves_on_or_ends() {
+        let files = ids(3);
+        let mut batch = state();
+        batch.start(files.clone());
+        let (first, _, _) = batch.begin_next().expect("first");
+        assert!(!batch.withdraw(first), "the clip in work stays");
+        assert!(batch.withdraw(files[1]), "a waiting clip comes out");
+        assert!(!batch.withdraw(files[1]), "only once");
+        batch.finish(first, &ItemResult::new(ItemStatus::Done, None));
+        let (next, _, _) = batch.begin_next().expect("the third");
+        assert_eq!(next, files[2], "the withdrawn clip is skipped");
+        assert_eq!(batch.status(files[1]), Some(ItemStatus::Skipped));
+        batch.finish(next, &ItemResult::new(ItemStatus::Done, None));
+        assert!(batch.begin_next().is_none(), "the job ends");
+
+        // Withdrawing the last waiting clip ends the job after the one in work.
+        let mut batch = state();
+        batch.start(files.clone());
+        let (first, _, _) = batch.begin_next().expect("first");
+        assert!(batch.withdraw(files[1]) && batch.withdraw(files[2]));
+        batch.finish(first, &ItemResult::new(ItemStatus::Done, None));
+        assert!(batch.begin_next().is_none());
     }
 
     #[test]
@@ -990,6 +1354,22 @@ mod tests {
         let (fraction, label) = item.now();
         assert!(fraction > 0.5 && fraction < 0.9, "{fraction}");
         assert_eq!(label, "waiting for Claude");
+    }
+
+    #[test]
+    fn a_note_replaces_the_label_for_its_time_only() {
+        let item = ItemProgress::default();
+        item.set(0.4, "waiting for Claude");
+        item.note("retrying in 8 s (rate limit)", Duration::from_secs(60));
+        assert_eq!(
+            item.now(),
+            (0.4, "retrying in 8 s (rate limit)".to_string())
+        );
+        item.note("retrying", Duration::ZERO);
+        assert_eq!(item.now().1, "waiting for Claude", "the wait is over");
+        item.note("retrying", Duration::from_secs(60));
+        item.set(0.5, "saving");
+        assert_eq!(item.now().1, "saving", "a new step drops the note");
     }
 
     #[test]
