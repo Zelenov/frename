@@ -6,7 +6,7 @@
 
 use iced::keyboard::key::Named;
 use iced::widget::{
-    column, container, responsive, row, stack, text_editor as text_editor_widget, Id,
+    column, container, responsive, row, space, stack, text_editor as text_editor_widget, Id,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -169,7 +169,9 @@ where
 /// The starred strip, the grid, the order strip, the card, the handle and the comment, 4 px
 /// apart. The strip and the order strip come and go; the comment box must not move with them in
 /// the column's children, or its text editor starts over and loses the keyboard focus. So the
-/// three that stay and go share one child, which is always there.
+/// three that stay and go share one child, which is always there. The grid keeps its place in
+/// that child too, or it starts over and scrolls back to its top (#314): the starred strip is
+/// always there, empty when nothing is starred, and brings its own gap below.
 fn area<'a>(
     starred: Option<Element<'a, Message>>,
     grid: Element<'a, Message>,
@@ -178,11 +180,21 @@ fn area<'a>(
     handle: Element<'a, Message>,
     comment_box: Element<'a, Message>,
 ) -> iced::widget::Column<'a, Message> {
-    let tags = column![]
-        .push(starred)
-        .push(grid)
+    let starred: Element<'a, Message> = match starred {
+        Some(strip) => container(strip)
+            .padding(Padding {
+                bottom: SPACE_XS,
+                ..Padding::ZERO
+            })
+            .into(),
+        None => space().into(),
+    };
+    let grid_and_order = column![grid]
         .push(order)
         .spacing(SPACE_XS)
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let tags = column![starred, grid_and_order]
         .width(Length::Fill)
         .height(Length::Fill);
     column![tags, card, handle, comment_box]
@@ -386,8 +398,9 @@ fn comment_key_binding<M>(
 #[cfg(test)]
 mod area_tests {
     use super::*;
+    use iced::advanced::widget::{tree, Tree};
     use iced::advanced::Widget;
-    use iced::widget::space;
+    use iced::widget::{scrollable, space};
 
     /// The comment box keeps its place whatever shows above it (#303).
     #[test]
@@ -408,6 +421,39 @@ mod area_tests {
         assert_eq!(children(false, true), 4);
         assert_eq!(children(true, false), 4);
         assert_eq!(children(false, false), 4);
+    }
+
+    /// The grid keeps its place, and so its scroll position, whatever shows around it (#314).
+    #[test]
+    fn the_grid_keeps_its_place_when_the_strips_come_and_go() {
+        let part = || -> Element<'static, Message> { space().into() };
+        let grid = || -> Element<'static, Message> { scrollable(space()).into() };
+        fn path_to(tree: &Tree, tag: tree::Tag) -> Option<Vec<usize>> {
+            if tree.tag == tag {
+                return Some(Vec::new());
+            }
+            tree.children.iter().enumerate().find_map(|(i, child)| {
+                let mut path = path_to(child, tag)?;
+                path.insert(0, i);
+                Some(path)
+            })
+        }
+        let place = |starred: bool, order: bool| {
+            let column: Element<'static, Message> = area(
+                starred.then(part),
+                grid(),
+                order.then(part),
+                part(),
+                part(),
+                part(),
+            )
+            .into();
+            path_to(&Tree::new(&column), Tree::new(&grid()).tag).expect("the grid is there")
+        };
+        let bare = place(false, false);
+        assert_eq!(place(true, false), bare);
+        assert_eq!(place(false, true), bare);
+        assert_eq!(place(true, true), bare);
     }
 
     /// The text keeps clear of the corner's buttons (#370): the margin counts every button the
