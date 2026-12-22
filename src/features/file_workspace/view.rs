@@ -400,7 +400,7 @@ mod area_tests {
     use super::*;
     use iced::advanced::widget::{tree, Tree};
     use iced::advanced::Widget;
-    use iced::widget::{scrollable, space};
+    use iced::widget::scrollable;
 
     /// The comment box keeps its place whatever shows above it (#303).
     #[test]
@@ -448,7 +448,7 @@ mod area_tests {
                 part(),
             )
             .into();
-            path_to(&Tree::new(&column), Tree::new(&grid()).tag).expect("the grid is there")
+            path_to(&Tree::new(&column), Tree::new(grid()).tag).expect("the grid is there")
         };
         let bare = place(false, false);
         assert_eq!(place(true, false), bare);
