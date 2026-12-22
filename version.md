@@ -1,3 +1,7 @@
+# 0.318
+## Fixed
+- The tag grid keeps its place when you star the first tag or unstar the last one. It used to jump back to the top.
+
 # 0.317
 ## Fixed
 - `F2 F2` on a marker that is already there now opens its name for typing. The second `F2` used to close it again, and what you typed went to the tag search.
