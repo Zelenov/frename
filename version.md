@@ -1,6 +1,6 @@
 # 0.321
 ## Fixed
-- `Ctrl+Z` or `Ctrl+Y` of a tag you starred, added, saved or deleted, or of a change of the tag order's sync or lock, now says so when the folder's tags cannot be saved (the folder is read-only, or `.frename` is in use). Before, nothing happened and nothing was said.
+- When the folder's tags cannot be saved (the folder is read-only, or `.frename` is in use), `Ctrl+Z` and `Ctrl+Y` of a starred, added, saved or deleted tag, Sync up, Sync down or the lock now say so and change nothing. Before, nothing was said, and a star could look changed when it was not.
 
 # 0.319
 ## Fixed

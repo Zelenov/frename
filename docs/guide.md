@@ -238,8 +238,9 @@ the whole folder, so after moving to another clip the first undo goes back to th
 (a note says so) and the next one undoes its last change. While the clip you left is still being
 saved (its video closing, usually a moment), `Ctrl+Z` and `Ctrl+Y` do nothing. If a step cannot
 be done (the clip or one of its files, such as its subtitles, is open in another app or
-read-only, or the clip was renamed, moved or deleted outside frename), nothing changes and a note says why; the step stays first in line, so put the file back
-to undo past it. In batch mode only markers and rotation are undone. It does not cover batch actions; opening
+read-only, the folder's `.frename` file cannot be written, or the clip was renamed, moved or
+deleted outside frename), nothing changes and a note says why; the step stays first in line, so
+fix that (or put the file back) to undo past it. In batch mode only markers and rotation are undone. It does not cover batch actions; opening
 a folder or running a batch action clears the undo history.
 
 ---

@@ -80,8 +80,8 @@ impl FolderWorkspace {
             // read-only (#602). Other I/O errors (a database, a lost drive) say nothing of a file
             // in use, so they stay in the log.
             UndoError::Io(e) if refused_by_the_system(e) => Self::notice(&fl!("undo-file-in-use")),
-            // The folder's tag file refused the step, as it may refuse the change itself (#633).
-            UndoError::TagsNotSaved(_) => Self::tags_not_saved(),
+            // The folder's tag file refused the step (#728).
+            UndoError::TagsNotSaved(_) => Self::long_notice(fl!("undo-tags-not-saved")),
             _ => Task::none(),
         }
     }

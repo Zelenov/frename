@@ -29,8 +29,13 @@ where
         {
             return Err(UndoError::TagNotFound(self.tag_id));
         }
-        ctx.tag_list
-            .save_tag_with_color(self.tag_id, self.color_index)
-            .map_err(|e| UndoError::tag_step(self.tag_id, e))
+        let saved = ctx
+            .tag_list
+            .save_tag_with_color(self.tag_id, self.color_index);
+        if saved.is_err() {
+            // The step did not happen: the tag goes again, or a second Ctrl+Y finds its name taken.
+            let _ = ctx.tag_list.remove_stored_tag_by_id(self.tag_id);
+        }
+        saved.map_err(|e| UndoError::tag_step(self.tag_id, e))
     }
 }

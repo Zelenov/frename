@@ -469,20 +469,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             tag.set_stored(true);
             tag.set_color_index(color_index);
         }
-        if self.display_tags_rebalanced {
-            let tag_orders: Vec<(Uuid, i64)> = self
-                .display_tag_ids
-                .iter()
-                .filter_map(|(tid, _, ord)| {
-                    self.tags_by_id
-                        .get(tid)
-                        .filter(|t| t.is_stored())
-                        .map(|_| (tid.0, ord))
-                })
-                .collect();
-            self.store.update_tag_orders(&tag_orders)?;
-            self.display_tags_rebalanced = false;
-        }
+        self.save_rebalanced_order();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -900,20 +887,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             t.set_stored(true);
             t.set_color_index(color_index);
         }
-        if self.display_tags_rebalanced {
-            let tag_orders: Vec<(uuid::Uuid, i64)> = self
-                .display_tag_ids
-                .iter()
-                .filter_map(|(tid, _, ord)| {
-                    self.tags_by_id
-                        .get(tid)
-                        .filter(|t| t.is_stored())
-                        .map(|_| (tid.0, ord))
-                })
-                .collect();
-            self.store.update_tag_orders(&tag_orders)?;
-            self.display_tags_rebalanced = false;
-        }
+        self.save_rebalanced_order();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -980,8 +954,8 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     }
 
     /// Put the tag orders and the lock back as [`Self::order_state`] saw them, saving the
-    /// grid's order. Tags that are not in the list any more are skipped, and tags the state
-    /// does not know stay where they are.
+    /// grid's order when it changes. Tags that are not in the list any more are skipped, and tags
+    /// the state does not know stay where they are. When the save is refused nothing changes.
     pub fn restore_order_state(
         &mut self,
         state: TagOrderState,
@@ -1000,13 +974,22 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             wanted
         };
         let (display, selected) = (wanted(&state.display), wanted(&state.selected));
+        let ids = |c: &OrderedCollection<TagId, ()>| -> Vec<TagId> {
+            c.iter().map(|(id, _, _)| *id).collect()
+        };
+        let before = self.display_tag_ids.clone();
         self.display_tag_ids.sync_order_from(&display);
+        if ids(&self.display_tag_ids) != ids(&before) {
+            if let Err(e) = self.persist_display_order() {
+                self.display_tag_ids = before;
+                return Err(e);
+            }
+        }
         self.selected_tag_ids.sync_order_from(&selected);
-        let saved = self.persist_display_order();
         self.rebuild_filtered_display_tag_ids();
         self.update_is_selected_match_display_order();
         self.set_sync_locked(state.sync_locked);
-        saved
+        Ok(())
     }
 
     /// Sync Down: apply the order from `display_tag_ids` (grid/DB) onto
@@ -1137,6 +1120,39 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.store.update_tag_orders(&tag_orders)
     }
 
+    /// Save the order of the other tags when the last insert moved their keys. The tag itself is
+    /// saved by now, so a refused write here does not undo that: it is tried again with the next
+    /// save.
+    fn save_rebalanced_order(&mut self) {
+        if !self.display_tags_rebalanced {
+            return;
+        }
+        match self.persist_display_order() {
+            Ok(()) => self.display_tags_rebalanced = false,
+            Err(e) => log::error!("tag order not saved, to be tried again: {e}"),
+        }
+    }
+
+    /// Set the star of tag `id` and save it. A refused save leaves the tag as it was: what is
+    /// not on disk is not in the list either, so a second try is not taken for done (#728).
+    fn save_starred(
+        &mut self,
+        id: TagId,
+        starred: bool,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        if let Some(tag) = self.tags_by_id.get_mut(&id) {
+            tag.set_starred(starred);
+        }
+        let saved = self.save_tag(id);
+        if saved.is_err() {
+            if let Some(tag) = self.tags_by_id.get_mut(&id) {
+                tag.set_starred(!starred);
+            }
+        }
+        self.rebuild_filtered_display_tag_ids();
+        saved
+    }
+
     /// Star a stored tag: set `starred = true` and persist the flag.
     /// Does not change the tag's position in either ordered collection —
     /// the grid sorts starred tags to the top visually via `rebuild_filtered_display_tag_ids`.
@@ -1160,18 +1176,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         if already_starred {
             return Ok(());
         }
-        if let Some(tag) = self.tags_by_id.get_mut(&id) {
-            tag.set_starred(true);
-        }
-        if let Err(e) = self.save_tag(id) {
-            // Not on disk, so not in the list either: a second try is not taken for done.
-            if let Some(tag) = self.tags_by_id.get_mut(&id) {
-                tag.set_starred(false);
-            }
-            return Err(e);
-        }
-        self.rebuild_filtered_display_tag_ids();
-        Ok(())
+        self.save_starred(id, true)
     }
 
     /// Unstar a stored tag: set `starred = false` and persist the flag.
@@ -1199,18 +1204,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         if already_unstarred {
             return Ok(());
         }
-        if let Some(tag) = self.tags_by_id.get_mut(&id) {
-            tag.set_starred(false);
-        }
-        if let Err(e) = self.save_tag(id) {
-            // Not on disk, so not in the list either: a second try is not taken for done.
-            if let Some(tag) = self.tags_by_id.get_mut(&id) {
-                tag.set_starred(true);
-            }
-            return Err(e);
-        }
-        self.rebuild_filtered_display_tag_ids();
-        Ok(())
+        self.save_starred(id, false)
     }
 }
 
