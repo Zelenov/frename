@@ -605,15 +605,17 @@ impl StoredTagStore for FolderTagStore {
         let lines: Vec<usize> = (0..entries.len())
             .filter(|line| place(&entries[*line]).is_some())
             .collect();
-        let mut from = lines.clone();
-        from.sort_by_key(|line| place(&entries[*line]));
-        // A tag saved on its own often is in its place already: one write is enough.
-        if from == lines {
+        let mut sources = lines.clone();
+        sources.sort_by_key(|line| place(&entries[*line]));
+        // A tag saved on its own often is in its place already: one write is enough. Not when the
+        // file is not there: the built-in tags read instead are on no disk.
+        let on_disk = self.tag_file_path().is_some_and(|path| path.exists());
+        if on_disk && sources == lines {
             return Ok(());
         }
         let mut ordered = entries.clone();
-        for (line, from) in lines.into_iter().zip(from) {
-            ordered[line] = entries[from].clone();
+        for (line, source) in lines.into_iter().zip(sources) {
+            ordered[line] = entries[source].clone();
         }
         self.write_entries(&ordered)
     }

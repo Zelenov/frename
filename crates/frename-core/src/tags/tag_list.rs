@@ -469,7 +469,11 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             tag.set_stored(true);
             tag.set_color_index(color_index);
         }
-        self.save_order_after_tag();
+        // A tag that was stored is on its line in the file: a star does not write over an order
+        // changed there since (by another window, by hand).
+        if !stored_already || self.display_order_unsaved {
+            self.save_order_after_tag();
+        }
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -1124,7 +1128,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         saved
     }
 
-    /// Save the grid's order after a tag was saved. The tag file numbers its tags anew on every
+    /// Save the grid's order after a tag was put into the store. The tag file numbers its tags anew on every
     /// read, so the key the tag was saved with says nothing of its place there (#730). A refused
     /// write here does not undo the tag's save. It is tried again with the next save on this list
     /// (until another clip opens).
@@ -2093,6 +2097,24 @@ mod tests {
                 "{tag}"
             );
         }
+    }
+
+    /// #730: a star keeps an order made in the file itself since the clip was opened.
+    #[test]
+    fn a_star_keeps_an_order_made_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-by-hand");
+        let mut other = TagList::new(
+            list.store.clone(),
+            FileSnapshot::parse("skip.pick.clip.mp4"),
+        );
+        other
+            .sync_selected_to_display()
+            .expect("another window's order");
+        let ordered = in_file();
+        assert_ne!(ordered, list.display_tag_names_ordered(), "setup");
+        let id = list.tag_id_by_name("timelapse").expect("tag");
+        list.star_tag(id).expect("star");
+        assert_eq!(in_file(), ordered);
     }
 
     /// #730: a tag this list does not know (another window added it) stays on its line when a

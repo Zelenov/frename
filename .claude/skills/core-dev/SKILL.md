@@ -49,7 +49,7 @@ All methods return `Result<_, Box<dyn Error + Send + Sync>>`.
 | `get_tag_color_mapping()` | Returns tag-name → color-index mapping |
 | `save_tag(tag, color)` | **Upsert** by tag id: insert at its `sort_order`, or update name + star + color in place |
 | `remove_stored_tag_by_id(uuid)` | Delete tag and its color mapping by id |
-| `update_tag_orders(&[(uuid, i64)])` | Put these tags in the order of their keys (tags not given stay on their lines; no write when nothing moves): after every tag save, and when the order changes (Sync up, a reorder with the lock on) |
+| `update_tag_orders(&[(uuid, i64)])` | Put these tags in the order of their keys (tags not given stay on their lines; no write when nothing moves): after a tag is added or brought back, and when the order changes (Sync up, a reorder with the lock on) |
 
 `TagList` always calls `save_tag()` (upsert). Never call `add_stored_tag` from production code.
 
@@ -106,7 +106,7 @@ Always call via `LoggingAppStateStore::initialize()`.
 | `set_filter(query)` | Rebuilds `filtered_display_tag_ids` |
 | `toggle_by_id(id)` | Flips `tag.checked` in `tags_by_id` |
 | `create_new_tag(name)` | Inserts at front of both ordered collections; rebuilds filter |
-| `save_tag(id)` | Calls `store.save_tag()`; sets `tag.stored=true`, assigns random color if new; then saves the whole order with `store.update_tag_orders()` (the tag file renumbers its tags on every write, so one tag's key is not its place there) |
+| `save_tag(id)` | Calls `store.save_tag()`; sets `tag.stored=true`, assigns random color if new; for a new tag then saves the whole order with `store.update_tag_orders()` (the tag file's keys are its line numbers at each read, so the key of an open list is not a place there) |
 | `remove_stored_tag_by_id(id)` | Removes from store + both collections + map; rebuilds filter |
 | `reorder_tag_to_index(moved_id, index)` | Moves in `selected_tag_ids` only (file name panel order) |
 | `file_snapshot()` | Builds `FileSnapshot` from checked tags in `selected_tag_ids` order |
@@ -133,7 +133,7 @@ it changes or this is set.
 | `get_order(key)` | Returns current `OrderKey` for the key |
 | `iter()` | Yields `(id, value, order)` in ascending order |
 
-**Rebalance:** when no integer fits between two adjacent order keys, all items are respread across `[1, i64::MAX-1]` with equal gaps. Callers check the return value of `insert_before` to know if orders need re-persisting.
+**Rebalance:** when no integer fits between two adjacent order keys, all items are respread across `[1, i64::MAX-1]` with equal gaps. A respread changes keys, not the order, so callers need not save for it.
 
 ---
 

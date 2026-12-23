@@ -1219,8 +1219,8 @@ mod tests {
     }
 
     /// #728: an undo or redo of a tag-list step the folder's tag file refuses says so, changes
-    /// nothing and stays first in line. (A folder in the tag file's place stands in for the
-    /// write-protected card.)
+    /// nothing and stays first in line. (A folder in the place of the scratch file a save writes
+    /// first stands in for the write-protected card: the tag file is read, but not written.)
     #[test]
     fn a_tag_step_the_tag_file_refuses_says_so_and_changes_nothing() {
         use crate::undo::{UndoError, Undoable};
@@ -1299,10 +1299,8 @@ mod tests {
                     };
                     history.undo(&mut ctx).expect("the undo is saved");
                 }
-                let file = folder.join(".frename");
-                let kept = std::fs::read(&file).expect("the tag file");
-                std::fs::remove_file(&file).expect("remove");
-                std::fs::create_dir(&file).expect("a folder in its place");
+                let scratch = folder.join(".frename.tmp");
+                std::fs::create_dir(&scratch).expect("no scratch file can be written");
 
                 let state = |list: &List| {
                     let tag = list
@@ -1335,8 +1333,7 @@ mod tests {
                 }
 
                 // The file can be written again: the step goes through.
-                std::fs::remove_dir(&file).expect("remove");
-                std::fs::write(&file, kept).expect("the tag file is back");
+                std::fs::remove_dir(&scratch).expect("remove");
                 let mut ctx = UndoContext {
                     directory: &mut directory,
                     tag_list: &mut tag_list,
@@ -1349,6 +1346,32 @@ mod tests {
                 assert!(result.is_ok(), "{name}, redo {redo}: {result:?}");
             }
         }
+    }
+
+    /// #730: where the tag file is gone (the card was pulled), the built-in tags are read. An order
+    /// that is theirs is not on disk for that: undoing Sync up to it is still refused.
+    #[test]
+    fn an_undo_to_the_built_in_order_is_refused_where_the_tag_file_is_gone() {
+        let folder = crate::test_support::fresh_dir("undo-order-gone");
+        let store = FolderTagStore::for_folder(&folder);
+        let mut tag_list = TagList::new(store, FileSnapshot::parse("skip.pick.clip.mp4"));
+        let before = tag_list.order_state();
+        tag_list.sync_selected_to_display().expect("sync up");
+        let after = tag_list.order_state();
+        assert!(!before.same_as(&after), "setup: the order changes");
+        let mut history = History::new(50);
+        history.push(Box::new(SyncTagOrderCommand { before, after }));
+        std::fs::remove_dir_all(&folder).expect("the folder goes");
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        let result = history.undo(&mut ctx);
+        assert!(
+            matches!(result, Err(crate::undo::UndoError::TagsNotSaved(_))),
+            "{result:?}"
+        );
     }
 
     /// #728: the lock is not in the tag file, so its undo and redo need no write and go through

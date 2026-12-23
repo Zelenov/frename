@@ -61,7 +61,7 @@ where
     /// Inserts (key, value) immediately before `before_id`. If `before_id` — inserts before the first element.
     /// If empty — inserts in the middle.
     /// If `key` is already in the collection, this moves it to the new position (remove then insert before).
-    /// Returns `true` if the collection was rebalanced (order keys were respread); callers should persist display order when saving.
+    /// Returns `true` if the collection was rebalanced (order keys were respread, the order is the same).
     pub fn insert_before(&mut self, key: K, value: V, before_id: Option<&K>) -> bool {
         if self.by_id.contains_key(&key) {
             self.remove(&key).unwrap();
