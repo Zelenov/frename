@@ -47,9 +47,9 @@ All methods return `Result<_, Box<dyn Error + Send + Sync>>`.
 |---|---|
 | `get_stored_tags()` | Returns all stored tags ordered by `sort_order` |
 | `get_tag_color_mapping()` | Returns tag-name → color-index mapping |
-| `save_tag(tag, color)` | **Upsert** by tag id: insert or update name + sort_order + color |
+| `save_tag(tag, color)` | **Upsert** by tag id: insert at its `sort_order`, or update name + star + color in place |
 | `remove_stored_tag_by_id(uuid)` | Delete tag and its color mapping by id |
-| `update_tag_orders(&[(uuid, i64)])` | Bulk-update `sort_order` after rebalance |
+| `update_tag_orders(&[(uuid, i64)])` | Put these tags in the order of their keys (tags not given stay on their lines; no write when nothing moves): after a tag is added or brought back, and when the order changes (Sync up, a reorder with the lock on) |
 
 `TagList` always calls `save_tag()` (upsert). Never call `add_stored_tag` from production code.
 
@@ -106,16 +106,17 @@ Always call via `LoggingAppStateStore::initialize()`.
 | `set_filter(query)` | Rebuilds `filtered_display_tag_ids` |
 | `toggle_by_id(id)` | Flips `tag.checked` in `tags_by_id` |
 | `create_new_tag(name)` | Inserts at front of both ordered collections; rebuilds filter |
-| `save_tag(id)` | Calls `store.save_tag()`; sets `tag.stored=true`, assigns random color if new; if `display_tags_rebalanced`, also calls `store.update_tag_orders()` |
+| `save_tag(id)` | Calls `store.save_tag()`; sets `tag.stored=true`, assigns random color if new; for a new tag then saves the whole order with `store.update_tag_orders()` (the tag file's keys are its line numbers at each read, so the key of an open list is not a place there) |
 | `remove_stored_tag_by_id(id)` | Removes from store + both collections + map; rebuilds filter |
 | `reorder_tag_to_index(moved_id, index)` | Moves in `selected_tag_ids` only (file name panel order) |
 | `file_snapshot()` | Builds `FileSnapshot` from checked tags in `selected_tag_ids` order |
 
 **After any mutation that changes the display set:** always call `rebuild_filtered_display_tag_ids()`.
 
-### `display_tags_rebalanced`
-Set to `true` when `OrderedCollection::insert_before()` triggers a rebalance.
-Cleared in `save_tag()` after calling `update_tag_orders()`. Signals that all stored tag sort_orders must be re-persisted.
+### `display_order_unsaved`
+A save of the grid's order was refused, so the file may have another one. The next
+`update_tag_orders()` that takes clears it. Undoing Sync down or the lock writes the order only when
+it changes or this is set.
 
 ---
 
@@ -132,7 +133,7 @@ Cleared in `save_tag()` after calling `update_tag_orders()`. Signals that all st
 | `get_order(key)` | Returns current `OrderKey` for the key |
 | `iter()` | Yields `(id, value, order)` in ascending order |
 
-**Rebalance:** when no integer fits between two adjacent order keys, all items are respread across `[1, i64::MAX-1]` with equal gaps. Callers check the return value of `insert_before` to know if orders need re-persisting.
+**Rebalance:** when no integer fits between two adjacent order keys, all items are respread across `[1, i64::MAX-1]` with equal gaps. A respread changes keys, not the order, so callers need not save for it.
 
 ---
 

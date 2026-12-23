@@ -64,8 +64,8 @@ pub struct TagList<S> {
     selected_tag_ids: OrderedCollection<TagId, ()>,
     /// Case-insensitive filter: only tags whose text contains this string are shown.
     filter_query: String,
-    /// The order in `display_tag_ids` is not on disk: an insert moved the keys of other tags, or a
-    /// save of the order was refused. The next save of the order clears it.
+    /// A save of the order in `display_tag_ids` was refused, so it may not be the one on disk. The
+    /// next save of the order that takes clears it.
     display_order_unsaved: bool,
     /// Counter for assigning sequential tag colors (cycles through palette). Avoids timer-resolution bias.
     color_counter: u8,
@@ -255,7 +255,6 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             .filter_map(|n| value_to_id.get(n.as_str()))
             .copied()
             .collect();
-        let mut display_order_unsaved = false;
         for (idx, &id) in snapshot_forward_ids.iter().enumerate() {
             if display_tag_ids.get(&id).is_some() {
                 continue;
@@ -266,7 +265,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
                 .rev()
                 .find(|&&pred| display_tag_ids.get(&pred).is_some())
                 .copied();
-            display_order_unsaved |= display_tag_ids.insert_after(id, (), after_id.as_ref());
+            display_tag_ids.insert_after(id, (), after_id.as_ref());
         }
 
         // 6. selected_tag_ids starts as a copy of display order.
@@ -297,7 +296,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             filtered_display_tag_ids: Vec::new(),
             selected_tag_ids,
             filter_query,
-            display_order_unsaved,
+            display_order_unsaved: false,
             color_counter,
             name_without_extension,
             extension,
@@ -470,7 +469,11 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             tag.set_stored(true);
             tag.set_color_index(color_index);
         }
-        self.save_unsaved_order();
+        // A tag that was stored is on its line in the file: a star does not write over an order
+        // changed there since (by another window, by hand).
+        if !stored_already || self.display_order_unsaved {
+            self.save_order_after_tag();
+        }
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -688,15 +691,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.tags_by_id.insert(id, tag);
         match position {
             Position::First => {
-                self.display_order_unsaved |=
-                    self.display_tag_ids.insert_before(id, (), Option::None);
+                self.display_tag_ids.insert_before(id, (), Option::None);
                 self.selected_tag_ids.insert_before(id, (), Option::None);
             }
             Position::Last => {
                 let last_display = self.display_tag_ids.iter().last().map(|(k, _, _)| *k);
-                self.display_order_unsaved |=
-                    self.display_tag_ids
-                        .insert_after(id, (), last_display.as_ref());
+                self.display_tag_ids
+                    .insert_after(id, (), last_display.as_ref());
                 let last_selected = self.selected_tag_ids.iter().last().map(|(k, _, _)| *k);
                 self.selected_tag_ids
                     .insert_after(id, (), last_selected.as_ref());
@@ -777,6 +778,9 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.tags_by_id.insert(tag_id, tag);
         self.display_tag_ids.insert(tag_id, (), sort_order);
         self.selected_tag_ids.insert(tag_id, (), selected_order);
+        if was_stored {
+            self.save_order_after_tag();
+        }
         self.rebuild_filtered_display_tag_ids();
         self.update_is_selected_match_display_order();
         Ok(())
@@ -833,7 +837,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         let anchor = after.and_then(|after| self.tag_id_by_name(after));
         let tag = Tag::with_id_order_checked(id, name, 0, false, 0, true);
         self.tags_by_id.insert(id, tag);
-        self.display_order_unsaved |= self.display_tag_ids.insert_after(id, (), anchor.as_ref());
+        self.display_tag_ids.insert_after(id, (), anchor.as_ref());
         self.selected_tag_ids.insert_after(id, (), anchor.as_ref());
         let order = self.display_tag_ids.get_order(&id).unwrap_or(0);
         if let Some(t) = self.tags_by_id.get_mut(&id) {
@@ -853,7 +857,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         }
         let tag = Tag::with_id_order_checked(id, &name, 0, false, 0, true);
         self.tags_by_id.insert(id, tag);
-        self.display_order_unsaved |= self.display_tag_ids.insert_before(id, (), None);
+        self.display_tag_ids.insert_before(id, (), None);
         self.selected_tag_ids.insert_before(id, (), None);
         let order = self.display_tag_ids.get_order(&id).unwrap_or(0);
         if let Some(t) = self.tags_by_id.get_mut(&id) {
@@ -888,7 +892,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             t.set_stored(true);
             t.set_color_index(color_index);
         }
-        self.save_unsaved_order();
+        self.save_order_after_tag();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -1124,13 +1128,11 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         saved
     }
 
-    /// Save the grid's order when it is not on disk. Called after a tag was saved: a refused write
-    /// here does not undo that. It is tried again with the next save on this list (until another
-    /// clip opens).
-    fn save_unsaved_order(&mut self) {
-        if !self.display_order_unsaved {
-            return;
-        }
+    /// Save the grid's order after a tag was put into the store. The tag file numbers its tags anew on every
+    /// read, so the key the tag was saved with says nothing of its place there (#730). A refused
+    /// write here does not undo the tag's save. It is tried again with the next save on this list
+    /// (until another clip opens).
+    fn save_order_after_tag(&mut self) {
         if let Err(e) = self.persist_display_order() {
             log::error!("tag order not saved: {e}");
         }
@@ -2002,6 +2004,144 @@ mod tests {
         }
     }
 
+    /// A list on a real tag file (the built-in tags), and the names in the file's order.
+    fn list_on_file(name: &str) -> (TagList<crate::FolderTagStore>, impl Fn() -> Vec<String>) {
+        let folder = crate::test_support::fresh_dir(name);
+        let store = crate::FolderTagStore::for_folder(&folder);
+        let list = TagList::new(store.clone(), FileSnapshot::parse("clip.mp4"));
+        let in_file = move || {
+            let tags = store.get_stored_tags().expect("tags");
+            tags.iter().map(|t| t.value().to_string()).collect()
+        };
+        (list, in_file)
+    }
+
+    fn add_tag(list: &mut TagList<crate::FolderTagStore>, name: &str) {
+        assert!(list.create_new_tag(name.to_string()).is_some());
+        let id = list.tag_id_by_name(name).expect("new tag");
+        list.save_tag(id).expect("save");
+    }
+
+    fn delete_tag(list: &mut TagList<crate::FolderTagStore>, name: &str) {
+        let id = list.tag_id_by_name(name).expect("tag");
+        list.remove_stored_tag_by_id(id).expect("delete");
+    }
+
+    /// #730: starring a tag leaves it where it is in the tag file, also after tags were added.
+    #[test]
+    fn a_star_does_not_move_the_tag_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-star");
+        for name in ["one", "two", "three"] {
+            add_tag(&mut list, name);
+        }
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+        let last = list.display_tag_names_ordered().pop().expect("a tag");
+        let id = list.tag_id_by_name(&last).expect("tag");
+        list.star_tag(id).expect("star");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+    }
+
+    /// #730: a tag added after others were deleted is first in the tag file, as in the list.
+    #[test]
+    fn a_tag_added_after_deletes_has_its_place_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-add");
+        for name in ["pick", "skip", "review"] {
+            delete_tag(&mut list, name);
+        }
+        add_tag(&mut list, "one");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+        // Undone and redone, as Ctrl+Z and Ctrl+Y do.
+        let id = list.tag_id_by_name("one").expect("one");
+        delete_tag(&mut list, "one");
+        assert!(list.create_tag_with_id(id, "one"));
+        list.save_tag_with_color(id, 1).expect("save");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+    }
+
+    /// #730: a deleted tag that comes back has its old place in the tag file, as in the list.
+    #[test]
+    fn a_deleted_tag_comes_back_in_its_place_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-restore");
+        for name in ["one", "two", "three"] {
+            add_tag(&mut list, name);
+        }
+        let last = list.display_tag_names_ordered().pop().expect("a tag");
+        let id = list.tag_id_by_name(&last).expect("tag");
+        let (name, color, stored, starred, checked, order, selected) =
+            list.capture_delete_data(id).expect("the tag");
+        delete_tag(&mut list, &last);
+        list.restore_deleted_tag(id, &name, color, stored, starred, checked, order, selected)
+            .expect("restore");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+    }
+
+    /// #730: a deleted tag brought back after the list was built again (another clip was open)
+    /// can share its key with another tag. The file has the order the grid shows all the same.
+    #[test]
+    fn a_tag_brought_back_in_a_new_list_is_in_the_file_where_the_grid_shows_it() {
+        for tag in ["skip", "pick", "wide"] {
+            let folder = crate::test_support::fresh_dir(&format!("order-rebuilt-{tag}"));
+            let store = crate::FolderTagStore::for_folder(&folder);
+            let mut list = TagList::new(store.clone(), FileSnapshot::parse("clip.mp4"));
+            let id = list.tag_id_by_name(tag).expect("a built-in tag");
+            let (name, color, stored, starred, checked, order, selected) =
+                list.capture_delete_data(id).expect("the tag");
+            delete_tag(&mut list, tag);
+            let mut list = TagList::new(store.clone(), FileSnapshot::parse("clip.mp4"));
+            list.restore_deleted_tag(id, &name, color, stored, starred, checked, order, selected)
+                .expect("restore");
+            let rebuilt = TagList::new(store, FileSnapshot::parse("clip.mp4"));
+            assert_eq!(
+                rebuilt.display_tag_names_ordered(),
+                list.display_tag_names_ordered(),
+                "{tag}"
+            );
+        }
+    }
+
+    /// #730: a star keeps an order made in the file itself since the clip was opened.
+    #[test]
+    fn a_star_keeps_an_order_made_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-by-hand");
+        let mut other = TagList::new(
+            list.store.clone(),
+            FileSnapshot::parse("skip.pick.clip.mp4"),
+        );
+        other
+            .sync_selected_to_display()
+            .expect("another window's order");
+        let ordered = in_file();
+        assert_ne!(ordered, list.display_tag_names_ordered(), "setup");
+        let id = list.tag_id_by_name("timelapse").expect("tag");
+        list.star_tag(id).expect("star");
+        assert_eq!(in_file(), ordered);
+    }
+
+    /// #730: a tag this list does not know (another window added it) stays on its line when a
+    /// tag is starred or added here.
+    #[test]
+    fn a_tag_from_elsewhere_stays_on_its_line() {
+        let (mut list, in_file) = list_on_file("order-foreign");
+        for name in ["pick", "skip", "review"] {
+            delete_tag(&mut list, name);
+        }
+        let mut store = list.store.clone();
+        let foreign = StoredTag::with_all(Uuid::new_v4(), "foreign", i64::MAX, false);
+        store.save_tag(foreign, 1).expect("another window's tag");
+        for name in ["wide", "timelapse"] {
+            let id = list.tag_id_by_name(name).expect("tag");
+            list.star_tag(id).expect("star");
+        }
+        add_tag(&mut list, "one");
+        let names = in_file();
+        assert_eq!(
+            names.last().map(String::as_str),
+            Some("foreign"),
+            "{names:?}"
+        );
+        assert_eq!(names[..names.len() - 1], list.display_tag_names_ordered());
+    }
+
     /// #728: a tag that was written is saved, also when the other tags' order right after is
     /// refused; the next save writes that order.
     #[test]
@@ -2015,7 +2155,6 @@ mod tests {
         let mut list = TagList::new(store, FileSnapshot::parse("a.b.clip.mp4"));
         let a = list.tag_id_by_name("a").expect("a");
         let b = list.tag_id_by_name("b").expect("b");
-        list.display_order_unsaved = true;
         list.save_tag(a).expect("the tag itself is written");
         assert!(list.get_tag(a).is_some_and(|t| t.is_stored()));
         assert_eq!(orders_saved.load(SeqCst), 0);
@@ -2023,6 +2162,6 @@ mod tests {
         refuse.store(false, SeqCst);
         list.save_tag(b).expect("save");
         assert_eq!(orders_saved.load(SeqCst), 1, "the order is written now");
-        assert!(!list.display_order_unsaved);
+        assert!(!list.display_order_unsaved, "nothing is left to save");
     }
 }
