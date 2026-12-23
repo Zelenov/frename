@@ -1,6 +1,10 @@
-# 0.323
+# 0.324
 ## Fixed
 - Undoing and redoing the step to the next clip no longer loses the tag, comment or in/out points of the clip you left. This happened when the clip was read-only or open in another app the first time you left it, and you then went back past the change with `Ctrl+Z` and forward again with `Ctrl+Y`.
+
+# 0.323
+## Fixed
+- An `In/Out:` line you type below an older AI description in a clip's comment now sets the in/out points. It was dropped, with a note that the file could not be written.
 
 # 0.322
 ## Fixed

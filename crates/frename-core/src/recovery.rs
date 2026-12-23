@@ -561,9 +561,7 @@ pub fn comment_or_points_not_saved(
         return false;
     }
     let (wanted_text, line) = crate::metadata::split_in_out_line(wanted.comment());
-    // A line typed into the comment is what reads back, whatever points were set. (Not one below
-    // an AI block of the old form: the set points' line goes above the block and wins, so that
-    // save is told: the typed points did not take.)
+    // A line typed into the comment is what reads back, whatever points were set.
     let points = if line.is_empty() {
         wanted.segment()
     } else {
