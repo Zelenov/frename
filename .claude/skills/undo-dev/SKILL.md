@@ -114,7 +114,8 @@ may not have run yet, so do not copy the row in the redo either.
 **Where to push (binary: `FolderWorkspace::apply_file_updated`):** the sketch below is the
 original shape. Today the move takes `history.mark()` when it happens (`apply_file_opened`, kept in
 `navigation_targets`) and `apply_file_updated` records it with `push_at_mark`; Undo and Redo do
-nothing while `navigation_targets` is not empty.
+nothing while `navigation_targets` is not empty. Several saves of a clip can wait for its video: a
+move is recorded from its own one, not from one that waited before it (`saves_before`, #740).
 ```rust
 fn apply_file_updated(&mut self, path: PathBuf, snapshot: FileSnapshot, from_index: Option<usize>) -> Task<Message> {
     let (saved, snapshot_after) = snapshot.save_and_reparse(&path);
