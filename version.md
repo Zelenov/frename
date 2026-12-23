@@ -1,4 +1,4 @@
-# 0.324
+# 0.323
 ## Fixed
 - An `In/Out:` line you type below an older AI description in a clip's comment now sets the in/out points. It was dropped, with a note that the file could not be written.
 
