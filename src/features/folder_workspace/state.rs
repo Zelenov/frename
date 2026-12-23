@@ -90,6 +90,17 @@ struct BatchItem {
     progress: std::sync::Arc<batch::ItemProgress>,
 }
 
+/// A navigation whose save has not run yet.
+struct WaitingMove {
+    left: FileId,
+    to: FileId,
+    /// The history's mark when it happened.
+    mark: frename_core::Mark,
+    /// Saves of `left` that waited already when it happened (an undone tag, an earlier
+    /// navigation): they run before its own.
+    saves_before: usize,
+}
+
 /// Folder workspace: owns directory, loading. Current file is the directory's selection.
 pub struct FolderWorkspace {
     /// Runs of the open clip started without the batch panel (#249).
@@ -158,12 +169,11 @@ pub struct FolderWorkspace {
     /// The ID of the file navigated to (captured after dir.select_*).
     /// Taken by apply_file_opened, which pairs it with the file left.
     pending_to_file_id: Option<FileId>,
-    /// The navigations whose save has not run yet, as (file left, file navigated to, the
-    /// history's mark when it happened), oldest first. apply_file_updated pushes the
-    /// NavigateFileCommand from the first of its file, at its mark: under the steps made on the
+    /// The navigations whose save has not run yet, oldest first. apply_file_updated pushes the
+    /// NavigateFileCommand of each from its own save, at its mark: under the steps made on the
     /// clip navigated to while the save waited. A list, not one value, so navigations before the
     /// video unloads each get their own step.
-    navigation_targets: Vec<(FileId, FileId, frename_core::Mark)>,
+    navigation_targets: Vec<WaitingMove>,
     left_width: f32,
     folder_width: f32,
     /// Last reported tag list scroll offset and viewport height (for scroll-into-view).
@@ -1547,8 +1557,17 @@ impl FolderWorkspace {
         let snapshot = self.file_workspace.get_snapshot();
         let navigated_to = self.pending_to_file_id.take();
         if let (Some((left, _)), Some(to)) = (snapshot.as_ref(), navigated_to) {
-            self.navigation_targets
-                .push((*left, to, self.history.mark()));
+            let saves_before = self
+                .pending_file_updates
+                .iter()
+                .filter(|(id, _)| id == left)
+                .count();
+            self.navigation_targets.push(WaitingMove {
+                left: *left,
+                to,
+                mark: self.history.mark(),
+                saves_before,
+            });
         }
         // A same-file refresh (undo, in-place rename) brings its own, newer state.
         let opened = if same_file {
@@ -2667,12 +2686,19 @@ impl FolderWorkspace {
         }
 
         // Push NavigateFileCommand when we have a valid to_file_id (set by select_* after navigating).
-        let target = self
+        // Only from the save the move made: one that waited before it holds older edits, and the
+        // undo of the move would give those back (#740).
+        let moved = self
             .navigation_targets
             .iter()
-            .position(|(left, _, _)| *left == id)
+            .position(|waiting| waiting.left == id && waiting.saves_before == 0)
             .map(|i| self.navigation_targets.remove(i));
-        if let Some((_, to_file_id, mark)) = target {
+        for waiting in &mut self.navigation_targets {
+            if waiting.left == id {
+                waiting.saves_before = waiting.saves_before.saturating_sub(1);
+            }
+        }
+        if let Some(WaitingMove { to, mark, .. }) = moved {
             // A refused save never reached the file: undoing back to it must restore what is
             // really on disk (snapshot_after_save), not the picked-but-unsaved tags, or Ctrl+Z
             // would show them as if they had been saved.
@@ -2687,7 +2713,7 @@ impl FolderWorkspace {
                 mark,
                 Box::new(NavigateFileCommand {
                     file_id: id,
-                    to_file_id,
+                    to_file_id: to,
                     path_before,
                     path_after: new_path,
                     snapshot_before,
@@ -9334,9 +9360,10 @@ mod tests {
     }
 
     /// #738: two saves of a clip wait for its video, one that renames nothing (an undone tag) and
-    /// one with a new tag. The move records the first; its undo keeps the name the second gave.
+    /// one with a new tag. The move is recorded from the second: its undo takes back that
+    /// rename, and the list has the name on disk.
     #[test]
-    fn an_undone_move_keeps_the_name_a_second_waiting_save_gave() {
+    fn an_undone_move_takes_back_the_rename_of_its_own_save() {
         let test_dir = TestDirectory::new(2);
         let mut workspace = workspace_for_moves(&test_dir);
         let clip = file_id_at(&workspace, 0);
@@ -9360,12 +9387,97 @@ mod tests {
         step(&mut workspace, Message::Folder(folder::Message::NextFile));
         assert_eq!(clip_file(&workspace).file_path(), tagged, "setup: saved");
 
+        // The test backend renames in memory only, the undo on disk.
+        std::fs::write(&tagged, []).expect("the clip as saved");
+
         step(&mut workspace, Message::Undo);
+        assert!(plain.exists() && !tagged.exists(), "renamed back on disk");
+        let open = workspace.file_workspace().file().map(|f| f.id());
+        assert_eq!(open, Some(clip), "back on the clip");
+        let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
+        assert_eq!(shown.tags(), ["pick"], "with its tag, unsaved");
+    }
+
+    /// #740: the save of an undone tag and the one of the move wait for the video together. The
+    /// undo of the move gives back what the move saved: an In point set in between, a tag.
+    #[test]
+    fn an_undone_move_gives_back_what_its_own_save_wrote() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        pick_tag(&mut workspace);
+        let _ = workspace.update(Message::Undo);
+        flush_file_opened(&mut workspace);
+        let _ = workspace.update(Message::MediaViewer(
+            media_viewer::Message::SegmentStartMarked(3.0),
+        ));
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        step(&mut workspace, Message::Undo);
+        assert_eq!(workspace.file_workspace().segment_start_secs(), Some(3.0));
+
+        // Both saves rename the clip here: the undo goes back over the second rename.
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let clip_file = |w: &FolderWorkspace| {
+            let file = w.directory().and_then(|d| d.file_by_id(clip));
+            file.cloned().expect("the clip")
+        };
+        let skip = workspace
+            .file_workspace()
+            .tag_list()
+            .tag_id_by_name("skip")
+            .expect("skip is a built-in tag");
+        let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(skip)));
+        pick_tag(&mut workspace);
+        let _ = workspace.update(Message::Undo);
+        flush_file_opened(&mut workspace);
+        pick_tag(&mut workspace);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        // The test backend renames in memory only, the undo on disk.
+        let saved = clip_file(&workspace).file_path().to_path_buf();
+        std::fs::write(&saved, []).expect("the clip as saved");
+        step(&mut workspace, Message::Undo);
+        let open = workspace.file_workspace().file().map(|f| f.id());
+        assert_eq!(open, Some(clip), "the move is undone, not refused");
         let row = clip_file(&workspace);
-        assert_eq!(row.file_path(), tagged, "under the name it has");
-        assert_eq!(row.snapshot().tags(), ["pick"]);
+        let mut tags = row.snapshot().tags().to_vec();
+        tags.sort();
+        assert_eq!(tags, ["pick", "skip"], "with the tags the move saved");
         step(&mut workspace, Message::Undo);
-        assert_eq!(clip_file(&workspace).file_path(), plain, "the tag undone");
+        assert_eq!(clip_file(&workspace).snapshot().tags(), ["skip"]);
+    }
+
+    /// #740: away, back and away again before the video lets go: each move is a step of its own,
+    /// recorded from its own save.
+    #[test]
+    fn moves_waiting_together_are_each_recorded_from_their_own_save() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let mark_in = |w: &mut FolderWorkspace, secs| {
+            let _ = w.update(Message::MediaViewer(
+                media_viewer::Message::SegmentStartMarked(secs),
+            ));
+        };
+        mark_in(&mut workspace, 1.0);
+        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+            let _ = workspace.update(Message::Folder(to));
+            flush_file_opened(&mut workspace);
+        }
+        mark_in(&mut workspace, 2.0);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        assert!(workspace.navigation_targets.is_empty(), "all recorded");
+
+        let shown = |w: &FolderWorkspace| w.file_workspace().segment_start_secs();
+        step(&mut workspace, Message::Undo);
+        assert_eq!(shown(&workspace), Some(2.0), "back from the second move");
+        step(&mut workspace, Message::Undo);
+        assert_eq!(shown(&workspace), Some(1.0), "the second In point undone");
+        step(&mut workspace, Message::Undo);
+        assert_eq!(shown(&workspace), None, "on the other clip");
+        step(&mut workspace, Message::Undo);
+        assert_eq!(shown(&workspace), Some(1.0), "back from the first move");
+        step(&mut workspace, Message::Undo);
+        assert_eq!(shown(&workspace), None, "all undone");
     }
 
     /// The player as the app drives it: `Unload`, the video's own teardown, then `Unloaded`.

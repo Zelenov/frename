@@ -107,15 +107,15 @@ file list alone: that save may have written what the move's save could not (#733
 the file moved to.
 
 A move whose save renamed nothing (`path_before == path_after`: no change of the name, or the save
-was refused) renames nothing in either direction. Its first undo gives the row `snapshot_before`
-(edits the save could not write), unless the clip has another name since. Once it was redone, its undo leaves the clip's
+was refused) renames nothing in either direction. Once it was redone, its undo leaves the clip's
 row alone too, and only selects the clip: the save that follows the redo keeps the row current, and
 may not have run yet, so do not copy the row in the redo either.
 
 **Where to push (binary: `FolderWorkspace::apply_file_updated`):** the sketch below is the
 original shape. Today the move takes `history.mark()` when it happens (`apply_file_opened`, kept in
 `navigation_targets`) and `apply_file_updated` records it with `push_at_mark`; Undo and Redo do
-nothing while `navigation_targets` is not empty.
+nothing while `navigation_targets` is not empty. Several saves of a clip can wait for its video: a
+move is recorded from its own one, not from one that waited before it (`saves_before`, #740).
 ```rust
 fn apply_file_updated(&mut self, path: PathBuf, snapshot: FileSnapshot, from_index: Option<usize>) -> Task<Message> {
     let (saved, snapshot_after) = snapshot.save_and_reparse(&path);

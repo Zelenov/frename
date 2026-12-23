@@ -1,6 +1,6 @@
 # 0.325
 ## Fixed
-- Going back to a clip with `Ctrl+Z` keeps it under its real name in the file list when you had undone a tag, added another and moved on in quick succession. It could be listed under an old name, and its later changes were not saved until you opened the folder again.
+- When you undo a tag, change something else and go to the next clip in quick succession, `Ctrl+Z` brings the clip back as you left it. Before, in/out points or a comment set in between could be lost on disk, the clip could be listed under an old name, or `Ctrl+Z` could stop working until you opened the folder again.
 
 # 0.324
 ## Fixed

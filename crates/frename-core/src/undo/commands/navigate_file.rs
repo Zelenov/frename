@@ -59,16 +59,10 @@ where
             }
             rename_with_sidecars(&self.path_after, &self.path_before)?;
         }
-        // A move that renamed nothing gives back the edits its save could not write (a comment, the
-        // in/out points). Not after its redo: the saves since may have written them, or do so yet,
-        // and the clip's row follows those saves (#733). Nor when another save has given the clip
-        // a name since: the names and snapshots recorded here do not know it (#738).
-        let still_as_recorded = !self.redone
-            && ctx
-                .directory
-                .file_by_id(self.file_id)
-                .is_some_and(|file| file.file_path() == self.path_before);
-        if self.renamed() || still_as_recorded {
+        // A save after the redo may have written what the save of the move could not (a tag, a
+        // comment, in/out points), or do so yet: the clip's row follows those saves, and the
+        // names and snapshots recorded here do not (#733).
+        if self.renamed() || !self.redone {
             ctx.directory
                 .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
         }
