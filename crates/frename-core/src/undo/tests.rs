@@ -461,6 +461,7 @@ mod tests {
             path_after: dir_path.join("a.mp4"), // same path (no rename)
             snapshot_before: snap_before.clone(),
             snapshot_after: snap_after.clone(),
+            redone: false,
         }));
 
         {
@@ -488,6 +489,7 @@ mod tests {
                 path_after: dir_path.join(path_after),
                 snapshot_before: FileSnapshot::new(vec!["pick".into()], "a", ".mp4", "a.mp4"),
                 snapshot_after: FileSnapshot::new(vec!["pick".into()], "a", ".mp4", "pick.a.mp4"),
+                redone: false,
             })
         };
         let mut history: History<FakeAppStorage, FakeAppStorage> = History::new(50);
@@ -522,6 +524,7 @@ mod tests {
             path_after: dir_path.join("a.mp4"),
             snapshot_before: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
             snapshot_after: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
+            redone: false,
         }));
 
         {
@@ -1467,6 +1470,7 @@ mod tests {
             path_after: dir_path.join("a.mp4"),
             snapshot_before: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
             snapshot_after: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
+            redone: false,
         }));
 
         {
@@ -1716,6 +1720,7 @@ mod tests {
             path_after: PathBuf::from("/x/a.mp4"),
             snapshot_before: FileSnapshot::default(),
             snapshot_after: FileSnapshot::default(),
+            redone: false,
         }));
         assert!(!history.undo_edits_open_video());
         assert!(history.undo_switches_file());
@@ -1747,6 +1752,7 @@ mod tests {
                 path_after,
                 snapshot_before: FileSnapshot::default(),
                 snapshot_after: FileSnapshot::default(),
+                redone: false,
             }));
             assert!(!history.redo_renames_file(), "nothing to redo yet");
             let mut ctx = UndoContext {
@@ -2215,6 +2221,7 @@ mod tests {
             path_after: dir_path.join(after),
             snapshot_before: snap.clone(),
             snapshot_after: snap,
+            redone: false,
         };
         (dir_path, directory, cmd, id)
     }
@@ -2280,6 +2287,75 @@ mod tests {
             assert!(!history.can_redo() && history.can_undo());
             history.undo(&mut ctx).expect("undo again");
             assert!(before.exists());
+        }
+    }
+
+    /// #733: the save of the move was refused (another program held the clip), so it renamed
+    /// nothing. The clip was saved under its tag since (the tag was undone and redone): the redo
+    /// of the move, and its undo after that, leave the clip under that name.
+    #[test]
+    fn a_move_whose_save_was_refused_never_renames_the_clip() {
+        let (dir_path, mut directory, cmd, id) = rename_fixture("refused-move", "a.mp4", "a.mp4");
+        let (plain, tagged) = (dir_path.join("a.mp4"), dir_path.join("pick.a.mp4"));
+        write(&plain, "clip");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("undo");
+
+        std::fs::rename(&plain, &tagged).expect("the save's rename");
+        ctx.directory
+            .rename_file(id, &tagged, &FileSnapshot::parse("pick.a.mp4"));
+
+        for step in ["redo", "undo", "redo again"] {
+            if step == "undo" {
+                history.undo(&mut ctx).expect(step);
+            } else {
+                history.redo(&mut ctx).expect(step);
+            }
+            assert!(tagged.exists() && !plain.exists(), "{step}: on disk");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.file_path(), tagged, "{step}: in the list");
+            assert_eq!(file.snapshot().tags(), ["pick"], "{step}: its tag");
+        }
+    }
+
+    /// #733: the save of the move could not write the in/out points (a read-only comment file).
+    /// They were undone, redone and saved since: the redo of the move, and its undo after that,
+    /// keep them in the clip's row, or the next save would take them off the disk.
+    #[test]
+    fn a_redone_move_keeps_the_points_saved_since() {
+        for after in ["a.mp4", "pick.a.mp4"] {
+            let (dir_path, mut directory, cmd, id) = rename_fixture("points-since", "a.mp4", after);
+            let (before, after) = (dir_path.join("a.mp4"), dir_path.join(after));
+            write(&after, "clip");
+            let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+            let mut history = History::new(50);
+            history.push(Box::new(cmd));
+            let mut ctx = UndoContext {
+                directory: &mut directory,
+                tag_list: &mut tag_list,
+            };
+            history.undo(&mut ctx).expect("undo");
+
+            std::fs::rename(&before, &after).expect("the save's rename");
+            let mut saved = FileSnapshot::parse(&after.file_name().unwrap().to_string_lossy());
+            saved.set_segment_start(Some(1.0));
+            ctx.directory.rename_file(id, &after, &saved);
+
+            history.redo(&mut ctx).expect("redo");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.file_path(), after);
+            assert_eq!(file.snapshot().segment_start(), Some(1.0), "{after:?}");
+            if before == after {
+                history.undo(&mut ctx).expect("undo again");
+                let file = ctx.directory.file_by_id(id).expect("in the list");
+                assert_eq!(file.snapshot().segment_start(), Some(1.0), "undone again");
+            }
         }
     }
 

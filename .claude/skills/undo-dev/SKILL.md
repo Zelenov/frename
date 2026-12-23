@@ -101,7 +101,15 @@ pub struct NavigateFileCommand {
 2. `ctx.directory.update_file(&self.path_before, &self.snapshot_before)` — sync in-memory.
 3. `ctx.directory.select_index(self.from_index).ok_or(UndoError::IndexOutOfRange(self.from_index))?`
 
-**`redo`:** same steps swapped (`path_before↔path_after`, `from_index↔to_index`).
+**`redo`:** renames to `path_after` from the name the clip has now, not from `path_before`: a save
+since the undo may have renamed it (#723). With nothing to rename it leaves the clip's row in the
+file list alone: that save may have written what the move's save could not (#733). Then it selects
+the file moved to.
+
+A move whose save renamed nothing (`path_before == path_after`: no change of the name, or the save
+was refused) renames nothing in either direction. Once it was redone, its undo leaves the clip's
+row alone too, and only selects the clip: the save that follows the redo keeps the row current, and
+may not have run yet, so do not copy the row in the redo either.
 
 **Where to push (binary: `FolderWorkspace::apply_file_updated`):** the sketch below is the
 original shape. Today the move takes `history.mark()` when it happens (`apply_file_opened`, kept in

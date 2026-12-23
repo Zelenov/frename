@@ -2692,6 +2692,7 @@ impl FolderWorkspace {
                     path_after: new_path,
                     snapshot_before,
                     snapshot_after: snapshot_after_save,
+                    redone: false,
                 }),
             );
         }
@@ -9214,6 +9215,122 @@ mod tests {
         assert!(tagged.exists());
         let open = workspace.file_workspace().file().map(|f| f.id());
         assert_eq!(open, Some(file_1), "on the next clip again");
+    }
+
+    /// Two clips, the first open, for the undo and redo of a move (#733).
+    fn workspace_for_moves(test_dir: &TestDirectory) -> FolderWorkspace {
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        workspace
+    }
+
+    /// One step as the runtime runs it: the selected clip opens or is saved, the video lets go.
+    fn step(workspace: &mut FolderWorkspace, message: Message) {
+        let _ = workspace.update(message);
+        flush_file_opened(workspace);
+        unload(workspace);
+    }
+
+    /// `Ctrl+Y` twice, the second before the save of the first has run.
+    fn redo_twice_quickly(workspace: &mut FolderWorkspace) {
+        let _ = workspace.update(Message::Redo);
+        flush_file_opened(workspace);
+        let _ = workspace.update(Message::Redo);
+        flush_file_opened(workspace);
+        unload(workspace);
+    }
+
+    /// #733: the save of a move was refused (here: the name is taken for a while), the tag was
+    /// undone, redone and saved since. Undoing and redoing the move after that keeps the clip
+    /// under its tagged name, also when the redos come one right after the other.
+    #[test]
+    fn a_move_whose_save_was_refused_keeps_the_tag_saved_since() {
+        for quickly in [false, true] {
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = workspace_for_moves(&test_dir);
+            let clip = file_id_at(&workspace, 0);
+            let path_of = |w: &FolderWorkspace| {
+                w.directory()
+                    .and_then(|d| d.file_by_id(clip))
+                    .map(|f| f.file_path().to_path_buf())
+                    .expect("the clip")
+            };
+            let plain = path_of(&workspace);
+            let name = plain.file_name().expect("name").to_string_lossy();
+            let tagged = plain.with_file_name(format!("pick.{name}"));
+            std::fs::write(&tagged, []).expect("another clip has the name");
+
+            pick_tag(&mut workspace);
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert_eq!(path_of(&workspace), plain, "setup: the save is refused");
+            std::fs::remove_file(&tagged).expect("the name is free");
+            step(&mut workspace, Message::Undo);
+            step(&mut workspace, Message::Undo);
+            assert!(!workspace.history.can_undo(), "setup: all undone");
+
+            if quickly {
+                redo_twice_quickly(&mut workspace);
+            } else {
+                step(&mut workspace, Message::Redo);
+                step(&mut workspace, Message::Redo);
+            }
+            assert!(!workspace.history.can_redo(), "all redone");
+            assert_eq!(path_of(&workspace), tagged, "quickly: {quickly}");
+            step(&mut workspace, Message::Undo);
+            assert_eq!(path_of(&workspace), tagged, "undone, quickly: {quickly}");
+            let open = workspace.file_workspace().file().map(|f| f.id());
+            assert_eq!(open, Some(clip), "back on the clip");
+            let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
+            assert_eq!(shown.tags(), ["pick"], "with its tag");
+            step(&mut workspace, Message::Redo);
+            assert_eq!(path_of(&workspace), tagged, "redone, quickly: {quickly}");
+        }
+    }
+
+    /// #733: an In point set before a move that renamed nothing is still there when both were
+    /// undone and redone and the move is undone again, also when the clip's save had not run yet
+    /// when the move was redone.
+    #[test]
+    fn an_undone_move_keeps_the_in_point_redone_just_before_it() {
+        for quickly in [false, true] {
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = workspace_for_moves(&test_dir);
+            step(
+                &mut workspace,
+                Message::MediaViewer(media_viewer::Message::SegmentStartMarked(3.0)),
+            );
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            step(&mut workspace, Message::Undo);
+            step(&mut workspace, Message::Undo);
+            assert_eq!(workspace.file_workspace().segment_start_secs(), None);
+
+            if quickly {
+                redo_twice_quickly(&mut workspace);
+            } else {
+                step(&mut workspace, Message::Redo);
+                step(&mut workspace, Message::Redo);
+            }
+            step(&mut workspace, Message::Undo);
+            assert_eq!(
+                workspace.file_workspace().segment_start_secs(),
+                Some(3.0),
+                "quickly: {quickly}"
+            );
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            step(
+                &mut workspace,
+                Message::Folder(folder::Message::PreviousFile),
+            );
+            assert_eq!(
+                workspace.file_workspace().segment_start_secs(),
+                Some(3.0),
+                "saved, quickly: {quickly}"
+            );
+        }
     }
 
     /// The player as the app drives it: `Unload`, the video's own teardown, then `Unloaded`.
