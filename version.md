@@ -1,3 +1,7 @@
+# 0.320
+## Fixed
+- An `In/Out:` line typed into a clip's comment no longer brings up "frename closed unexpectedly … was not applied" at the next start, after it was saved.
+
 # 0.318
 ## Fixed
 - The tag grid keeps its place when you star the first tag or unstar the last one. It used to jump back to the top.

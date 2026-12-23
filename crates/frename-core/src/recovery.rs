@@ -508,12 +508,6 @@ fn restore_one(dir: &Path, file: &Path, entry: &Entry) -> Restored {
     }
 }
 
-/// Whether `saved` read back the in/out points `wanted` asked for.
-fn same_points(wanted: &FileSnapshot, saved: &FileSnapshot) -> bool {
-    same_point(wanted.segment_start(), saved.segment_start())
-        && same_point(wanted.segment_end(), saved.segment_end())
-}
-
 /// Whether two segment points are the same time: the file keeps them in milliseconds.
 fn same_point(wanted: Option<f32>, saved: Option<f32>) -> bool {
     match (wanted, saved) {
@@ -552,8 +546,8 @@ pub fn comment_not_saved(wanted: &FileSnapshot, saved: &FileSnapshot, path: &Pat
 /// before. Broader than [`comment_not_saved`] (a comment that reads back empty, #416), which the
 /// caller checks first. A snapshot whose comment was not read stays out.
 ///
-/// The comment is compared without an `In/Out:` line (it reads back as the points), and without
-/// what a save may tidy ([`tidy_comment`]).
+/// The comment is compared without an `In/Out:` line (it reads back as the points: the line's own
+/// when one was typed), and without what a save may tidy ([`tidy_comment`]).
 /// `points_in_comment` says the save put the in/out points into the comment as its `In/Out:`
 /// line ([`crate::Saved::points_in_comment`]); only then are they compared. Points that went
 /// into the video read back other than set even when saved (an in point at 0 s, an out point at
@@ -567,19 +561,13 @@ pub fn comment_or_points_not_saved(
         return false;
     }
     let (wanted_text, line) = crate::metadata::split_in_out_line(wanted.comment());
-    let reads_back = |start: Option<f32>, end: Option<f32>| {
-        same_point(start, saved.segment_start()) && same_point(end, saved.segment_end())
+    // A line typed into the comment is what reads back, whatever points were set.
+    let (start, end) = match line.is_empty() {
+        true => (wanted.segment_start(), wanted.segment_end()),
+        false => (line.start, line.end),
     };
-    // Points typed as an `In/Out:` line in the comment are read back as the points: either the
-    // ones set or the typed ones may be what a save keeps, and either counts as saved.
-    let typed_points = line.start.is_some() || line.end.is_some();
-    let set_points = wanted.segment_start().is_some() || wanted.segment_end().is_some();
-    let points_kept = if typed_points {
-        reads_back(line.start, line.end)
-            || (set_points && reads_back(wanted.segment_start(), wanted.segment_end()))
-    } else {
-        reads_back(wanted.segment_start(), wanted.segment_end())
-    };
+    let points_kept =
+        same_point(start, saved.segment_start()) && same_point(end, saved.segment_end());
     tidy_comment(&wanted_text) != tidy_comment(saved.comment())
         || (points_in_comment && !points_kept)
 }
@@ -628,19 +616,14 @@ pub fn saved_what_was_wanted(
     saved: &FileSnapshot,
     points_in_comment: bool,
 ) -> bool {
-    // Compared as a save leaves it ([`tidy_comment`]), like the #425 note (#440). An edit of only
-    // spacing or invisible characters therefore counts as saved, even when the write failed.
+    // The comment and the points are compared as the #425 note does, so the note and the journal
+    // agree (#440, #448): as a save leaves them ([`tidy_comment`]), an edit of only spacing or
+    // invisible characters therefore counts as saved even when the write failed.
     wanted.tags() == saved.tags()
         && wanted.name_without_extension() == saved.name_without_extension()
         && wanted.extension().eq_ignore_ascii_case(saved.extension())
         && saved_under_wanted_name(wanted, saved)
-        && (wanted.comment_loading()
-            || saved.comment_loading()
-            || tidy_comment(wanted.comment()) == tidy_comment(saved.comment()))
-        // Points kept in the video read back other than set even when saved (an in point at 0 s,
-        // an out point at the clip's end), so only points kept as an `In/Out:` line are compared,
-        // as the #425 note does (#448).
-        && (!points_in_comment || same_points(wanted, saved))
+        && !comment_or_points_not_saved(wanted, saved, points_in_comment)
 }
 
 /// Save the entry's state to its clip, the way leaving the clip would (keep the marker handling
@@ -1650,8 +1633,9 @@ mod tests {
         assert!(!saved_what_was_wanted(&wanted, &read_back, true));
     }
 
-    /// #442: a typed `In/Out:` line counts as saved when either the typed points or the set ones
-    /// read back, and is told when neither did (a read-only comment file kept the old ones).
+    /// #442: a typed `In/Out:` line counts as saved when its points read back, and is told when
+    /// they did not (a read-only comment file kept the old ones, also when those were the set
+    /// ones).
     #[test]
     fn typed_points_are_told_only_when_they_did_not_read_back() {
         let mut typed_saved = FileSnapshot::parse("clip.mp4");
@@ -1666,6 +1650,9 @@ mod tests {
         ));
         let mut old = FileSnapshot::parse("clip.mp4");
         old.set_comment("Note".to_string());
+        assert!(comment_or_points_not_saved(&typed_wanted, &old, true));
+        old.set_segment_start(Some(2.0));
+        typed_wanted.set_segment_start(Some(2.0));
         assert!(comment_or_points_not_saved(&typed_wanted, &old, true));
     }
 
