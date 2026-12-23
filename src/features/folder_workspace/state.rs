@@ -9333,6 +9333,41 @@ mod tests {
         }
     }
 
+    /// #738: two saves of a clip wait for its video, one that renames nothing (an undone tag) and
+    /// one with a new tag. The move records the first; its undo keeps the name the second gave.
+    #[test]
+    fn an_undone_move_keeps_the_name_a_second_waiting_save_gave() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let clip_file = |w: &FolderWorkspace| {
+            let file = w.directory().and_then(|d| d.file_by_id(clip));
+            file.cloned().expect("the clip")
+        };
+        let plain = clip_file(&workspace).file_path().to_path_buf();
+        let name = plain.file_name().expect("name").to_string_lossy();
+        let tagged = plain.with_file_name(format!("pick.{name}"));
+        let skip = workspace
+            .file_workspace()
+            .tag_list()
+            .tag_id_by_name("skip")
+            .expect("skip is a built-in tag");
+
+        let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(skip)));
+        let _ = workspace.update(Message::Undo);
+        flush_file_opened(&mut workspace);
+        pick_tag(&mut workspace);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        assert_eq!(clip_file(&workspace).file_path(), tagged, "setup: saved");
+
+        step(&mut workspace, Message::Undo);
+        let row = clip_file(&workspace);
+        assert_eq!(row.file_path(), tagged, "under the name it has");
+        assert_eq!(row.snapshot().tags(), ["pick"]);
+        step(&mut workspace, Message::Undo);
+        assert_eq!(clip_file(&workspace).file_path(), plain, "the tag undone");
+    }
+
     /// The player as the app drives it: `Unload`, the video's own teardown, then `Unloaded`.
     fn unload_for_real(workspace: &mut FolderWorkspace) {
         let _ = workspace.update(Message::MediaViewer(media_viewer::Message::Unload));

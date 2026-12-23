@@ -107,7 +107,8 @@ file list alone: that save may have written what the move's save could not (#733
 the file moved to.
 
 A move whose save renamed nothing (`path_before == path_after`: no change of the name, or the save
-was refused) renames nothing in either direction. Once it was redone, its undo leaves the clip's
+was refused) renames nothing in either direction. Its first undo gives the row `snapshot_before`
+(edits the save could not write), unless the clip has another name since. Once it was redone, its undo leaves the clip's
 row alone too, and only selects the clip: the save that follows the redo keeps the row current, and
 may not have run yet, so do not copy the row in the redo either.
 

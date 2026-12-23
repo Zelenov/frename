@@ -1,3 +1,7 @@
+# 0.325
+## Fixed
+- Going back to a clip with `Ctrl+Z` keeps it under its real name in the file list when you had undone a tag, added another and moved on in quick succession. It could be listed under an old name, and its later changes were not saved until you opened the folder again.
+
 # 0.324
 ## Fixed
 - Undoing and redoing the step to the next clip no longer loses the tag, comment or in/out points of the clip you left. This happened when the clip was read-only or open in another app the first time you left it, and you then went back past the change with `Ctrl+Z` and forward again with `Ctrl+Y`.
