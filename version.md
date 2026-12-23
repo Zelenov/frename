@@ -1,6 +1,7 @@
 # 0.320
 ## Fixed
 - An `In/Out:` line typed into a clip's comment no longer brings up "frename closed unexpectedly … was not applied" at the next start, after it was saved.
+- When such a line cannot be saved because the file is read-only or in use, frename says so also when the clip already had in/out points.
 
 # 0.318
 ## Fixed

@@ -561,13 +561,16 @@ pub fn comment_or_points_not_saved(
         return false;
     }
     let (wanted_text, line) = crate::metadata::split_in_out_line(wanted.comment());
-    // A line typed into the comment is what reads back, whatever points were set.
-    let (start, end) = match line.is_empty() {
-        true => (wanted.segment_start(), wanted.segment_end()),
-        false => (line.start, line.end),
+    // A line typed into the comment is what reads back, whatever points were set. (Not one below
+    // an AI block of the old form: the set points' line goes above the block and wins, so that
+    // save is told: the typed points did not take.)
+    let points = if line.is_empty() {
+        wanted.segment()
+    } else {
+        line
     };
-    let points_kept =
-        same_point(start, saved.segment_start()) && same_point(end, saved.segment_end());
+    let points_kept = same_point(points.start, saved.segment_start())
+        && same_point(points.end, saved.segment_end());
     tidy_comment(&wanted_text) != tidy_comment(saved.comment())
         || (points_in_comment && !points_kept)
 }
@@ -616,9 +619,9 @@ pub fn saved_what_was_wanted(
     saved: &FileSnapshot,
     points_in_comment: bool,
 ) -> bool {
-    // The comment and the points are compared as the #425 note does, so the note and the journal
-    // agree (#440, #448): as a save leaves them ([`tidy_comment`]), an edit of only spacing or
-    // invisible characters therefore counts as saved even when the write failed.
+    // Compared as the #425 note does, so the note and the journal agree (#440, #448, #724). The
+    // comment is compared as a save leaves it ([`tidy_comment`]), so an edit of only spacing or
+    // invisible characters counts as saved even when the write failed.
     wanted.tags() == saved.tags()
         && wanted.name_without_extension() == saved.name_without_extension()
         && wanted.extension().eq_ignore_ascii_case(saved.extension())
@@ -1759,7 +1762,7 @@ mod tests {
         typed_and_set.set_segment_start(Some(2.0));
         assert!(
             !comment_or_points_not_saved(&typed_and_set, &read_back, true),
-            "typed points are the save's to choose"
+            "the typed line is what reads back, whatever points were set"
         );
         assert!(
             comment_or_points_not_saved(
