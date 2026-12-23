@@ -2283,6 +2283,40 @@ mod tests {
         }
     }
 
+    /// #733: the save of the move was refused (another program held the clip), so it renamed
+    /// nothing. The clip was saved under its tag since (the tag was undone and redone): the redo
+    /// of the move, and its undo after that, leave the clip under that name.
+    #[test]
+    fn a_move_whose_save_was_refused_never_renames_the_clip() {
+        let (dir_path, mut directory, cmd, id) = rename_fixture("refused-move", "a.mp4", "a.mp4");
+        let (plain, tagged) = (dir_path.join("a.mp4"), dir_path.join("pick.a.mp4"));
+        write(&plain, "clip");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("undo");
+
+        std::fs::rename(&plain, &tagged).expect("the save's rename");
+        ctx.directory
+            .rename_file(id, &tagged, &FileSnapshot::parse("pick.a.mp4"));
+
+        for step in ["redo", "undo", "redo again"] {
+            if step == "undo" {
+                history.undo(&mut ctx).expect(step);
+            } else {
+                history.redo(&mut ctx).expect(step);
+            }
+            assert!(tagged.exists() && !plain.exists(), "{step}: on disk");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.file_path(), tagged, "{step}: in the list");
+            assert_eq!(file.snapshot().tags(), ["pick"], "{step}: its tag");
+        }
+    }
+
     /// #526: undo of a rename back to a longer name that a frame taken since would not fit is
     /// refused, changing nothing, instead of leaving the frame behind under the short name.
     #[cfg(unix)]

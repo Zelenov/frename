@@ -4,10 +4,11 @@ use super::super::traits::Undoable;
 use super::super::{UndoContext, UndoError};
 use crate::db::{AppStateStore, StoredTagStore};
 use crate::tags::{sidecar_name_too_long, target_name_taken};
-use crate::{FileId, FileSnapshot};
+use crate::{Directory, FileId, FileSnapshot};
 
 /// Records a file navigation (next / previous / indexed) together with its deferred save.
-/// One Ctrl+Z reverses both the rename on disk and the file selection change.
+/// One Ctrl+Z reverses both the rename on disk and the file selection change. When the save
+/// renamed nothing (no tag change, or the system refused it), neither does the undo or the redo.
 pub struct NavigateFileCommand {
     /// Stable id of the file that was renamed (navigated away from).
     pub file_id: FileId,
@@ -36,20 +37,39 @@ fn rename_with_sidecars(from: &Path, to: &Path) -> Result<(), UndoError> {
     Ok(())
 }
 
+impl NavigateFileCommand {
+    /// Whether the save of the move renamed the clip.
+    fn renamed(&self) -> bool {
+        self.path_before != self.path_after
+    }
+
+    /// Whether the save of the move renamed nothing, but the clip was saved under another name
+    /// since: the redo of its tag, after a move whose save was refused. Its row is right as it is,
+    /// and the names recorded here are not its own any more (#733).
+    fn renamed_only_since<SD: AppStateStore + Clone>(&self, directory: &Directory<SD>) -> bool {
+        !self.renamed()
+            && directory
+                .file_by_id(self.file_id)
+                .is_some_and(|file| file.file_path() != self.path_after)
+    }
+}
+
 impl<SD, ST> Undoable<SD, ST> for NavigateFileCommand
 where
     SD: AppStateStore + Clone,
     ST: StoredTagStore + Clone,
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        if self.path_after != self.path_before {
+        if self.renamed() {
             if !self.path_after.exists() {
                 return Err(UndoError::FileNotFound(self.path_after.clone()));
             }
             rename_with_sidecars(&self.path_after, &self.path_before)?;
         }
-        ctx.directory
-            .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
+        if !self.renamed_only_since(ctx.directory) {
+            ctx.directory
+                .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
+        }
         ctx.directory
             .select_by_id(self.file_id)
             .ok_or(UndoError::FileNotFound(self.path_before.clone()))?;
@@ -57,21 +77,26 @@ where
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        // From the name the clip has now, not `path_before`: the undo left its edits unsaved, and
-        // a save since then (the redo of a tag, a file action) may have renamed it already (#723).
-        let from = ctx
-            .directory
-            .file_by_id(self.file_id)
-            .map_or(self.path_before.as_path(), |file| file.file_path())
-            .to_path_buf();
-        if from != self.path_after {
-            if !from.exists() {
-                return Err(UndoError::FileNotFound(from));
+        if self.renamed() {
+            // From the name the clip has now, not `path_before`: the undo left its edits unsaved,
+            // and a save since then (the redo of a tag, a file action) may have renamed it already
+            // (#723).
+            let from = ctx
+                .directory
+                .file_by_id(self.file_id)
+                .map_or(self.path_before.as_path(), |file| file.file_path())
+                .to_path_buf();
+            if from != self.path_after {
+                if !from.exists() {
+                    return Err(UndoError::FileNotFound(from));
+                }
+                rename_with_sidecars(&from, &self.path_after)?;
             }
-            rename_with_sidecars(&from, &self.path_after)?;
         }
-        ctx.directory
-            .rename_file(self.file_id, &self.path_after, &self.snapshot_after);
+        if !self.renamed_only_since(ctx.directory) {
+            ctx.directory
+                .rename_file(self.file_id, &self.path_after, &self.snapshot_after);
+        }
         ctx.directory
             .select_by_id(self.to_file_id)
             .ok_or(UndoError::FileNotFound(self.path_after.clone()))?;
@@ -83,12 +108,12 @@ where
     }
 
     fn redo_renames_file(&self) -> bool {
-        self.path_before != self.path_after
+        self.renamed()
     }
 
     /// The save renamed the clip: its undo renames it back, but the clip's row keeps
     /// `snapshot_before`, the edits that rename applied.
     fn undo_leaves_unsaved(&self) -> Option<FileId> {
-        (self.path_before != self.path_after).then_some(self.file_id)
+        self.renamed().then_some(self.file_id)
     }
 }

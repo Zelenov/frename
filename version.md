@@ -1,3 +1,7 @@
+# 0.323
+## Fixed
+- `Ctrl+Y` no longer takes a tag off a clip's file name. It could when the clip was in use as you left it, and you then undid the move and the tag and redid both.
+
 # 0.322
 ## Fixed
 - Tags keep their place in the tag grid when you go to the next clip. A tag you added after deleting others, starred after adding others, or brought back with `Ctrl+Z` on the same clip could jump to another place.
