@@ -1009,6 +1009,37 @@ mod tests {
         ));
     }
 
+    /// #724: an `In/Out:` line typed into the comment is taken out of its text and read back as
+    /// the points: the save did what was wanted, so the recovery journal lets the entry go. A
+    /// line that did not take (a read-only comment file) keeps it.
+    #[test]
+    fn a_typed_in_out_line_that_was_saved_leaves_the_journal() {
+        let tagger = ProductionFileTagger;
+        for (name, storage) in [("typed-line-text", TEXT), ("typed-line-video", ADOBE)] {
+            let path = clip_named(name, "clip.mov");
+            let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+            wanted.set_comment("Note\nIn/Out: 00:00:00.050 – 00:00:00.100".to_string());
+            let report = tagger.save_reporting_with(&wanted, &path, storage);
+            let saved = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+            assert_eq!(points(&saved), (Some(0.05), Some(0.1)), "{name}: setup");
+            assert!(
+                crate::recovery::saved_what_was_wanted(&wanted, &saved, report.points_in_comment),
+                "{name}: the comment and the points are on disk"
+            );
+        }
+        let path = saved_clip("typed-line-held", TEXT, "Note", (Some(0.1), None));
+        let comment_file = crate::comment::comment_path(&path);
+        let _read_only = ReadOnly::flag(&[&comment_file]);
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), TEXT);
+        wanted.set_comment("Note\nIn/Out: 00:00:00.050 – 00:00:00.100".to_string());
+        let report = tagger.save_reporting_with(&wanted, &path, TEXT);
+        let saved = tagger.parse_with(&report.path, &FolderInfo::default(), TEXT);
+        assert!(
+            !crate::recovery::saved_what_was_wanted(&wanted, &saved, report.points_in_comment),
+            "a line the comment file refused is kept"
+        );
+    }
+
     /// #601: with comments in the video, a read-only comment file left over from the text-file
     /// storage still goes once the comment is in the video: kept, its old text would win over
     /// the video's when the clip is read back.

@@ -3,6 +3,11 @@
 - When the folder's tags cannot be saved (the folder is read-only, or its `.frename` file is in use), `Ctrl+Z` and `Ctrl+Y` of a starred, added, saved or deleted tag, or of Sync up, now say so and change nothing. Before, nothing was said, and a star could look changed when it was not.
 - Undoing Sync down or the lock now works in such a folder.
 
+# 0.320
+## Fixed
+- An `In/Out:` line typed into a clip's comment no longer brings up "frename closed unexpectedly … was not applied" at the next start, after it was saved.
+- When such a line cannot be saved because the file is read-only or in use, frename says so also when the clip already had in/out points.
+
 # 0.319
 ## Fixed
 - `Ctrl+Y` brings back everything you undid when you tag a clip, go on to the next one, and press `Ctrl+Z` more than once. It used to stop with "Not changed: … is no longer in the folder", and you stayed on the tagged clip.
