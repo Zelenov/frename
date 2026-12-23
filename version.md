@@ -1,6 +1,6 @@
 # 0.323
 ## Fixed
-- `Ctrl+Y` no longer takes a tag off a clip's file name. It could when the clip was in use as you left it, and you then undid the move and the tag and redid both.
+- Going on to the next clip again with `Ctrl+Y` no longer loses the tag, comment or in/out points of the clip you left. It could when that clip was in use or read-only as you first left it, and you then undid the move and the change and redid both.
 
 # 0.322
 ## Fixed

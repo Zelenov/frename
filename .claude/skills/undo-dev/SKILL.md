@@ -102,11 +102,12 @@ pub struct NavigateFileCommand {
 3. `ctx.directory.select_index(self.from_index).ok_or(UndoError::IndexOutOfRange(self.from_index))?`
 
 **`redo`:** renames to `path_after` from the name the clip has now, not from `path_before`: a save
-since the undo may have renamed it (#723). Then the same steps, with the file moved to.
+since the undo may have renamed it (#723). With nothing to rename it leaves the clip's row in the
+file list alone: that save may have written what the move's save could not (#733). Then it selects
+the file moved to.
 
-A move whose save renamed nothing (`path_before == path_after`: no tag change, or the save was
-refused) renames nothing in either direction. If the clip was saved under another name since, its
-row in the file list stays as it is (#733).
+A move whose save renamed nothing (`path_before == path_after`: no change of the name, or the save
+was refused) renames nothing in either direction.
 
 **Where to push (binary: `FolderWorkspace::apply_file_updated`):** the sketch below is the
 original shape. Today the move takes `history.mark()` when it happens (`apply_file_opened`, kept in

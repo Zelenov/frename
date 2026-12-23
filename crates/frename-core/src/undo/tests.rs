@@ -2317,6 +2317,36 @@ mod tests {
         }
     }
 
+    /// #733: the save of the move could not write the in/out points (a read-only comment file).
+    /// They were undone, redone and saved since: the redo of the move keeps them in the clip's
+    /// row, or the next save would take them off the disk.
+    #[test]
+    fn a_redone_move_keeps_the_points_saved_since() {
+        for after in ["a.mp4", "pick.a.mp4"] {
+            let (dir_path, mut directory, cmd, id) = rename_fixture("points-since", "a.mp4", after);
+            let (before, after) = (dir_path.join("a.mp4"), dir_path.join(after));
+            write(&after, "clip");
+            let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+            let mut history = History::new(50);
+            history.push(Box::new(cmd));
+            let mut ctx = UndoContext {
+                directory: &mut directory,
+                tag_list: &mut tag_list,
+            };
+            history.undo(&mut ctx).expect("undo");
+
+            std::fs::rename(&before, &after).expect("the save's rename");
+            let mut saved = FileSnapshot::parse(&after.file_name().unwrap().to_string_lossy());
+            saved.set_segment_start(Some(1.0));
+            ctx.directory.rename_file(id, &after, &saved);
+
+            history.redo(&mut ctx).expect("redo");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.file_path(), after);
+            assert_eq!(file.snapshot().segment_start(), Some(1.0), "{after:?}");
+        }
+    }
+
     /// #526: undo of a rename back to a longer name that a frame taken since would not fit is
     /// refused, changing nothing, instead of leaving the frame behind under the short name.
     #[cfg(unix)]
