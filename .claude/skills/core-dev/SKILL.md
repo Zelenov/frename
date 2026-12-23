@@ -47,9 +47,9 @@ All methods return `Result<_, Box<dyn Error + Send + Sync>>`.
 |---|---|
 | `get_stored_tags()` | Returns all stored tags ordered by `sort_order` |
 | `get_tag_color_mapping()` | Returns tag-name → color-index mapping |
-| `save_tag(tag, color)` | **Upsert** by tag id: insert or update name + sort_order + color |
+| `save_tag(tag, color)` | **Upsert** by tag id: insert at its `sort_order`, or update name + star + color in place |
 | `remove_stored_tag_by_id(uuid)` | Delete tag and its color mapping by id |
-| `update_tag_orders(&[(uuid, i64)])` | Bulk-update `sort_order` after rebalance |
+| `update_tag_orders(&[(uuid, i64)])` | Put these tags in the order of their keys (tags not given stay on their lines; no write when nothing moves): after every tag save, and when the order changes (Sync up, a reorder with the lock on) |
 
 `TagList` always calls `save_tag()` (upsert). Never call `add_stored_tag` from production code.
 
@@ -114,8 +114,9 @@ Always call via `LoggingAppStateStore::initialize()`.
 **After any mutation that changes the display set:** always call `rebuild_filtered_display_tag_ids()`.
 
 ### `display_order_unsaved`
-The grid's order is not on disk: `OrderedCollection::insert_before()` / `insert_after()` triggered a
-rebalance, or a save of the order was refused. Any successful `update_tag_orders()` clears it.
+A save of the grid's order was refused, so the file may have another one. The next
+`update_tag_orders()` that takes clears it. Undoing Sync down or the lock writes the order only when
+it changes or this is set.
 
 ---
 

@@ -286,7 +286,7 @@ pub trait StoredTagStore: Send + Sync {
         tag_id: Uuid,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
-    /// Updates sort_order for the given stored tags (e.g. after display collection rebalance). Ids not present in the store are ignored.
+    /// Puts the given stored tags in the order of their keys (after every tag save, and when the order changes). Ids not present in the store are ignored; stored tags not given keep their place.
     fn update_tag_orders(
         &mut self,
         tag_orders: &[(Uuid, i64)],

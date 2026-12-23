@@ -1219,8 +1219,8 @@ mod tests {
     }
 
     /// #728: an undo or redo of a tag-list step the folder's tag file refuses says so, changes
-    /// nothing and stays first in line. (A folder that is gone stands in for the write-protected
-    /// card.)
+    /// nothing and stays first in line. (A folder in the tag file's place stands in for the
+    /// write-protected card.)
     #[test]
     fn a_tag_step_the_tag_file_refuses_says_so_and_changes_nothing() {
         use crate::undo::{UndoError, Undoable};
@@ -1299,7 +1299,10 @@ mod tests {
                     };
                     history.undo(&mut ctx).expect("the undo is saved");
                 }
-                std::fs::remove_dir_all(&folder).expect("the folder goes");
+                let file = folder.join(".frename");
+                let kept = std::fs::read(&file).expect("the tag file");
+                std::fs::remove_file(&file).expect("remove");
+                std::fs::create_dir(&file).expect("a folder in its place");
 
                 let state = |list: &List| {
                     let tag = list
@@ -1332,7 +1335,8 @@ mod tests {
                 }
 
                 // The file can be written again: the step goes through.
-                std::fs::create_dir_all(&folder).expect("the folder is back");
+                std::fs::remove_dir(&file).expect("remove");
+                std::fs::write(&file, kept).expect("the tag file is back");
                 let mut ctx = UndoContext {
                     directory: &mut directory,
                     tag_list: &mut tag_list,

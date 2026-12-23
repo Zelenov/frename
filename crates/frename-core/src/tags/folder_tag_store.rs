@@ -568,7 +568,8 @@ impl StoredTagStore for FolderTagStore {
             starred: tag.starred(),
         };
         match ordered.iter_mut().find(|(entry, _)| entry.id == tag.id()) {
-            Some(slot) => *slot = (saved, tag.sort_order()),
+            // On its line: `update_tag_orders` is what moves tags.
+            Some((entry, _)) => *entry = saved,
             None => ordered.push((saved, tag.sort_order())),
         }
         self.write_ordered(ordered)
@@ -593,19 +594,64 @@ impl StoredTagStore for FolderTagStore {
         if tag_orders.is_empty() || self.folder.is_none() {
             return Ok(());
         }
-        let mut ordered = self.read_ordered()?;
-        for (id, new_order) in tag_orders {
-            if let Some((_, order)) = ordered.iter_mut().find(|(entry, _)| entry.id == *id) {
-                *order = *new_order;
-            }
+        let entries = self.read_entries()?;
+        // The keys only say which tag comes before which: they are the caller's, not this file's
+        // line numbers (#730). Equal keys keep the order they were given in.
+        let mut wanted: Vec<(Uuid, i64)> = tag_orders.to_vec();
+        wanted.sort_by_key(|(_, order)| *order);
+        let place = |entry: &TagEntry| wanted.iter().position(|(id, _)| *id == entry.id);
+        // The tags go into the lines they hold between them, so a tag the caller does not know
+        // (added by another window or by hand) stays on its line.
+        let lines: Vec<usize> = (0..entries.len())
+            .filter(|line| place(&entries[*line]).is_some())
+            .collect();
+        let mut from = lines.clone();
+        from.sort_by_key(|line| place(&entries[*line]));
+        // A tag saved on its own often is in its place already: one write is enough.
+        if from == lines {
+            return Ok(());
         }
-        self.write_ordered(ordered)
+        let mut ordered = entries.clone();
+        for (line, from) in lines.into_iter().zip(from) {
+            ordered[line] = entries[from].clone();
+        }
+        self.write_entries(&ordered)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #730: a new order of the tags loses no line of the file, also when a hand edit left two
+    /// tags with one id.
+    #[test]
+    fn a_new_order_keeps_every_line() {
+        let folder = crate::test_support::fresh_dir("order-lines");
+        let mut store = FolderTagStore::for_folder(&folder);
+        let (a, b, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let entry = |id: Uuid, name: &str| TagEntry {
+            id,
+            name: name.to_string(),
+            color: Some(1),
+            starred: false,
+        };
+        let lines = [
+            entry(a, "a"),
+            entry(other, "other"),
+            entry(a, "a again"),
+            entry(b, "b"),
+        ];
+        store.write_entries(&lines).expect("write");
+        store.update_tag_orders(&[(a, 2), (b, 1)]).expect("order");
+        let names: Vec<String> = store
+            .read_entries()
+            .expect("read")
+            .into_iter()
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["b", "other", "a", "a again"]);
+    }
 
     /// #623: a folder that cannot take a tag file (a write-protected card) still shows the
     /// built-in tags instead of none. A folder that is not there stands in for it here: the read

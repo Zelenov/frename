@@ -1,6 +1,6 @@
 # 0.322
 ## Fixed
-- Tags keep their place in the tag grid when you go to the next clip. A tag you added after deleting others, starred after adding others, or brought back with `Ctrl+Z` could jump to another place.
+- Tags keep their place in the tag grid when you go to the next clip. A tag you added after deleting others, starred after adding others, or brought back with `Ctrl+Z` on the same clip could jump to another place.
 
 # 0.321
 ## Fixed
