@@ -9098,6 +9098,10 @@ mod tests {
             ))),
             "another error does not say a file is in use"
         );
+        assert!(
+            told(frename_core::UndoError::TagsNotSaved("read-only".into())),
+            "a tag step the tag file refused"
+        );
     }
 
     /// #612: an undo or redo step whose file was renamed or deleted outside frename says so.

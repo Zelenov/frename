@@ -1163,7 +1163,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         if let Some(tag) = self.tags_by_id.get_mut(&id) {
             tag.set_starred(true);
         }
-        self.save_tag(id)?;
+        if let Err(e) = self.save_tag(id) {
+            // Not on disk, so not in the list either: a second try is not taken for done.
+            if let Some(tag) = self.tags_by_id.get_mut(&id) {
+                tag.set_starred(false);
+            }
+            return Err(e);
+        }
         self.rebuild_filtered_display_tag_ids();
         Ok(())
     }
@@ -1196,7 +1202,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         if let Some(tag) = self.tags_by_id.get_mut(&id) {
             tag.set_starred(false);
         }
-        self.save_tag(id)?;
+        if let Err(e) = self.save_tag(id) {
+            // Not on disk, so not in the list either: a second try is not taken for done.
+            if let Some(tag) = self.tags_by_id.get_mut(&id) {
+                tag.set_starred(true);
+            }
+            return Err(e);
+        }
         self.rebuild_filtered_display_tag_ids();
         Ok(())
     }

@@ -21,7 +21,7 @@ where
         } else {
             ctx.tag_list.unstar_tag(self.tag_id)
         };
-        result.map_err(|_| UndoError::TagNotFound(self.tag_id))
+        result.map_err(|e| UndoError::tag_step(self.tag_id, e))
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
@@ -30,6 +30,6 @@ where
         } else {
             ctx.tag_list.star_tag(self.tag_id)
         };
-        result.map_err(|_| UndoError::TagNotFound(self.tag_id))
+        result.map_err(|e| UndoError::tag_step(self.tag_id, e))
     }
 }

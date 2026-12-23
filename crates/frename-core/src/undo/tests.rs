@@ -16,7 +16,10 @@ mod tests {
         SetMarkerNameCommand, SetMarkerSpanCommand, SetMarkerTextCommand, SetSegmentCommand,
         StarTagCommand, SyncTagOrderCommand, ToggleTagCommand, UndoContext,
     };
-    use crate::{Directory, File, FileId, FileSnapshot, Marker, MarkerColor, StoredTag, TagList};
+    use crate::{
+        Directory, File, FileId, FileSnapshot, FolderTagStore, Marker, MarkerColor, StoredTag,
+        TagList,
+    };
     use uuid::Uuid;
 
     // --- helpers ---
@@ -1212,6 +1215,74 @@ mod tests {
             history.redo(&mut ctx).unwrap();
         }
         assert!(tag_list.get_tag(id).unwrap().is_starred());
+    }
+
+    /// #728: an undo of a tag-list step the folder's tag file refuses says so, changes nothing
+    /// and stays first in line. (A folder that is gone stands in for the write-protected card.)
+    #[test]
+    fn a_tag_step_the_tag_file_refuses_says_so_and_changes_nothing() {
+        use crate::undo::{UndoError, Undoable};
+        type Step = Box<dyn Undoable<FakeAppStorage, FolderTagStore>>;
+        fn step(name: &str, list: &mut TagList<FolderTagStore>) -> Step {
+            let tag_id = list.tag_id_by_name("pick").expect("a built-in tag");
+            let (tag_name, color_index) = ("pick".to_string(), 1);
+            match name {
+                "star" => Box::new(StarTagCommand {
+                    tag_id,
+                    was_starred: false,
+                }),
+                "save" => Box::new(SaveTagCommand {
+                    tag_id,
+                    color_index,
+                }),
+                "create" => Box::new(CreateTagCommand {
+                    tag_id,
+                    tag_name,
+                    color_index,
+                }),
+                _ => {
+                    list.remove_stored_tag_by_id(tag_id).expect("delete");
+                    Box::new(DeleteTagCommand {
+                        tag_id,
+                        tag_name,
+                        color_index,
+                        was_stored: true,
+                        was_starred: true,
+                        was_checked: false,
+                        sort_order: 1,
+                        selected_order: 1,
+                    })
+                }
+            }
+        }
+        for name in ["star", "save", "create", "delete"] {
+            let folder = crate::test_support::fresh_dir(&format!("undo-refused-{name}"));
+            let store = FolderTagStore::for_folder(&folder);
+            let mut tag_list = TagList::new(store, FileSnapshot::parse("clip.mp4"));
+            let mut history = History::new(50);
+            history.push(step(name, &mut tag_list));
+            std::fs::remove_dir_all(&folder).expect("the folder goes");
+
+            let state = |list: &TagList<FolderTagStore>| {
+                list.tag_id_by_name("pick")
+                    .and_then(|id| list.get_tag(id))
+                    .map(|t| (t.is_stored(), t.is_starred()))
+            };
+            let before = state(&tag_list);
+            let mut directory = empty_directory();
+            for _ in 0..2 {
+                let mut ctx = UndoContext {
+                    directory: &mut directory,
+                    tag_list: &mut tag_list,
+                };
+                let result = history.undo(&mut ctx);
+                assert!(
+                    matches!(result, Err(UndoError::TagsNotSaved(_))),
+                    "{name}: {result:?}"
+                );
+                assert_eq!(state(&tag_list), before, "{name}: nothing changed");
+            }
+        }
     }
 
     #[test]

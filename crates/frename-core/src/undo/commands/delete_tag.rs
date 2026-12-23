@@ -36,7 +36,7 @@ where
                 self.sort_order,
                 self.selected_order,
             )
-            .map_err(|_| UndoError::TagNotFound(self.tag_id))
+            .map_err(|e| UndoError::tag_step(self.tag_id, e))
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
@@ -51,6 +51,6 @@ where
         }
         ctx.tag_list
             .remove_stored_tag_by_id(self.tag_id)
-            .map_err(|_| UndoError::TagNotFound(self.tag_id))
+            .map_err(|e| UndoError::tag_step(self.tag_id, e))
     }
 }
