@@ -106,16 +106,16 @@ Always call via `LoggingAppStateStore::initialize()`.
 | `set_filter(query)` | Rebuilds `filtered_display_tag_ids` |
 | `toggle_by_id(id)` | Flips `tag.checked` in `tags_by_id` |
 | `create_new_tag(name)` | Inserts at front of both ordered collections; rebuilds filter |
-| `save_tag(id)` | Calls `store.save_tag()`; sets `tag.stored=true`, assigns random color if new; if `display_tags_rebalanced`, also calls `store.update_tag_orders()` |
+| `save_tag(id)` | Calls `store.save_tag()`; sets `tag.stored=true`, assigns random color if new; then saves the whole order with `store.update_tag_orders()` (the tag file renumbers its tags on every write, so one tag's key is not its place there) |
 | `remove_stored_tag_by_id(id)` | Removes from store + both collections + map; rebuilds filter |
 | `reorder_tag_to_index(moved_id, index)` | Moves in `selected_tag_ids` only (file name panel order) |
 | `file_snapshot()` | Builds `FileSnapshot` from checked tags in `selected_tag_ids` order |
 
 **After any mutation that changes the display set:** always call `rebuild_filtered_display_tag_ids()`.
 
-### `display_tags_rebalanced`
-Set to `true` when `OrderedCollection::insert_before()` triggers a rebalance.
-Cleared in `save_tag()` after calling `update_tag_orders()`. Signals that all stored tag sort_orders must be re-persisted.
+### `display_order_unsaved`
+The grid's order is not on disk: `OrderedCollection::insert_before()` / `insert_after()` triggered a
+rebalance, or a save of the order was refused. Any successful `update_tag_orders()` clears it.
 
 ---
 

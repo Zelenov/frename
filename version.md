@@ -1,3 +1,7 @@
+# 0.322
+## Fixed
+- Tags keep their place in the tag grid when you go to the next clip. A tag you added after deleting others, starred after adding others, or brought back with `Ctrl+Z` could jump to another place.
+
 # 0.321
 ## Fixed
 - When the folder's tags cannot be saved (the folder is read-only, or its `.frename` file is in use), `Ctrl+Z` and `Ctrl+Y` of a starred, added, saved or deleted tag, or of Sync up, now say so and change nothing. Before, nothing was said, and a star could look changed when it was not.

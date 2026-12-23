@@ -65,7 +65,7 @@ pub struct TagList<S> {
     /// Case-insensitive filter: only tags whose text contains this string are shown.
     filter_query: String,
     /// The order in `display_tag_ids` is not on disk: an insert moved the keys of other tags, or a
-    /// save of the order was refused. The next save of the order clears it.
+    /// save of the order was refused. A successful save of the order clears it.
     display_order_unsaved: bool,
     /// Counter for assigning sequential tag colors (cycles through palette). Avoids timer-resolution bias.
     color_counter: u8,
@@ -470,7 +470,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             tag.set_stored(true);
             tag.set_color_index(color_index);
         }
-        self.save_unsaved_order();
+        self.save_order_after_tag();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -777,6 +777,9 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.tags_by_id.insert(tag_id, tag);
         self.display_tag_ids.insert(tag_id, (), sort_order);
         self.selected_tag_ids.insert(tag_id, (), selected_order);
+        if was_stored {
+            self.save_order_after_tag();
+        }
         self.rebuild_filtered_display_tag_ids();
         self.update_is_selected_match_display_order();
         Ok(())
@@ -888,7 +891,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             t.set_stored(true);
             t.set_color_index(color_index);
         }
-        self.save_unsaved_order();
+        self.save_order_after_tag();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -1124,13 +1127,11 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         saved
     }
 
-    /// Save the grid's order when it is not on disk. Called after a tag was saved: a refused write
-    /// here does not undo that. It is tried again with the next save on this list (until another
-    /// clip opens).
-    fn save_unsaved_order(&mut self) {
-        if !self.display_order_unsaved {
-            return;
-        }
+    /// Save the grid's order after a tag was saved. The tag file numbers its tags anew on every
+    /// write, so the key the tag was saved with says nothing of its place there (#730). A refused
+    /// write here does not undo the tag's save. It is tried again with the next save on this list
+    /// (until another clip opens).
+    fn save_order_after_tag(&mut self) {
         if let Err(e) = self.persist_display_order() {
             log::error!("tag order not saved: {e}");
         }
@@ -2000,6 +2001,71 @@ mod tests {
             self.orders_saved.fetch_add(1, SeqCst);
             self.inner.update_tag_orders(tag_orders)
         }
+    }
+
+    /// A list on a real tag file (the built-in tags), and the names in the file's order.
+    fn list_on_file(name: &str) -> (TagList<crate::FolderTagStore>, impl Fn() -> Vec<String>) {
+        let folder = crate::test_support::fresh_dir(name);
+        let store = crate::FolderTagStore::for_folder(&folder);
+        let list = TagList::new(store.clone(), FileSnapshot::parse("clip.mp4"));
+        let in_file = move || {
+            let tags = store.get_stored_tags().expect("tags");
+            tags.iter().map(|t| t.value().to_string()).collect()
+        };
+        (list, in_file)
+    }
+
+    fn add_tag(list: &mut TagList<crate::FolderTagStore>, name: &str) {
+        assert!(list.create_new_tag(name.to_string()).is_some());
+        let id = list.tag_id_by_name(name).expect("new tag");
+        list.save_tag(id).expect("save");
+    }
+
+    fn delete_tag(list: &mut TagList<crate::FolderTagStore>, name: &str) {
+        let id = list.tag_id_by_name(name).expect("tag");
+        list.remove_stored_tag_by_id(id).expect("delete");
+    }
+
+    /// #730: starring a tag leaves it where it is in the tag file, also after tags were added.
+    #[test]
+    fn a_star_does_not_move_the_tag_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-star");
+        for name in ["one", "two", "three"] {
+            add_tag(&mut list, name);
+        }
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+        let last = list.display_tag_names_ordered().pop().expect("a tag");
+        let id = list.tag_id_by_name(&last).expect("tag");
+        list.star_tag(id).expect("star");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+    }
+
+    /// #730: a tag added after others were deleted is first in the tag file, as in the list.
+    #[test]
+    fn a_tag_added_after_deletes_has_its_place_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-add");
+        for name in ["pick", "skip", "review"] {
+            delete_tag(&mut list, name);
+        }
+        add_tag(&mut list, "one");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
+    }
+
+    /// #730: a deleted tag that comes back has its old place in the tag file, as in the list.
+    #[test]
+    fn a_deleted_tag_comes_back_in_its_place_in_the_file() {
+        let (mut list, in_file) = list_on_file("order-restore");
+        for name in ["one", "two", "three"] {
+            add_tag(&mut list, name);
+        }
+        let last = list.display_tag_names_ordered().pop().expect("a tag");
+        let id = list.tag_id_by_name(&last).expect("tag");
+        let (name, color, stored, starred, checked, order, selected) =
+            list.capture_delete_data(id).expect("the tag");
+        delete_tag(&mut list, &last);
+        list.restore_deleted_tag(id, &name, color, stored, starred, checked, order, selected)
+            .expect("restore");
+        assert_eq!(in_file(), list.display_tag_names_ordered());
     }
 
     /// #728: a tag that was written is saved, also when the other tags' order right after is
