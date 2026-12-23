@@ -9153,6 +9153,63 @@ mod tests {
         );
     }
 
+    /// #723: tag a clip and go on, then Ctrl+Z twice and Ctrl+Y twice: the redo of the tag saves the
+    /// open clip under its tagged name, and the redo of the move still goes on to the next clip.
+    #[test]
+    fn a_tag_and_a_move_undone_together_are_both_redone() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let (file_0, file_1) = (file_id_at(&workspace, 0), file_id_at(&workspace, 1));
+        let path_of = |w: &FolderWorkspace| {
+            w.directory()
+                .and_then(|d| d.file_by_id(file_0))
+                .map(|f| f.file_path().to_path_buf())
+                .expect("file_0")
+        };
+        // The runtime's part of a step: the clip opens (or is saved, when it is open already)
+        // and the video lets go. The test backend renames in memory only, undo and redo on
+        // disk: a save's rename is made on disk here.
+        let settle = |workspace: &mut FolderWorkspace| {
+            flush_file_opened(workspace);
+            let before = path_of(workspace);
+            unload(workspace);
+            let after = path_of(workspace);
+            if before != after && !after.exists() {
+                std::fs::rename(&before, &after).expect("the save's rename");
+            }
+        };
+        let original = path_of(&workspace);
+        std::fs::write(&original, []).expect("the clip on disk");
+
+        pick_tag(&mut workspace);
+        let _ = workspace.update(Message::Folder(folder::Message::NextFile));
+        settle(&mut workspace);
+        let tagged = path_of(&workspace);
+        assert_ne!(tagged, original, "setup: saved with its tag");
+
+        let _ = workspace.update(Message::Undo);
+        settle(&mut workspace);
+        assert_eq!(path_of(&workspace), original, "the move is undone");
+        let _ = workspace.update(Message::Undo);
+        settle(&mut workspace);
+        assert!(!workspace.history.can_undo(), "the tag is undone");
+
+        let _ = workspace.update(Message::Redo);
+        settle(&mut workspace);
+        assert_eq!(path_of(&workspace), tagged, "the redone tag is saved");
+        let _ = workspace.update(Message::Redo);
+        settle(&mut workspace);
+        assert!(!workspace.history.can_redo(), "the move is redone");
+        assert!(tagged.exists());
+        let open = workspace.file_workspace().file().map(|f| f.id());
+        assert_eq!(open, Some(file_1), "on the next clip again");
+    }
+
     /// The player as the app drives it: `Unload`, the video's own teardown, then `Unloaded`.
     fn unload_for_real(workspace: &mut FolderWorkspace) {
         let _ = workspace.update(Message::MediaViewer(media_viewer::Message::Unload));
