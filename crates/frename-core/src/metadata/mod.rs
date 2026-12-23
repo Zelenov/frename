@@ -397,9 +397,15 @@ pub(crate) fn xmp_comment(path: &Path) -> String {
 
 /// The comment as it is stored: the snapshot's comment, with the in/out line as the last line
 /// of the editor's part (see [`in_out_line`]) unless the points are kept in the XMP marker
-/// (`in_out_in_xmp`).
+/// (`in_out_in_xmp`), or the editor typed a line of their own: that one holds the points then,
+/// wherever it stands (#734).
 pub(crate) fn stored_comment(snapshot: &FileSnapshot, in_out_in_xmp: bool) -> String {
-    if in_out_in_xmp {
+    let typed = || {
+        !in_out_line::split_in_out_line(snapshot.comment())
+            .1
+            .is_empty()
+    };
+    if in_out_in_xmp || typed() {
         snapshot.comment().to_string()
     } else {
         in_out_line::with_in_out_line(snapshot.comment(), snapshot.segment())

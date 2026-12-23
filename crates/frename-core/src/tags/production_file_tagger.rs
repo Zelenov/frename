@@ -1040,6 +1040,28 @@ mod tests {
         );
     }
 
+    /// #734: an `In/Out:` line typed below an AI block of the old form (closed by its
+    /// `— model, date —` line) replaces the points that were set, like one typed above it.
+    #[test]
+    fn a_line_typed_below_an_old_ai_block_replaces_the_set_points() {
+        let tagger = ProductionFileTagger;
+        let old_block = "Mine\n\nAI: A walk.\n— Haiku, 2026-01-02 —";
+        for (name, storage) in [("line-below-text", TEXT), ("line-below-video", ADOBE)] {
+            let path = saved_clip(name, storage, old_block, (Some(0.1), None));
+            let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+            assert_eq!(points(&wanted), (Some(0.1), None), "{name}: setup");
+            wanted.set_comment(format!("{old_block}\nIn/Out: 00:00:00.050 – 00:00:00.150"));
+            let report = tagger.save_reporting_with(&wanted, &path, storage);
+            let saved = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+            assert_eq!(points(&saved), (Some(0.05), Some(0.15)), "{name}");
+            assert_eq!(saved.comment(), old_block, "{name}: the line is taken out");
+            assert!(
+                crate::recovery::saved_what_was_wanted(&wanted, &saved, report.points_in_comment),
+                "{name}: nothing to tell"
+            );
+        }
+    }
+
     /// #601: with comments in the video, a read-only comment file left over from the text-file
     /// storage still goes once the comment is in the video: kept, its old text would win over
     /// the video's when the clip is read back.

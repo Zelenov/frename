@@ -1,3 +1,7 @@
+# 0.324
+## Fixed
+- An `In/Out:` line you type below an older AI description in a clip's comment now sets the in/out points. It was dropped, with a note that the file could not be written.
+
 # 0.322
 ## Fixed
 - Tags keep their place in the tag grid when you go to the next clip. A tag you added after deleting others, starred after adding others, or brought back with `Ctrl+Z` on the same clip could jump to another place.
