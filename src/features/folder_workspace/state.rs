@@ -9202,8 +9202,10 @@ mod tests {
         let _ = workspace.update(Message::Redo);
         settle(&mut workspace);
         assert_eq!(path_of(&workspace), tagged, "the redone tag is saved");
+        // The redo of a move waits for the open video first (#602).
         let _ = workspace.update(Message::Redo);
-        settle(&mut workspace);
+        unload(&mut workspace);
+        flush_file_opened(&mut workspace);
         assert!(!workspace.history.can_redo(), "the move is redone");
         assert!(tagged.exists());
         let open = workspace.file_workspace().file().map(|f| f.id());
