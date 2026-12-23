@@ -2318,8 +2318,8 @@ mod tests {
     }
 
     /// #733: the save of the move could not write the in/out points (a read-only comment file).
-    /// They were undone, redone and saved since: the redo of the move keeps them in the clip's
-    /// row, or the next save would take them off the disk.
+    /// They were undone, redone and saved since: the redo of the move, and its undo after that,
+    /// keep them in the clip's row, or the next save would take them off the disk.
     #[test]
     fn a_redone_move_keeps_the_points_saved_since() {
         for after in ["a.mp4", "pick.a.mp4"] {
@@ -2344,6 +2344,11 @@ mod tests {
             let file = ctx.directory.file_by_id(id).expect("in the list");
             assert_eq!(file.file_path(), after);
             assert_eq!(file.snapshot().segment_start(), Some(1.0), "{after:?}");
+            if before == after {
+                history.undo(&mut ctx).expect("undo again");
+                let file = ctx.directory.file_by_id(id).expect("in the list");
+                assert_eq!(file.snapshot().segment_start(), Some(1.0), "undone again");
+            }
         }
     }
 

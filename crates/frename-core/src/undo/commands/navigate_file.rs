@@ -4,7 +4,7 @@ use super::super::traits::Undoable;
 use super::super::{UndoContext, UndoError};
 use crate::db::{AppStateStore, StoredTagStore};
 use crate::tags::{sidecar_name_too_long, target_name_taken};
-use crate::{Directory, FileId, FileSnapshot};
+use crate::{FileId, FileSnapshot};
 
 /// Records a file navigation (next / previous / indexed) together with its deferred save.
 /// One Ctrl+Z reverses both the rename on disk and the file selection change. When the save
@@ -57,17 +57,8 @@ where
             }
             rename_with_sidecars(&self.path_after, &self.path_before)?;
         }
-        // The save renamed nothing, but the clip was renamed since: by the redo of its tag, after a
-        // move whose save was refused. Its row is right as it is (#733).
-        let renamed_since = !self.renamed()
-            && ctx
-                .directory
-                .file_by_id(self.file_id)
-                .is_some_and(|file| file.file_path() != self.path_before);
-        if !renamed_since {
-            ctx.directory
-                .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
-        }
+        ctx.directory
+            .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
         ctx.directory
             .select_by_id(self.file_id)
             .ok_or(UndoError::FileNotFound(self.path_before.clone()))?;
@@ -77,14 +68,10 @@ where
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
         // From the name the clip has now, not `path_before`: the undo left its edits unsaved, and
         // a save since then (the redo of a tag, a file action) may have renamed it already (#723).
-        let from = ctx
-            .directory
-            .file_by_id(self.file_id)
-            .map_or(self.path_before.as_path(), |file| file.file_path())
-            .to_path_buf();
-        // With nothing to rename the clip's row stays as it is: a save since the undo may have
-        // written what the save of the move could not (a tag, a comment, in/out points), which
-        // `snapshot_after` does not know (#733).
+        let (from, row) = ctx.directory.file_by_id(self.file_id).map_or_else(
+            || (self.path_before.clone(), self.snapshot_before.clone()),
+            |file| (file.file_path().to_path_buf(), file.snapshot().clone()),
+        );
         if self.renamed() && from != self.path_after {
             if !from.exists() {
                 return Err(UndoError::FileNotFound(from));
@@ -92,6 +79,17 @@ where
             rename_with_sidecars(&from, &self.path_after)?;
             ctx.directory
                 .rename_file(self.file_id, &self.path_after, &self.snapshot_after);
+        } else {
+            // Nothing to rename: the clip's row stays as it is. A save since the undo may have
+            // written what the save of the move could not (a tag, a comment, in/out points), which
+            // the recorded snapshots do not know (#733). A move that renames nothing takes the
+            // clip as it is now, so its next undo leaves it alone too.
+            if !self.renamed() {
+                self.path_before = from.clone();
+                self.path_after = from;
+                self.snapshot_before = row.clone();
+            }
+            self.snapshot_after = row;
         }
         ctx.directory
             .select_by_id(self.to_file_id)

@@ -1,6 +1,6 @@
 # 0.323
 ## Fixed
-- Going on to the next clip again with `Ctrl+Y` no longer loses the tag, comment or in/out points of the clip you left. It could when that clip was in use or read-only as you first left it, and you then undid the move and the change and redid both.
+- Undoing and redoing the step to the next clip no longer loses the tag, comment or in/out points of the clip you left. This happened when the clip was read-only or open in another app the first time you left it, and you then went back past the change with `Ctrl+Z` and forward again with `Ctrl+Y`.
 
 # 0.322
 ## Fixed
