@@ -63,7 +63,8 @@ impl FolderWorkspace {
     /// Say why an undo or redo step did not happen, when the user can do something about it:
     /// a turn of a file that is read-only or open in another app, a rename the system refused
     /// (the file is in use or read-only), or a rename that would replace another file or leave a
-    /// sidecar behind under a name that is too long, or a step whose file is gone.
+    /// sidecar behind under a name that is too long, a step whose file is gone, or one the folder's
+    /// tag file could not take.
     pub(super) fn undo_failed_notice(error: &UndoError) -> Task<Message> {
         match error {
             UndoError::Rotation(_, error) => Self::notice(&not_rotated(error)),
@@ -79,6 +80,8 @@ impl FolderWorkspace {
             // read-only (#602). Other I/O errors (a database, a lost drive) say nothing of a file
             // in use, so they stay in the log.
             UndoError::Io(e) if refused_by_the_system(e) => Self::notice(&fl!("undo-file-in-use")),
+            // The folder's tag file refused the step (#728).
+            UndoError::TagsNotSaved(_) => Self::long_notice(fl!("undo-tags-not-saved")),
             _ => Task::none(),
         }
     }

@@ -679,6 +679,7 @@ rotate-failed = Not rotated: { $reason }
 undo-name-taken = Not changed: another file is already named { $name }
 undo-name-too-long = Not changed: the names of the clip's saved frames, subtitles or transcript would be too long
 undo-file-in-use = Not changed: the file is read-only or in use
+undo-tags-not-saved = Not changed: the folder is read-only or its .frename file is in use
 undo-file-gone = Not changed: { $name } is no longer in the folder
 undo-back-on-clip = Back on this clip (undid the move). Ctrl+Z again undoes its last change.
 redo-on-clip = On this clip again (redid the move).

@@ -9,6 +9,7 @@ mod tests {
     use std::time::SystemTime;
 
     use crate::db::fake_app_storage::FakeAppStorage;
+    use crate::db::StoredTagStore;
     use crate::undo::{
         AddMarkerCommand, CheckTagsCommand, CreateTagCommand, DeleteMarkerCommand,
         DeleteTagCommand, History, NavigateFileCommand, PasteTagsCommand, RenameFileCommand,
@@ -16,7 +17,10 @@ mod tests {
         SetMarkerNameCommand, SetMarkerSpanCommand, SetMarkerTextCommand, SetSegmentCommand,
         StarTagCommand, SyncTagOrderCommand, ToggleTagCommand, UndoContext,
     };
-    use crate::{Directory, File, FileId, FileSnapshot, Marker, MarkerColor, StoredTag, TagList};
+    use crate::{
+        Directory, File, FileId, FileSnapshot, FolderTagStore, Marker, MarkerColor, StoredTag,
+        TagList,
+    };
     use uuid::Uuid;
 
     // --- helpers ---
@@ -1212,6 +1216,202 @@ mod tests {
             history.redo(&mut ctx).unwrap();
         }
         assert!(tag_list.get_tag(id).unwrap().is_starred());
+    }
+
+    /// #728: an undo or redo of a tag-list step the folder's tag file refuses says so, changes
+    /// nothing and stays first in line. (A folder that is gone stands in for the write-protected
+    /// card.)
+    #[test]
+    fn a_tag_step_the_tag_file_refuses_says_so_and_changes_nothing() {
+        use crate::undo::{UndoError, Undoable};
+        type List = TagList<FolderTagStore>;
+        type Step = Box<dyn Undoable<FakeAppStorage, FolderTagStore>>;
+        let tag_name = || "extra".to_string();
+        // Each makes its change on the list, whose folder and name have the tag "extra".
+        let star = |list: &mut List| -> Step {
+            let tag_id = list.tag_id_by_name("extra").expect("extra");
+            list.star_tag(tag_id).expect("star");
+            Box::new(StarTagCommand {
+                tag_id,
+                was_starred: false,
+            })
+        };
+        let save = |list: &mut List| -> Step {
+            Box::new(SaveTagCommand {
+                tag_id: list.tag_id_by_name("extra").expect("extra"),
+                color_index: 1,
+            })
+        };
+        let create = |list: &mut List| -> Step {
+            Box::new(CreateTagCommand {
+                tag_id: list.tag_id_by_name("extra").expect("extra"),
+                tag_name: tag_name(),
+                color_index: 1,
+            })
+        };
+        let delete = |list: &mut List| -> Step {
+            let tag_id = list.tag_id_by_name("extra").expect("extra");
+            list.remove_stored_tag_by_id(tag_id).expect("delete");
+            Box::new(DeleteTagCommand {
+                tag_id,
+                tag_name: tag_name(),
+                color_index: 1,
+                was_stored: true,
+                was_starred: false,
+                was_checked: true,
+                sort_order: 1,
+                selected_order: 1,
+            })
+        };
+        let sync = |list: &mut List| -> Step {
+            let extra = list.tag_id_by_name("extra").expect("extra");
+            list.set_sync_locked(false);
+            list.reorder_tag_to_index(extra, 1);
+            let before = list.order_state();
+            list.sync_selected_to_display().expect("sync up");
+            list.set_sync_locked(true);
+            let after = list.order_state();
+            assert!(!before.same_as(&after), "setup: the order changes");
+            Box::new(SyncTagOrderCommand { before, after })
+        };
+        type Make<'a> = &'a dyn Fn(&mut List) -> Step;
+        let steps: [(&str, Make); 5] = [
+            ("star", &star),
+            ("save", &save),
+            ("create", &create),
+            ("delete", &delete),
+            ("sync", &sync),
+        ];
+        for (name, make) in steps {
+            for redo in [false, true] {
+                let folder = crate::test_support::fresh_dir(&format!("undo-refused-{name}-{redo}"));
+                let store = FolderTagStore::for_folder(&folder);
+                let mut tag_list = TagList::new(store, FileSnapshot::parse("extra.pick.clip.mp4"));
+                let extra = tag_list.tag_id_by_name("extra").expect("from the name");
+                tag_list.save_tag(extra).expect("save");
+                let mut history = History::new(50);
+                history.push(make(&mut tag_list));
+                let mut directory = empty_directory();
+                if redo {
+                    let mut ctx = UndoContext {
+                        directory: &mut directory,
+                        tag_list: &mut tag_list,
+                    };
+                    history.undo(&mut ctx).expect("the undo is saved");
+                }
+                std::fs::remove_dir_all(&folder).expect("the folder goes");
+
+                let state = |list: &List| {
+                    let tag = list
+                        .tag_id_by_name("extra")
+                        .and_then(|id| list.get_tag(id))
+                        .map(|t| (t.is_stored(), t.is_starred(), t.is_checked()));
+                    let grid: Vec<_> = list.filtered_display_tag_ids().to_vec();
+                    let order = list.order_state();
+                    (tag, grid, order)
+                };
+                let (tag, grid, order) = state(&tag_list);
+                for _ in 0..2 {
+                    let mut ctx = UndoContext {
+                        directory: &mut directory,
+                        tag_list: &mut tag_list,
+                    };
+                    let result = if redo {
+                        history.redo(&mut ctx)
+                    } else {
+                        history.undo(&mut ctx)
+                    };
+                    let what = format!("{name}, redo {redo}");
+                    assert!(
+                        matches!(result, Err(UndoError::TagsNotSaved(_))),
+                        "{what}: {result:?}"
+                    );
+                    let now = state(&tag_list);
+                    assert_eq!((now.0, now.1), (tag, grid.clone()), "{what}");
+                    assert!(now.2.same_as(&order), "{what}: the order and the lock");
+                }
+
+                // The file can be written again: the step goes through.
+                std::fs::create_dir_all(&folder).expect("the folder is back");
+                let mut ctx = UndoContext {
+                    directory: &mut directory,
+                    tag_list: &mut tag_list,
+                };
+                let result = if redo {
+                    history.redo(&mut ctx)
+                } else {
+                    history.undo(&mut ctx)
+                };
+                assert!(result.is_ok(), "{name}, redo {redo}: {result:?}");
+            }
+        }
+    }
+
+    /// #728: the lock is not in the tag file, so its undo and redo need no write and go through
+    /// where the file cannot be written.
+    #[test]
+    fn the_lock_is_undone_where_the_tag_file_cannot_be_written() {
+        let folder = crate::test_support::fresh_dir("undo-lock-refused");
+        let store = FolderTagStore::for_folder(&folder);
+        let mut tag_list = TagList::new(store, FileSnapshot::parse("pick.clip.mp4"));
+        tag_list.set_sync_locked(true);
+        let before = tag_list.order_state();
+        tag_list.set_sync_locked(false);
+        let after = tag_list.order_state();
+        let mut history = History::new(50);
+        history.push(Box::new(SyncTagOrderCommand { before, after }));
+        std::fs::remove_dir_all(&folder).expect("the folder goes");
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("undo");
+        assert!(ctx.tag_list.sync_locked());
+        history.redo(&mut ctx).expect("redo");
+        assert!(!ctx.tag_list.sync_locked());
+    }
+
+    /// #728: the undo of a reorder moves the list even when the tag file refuses it (#640). The
+    /// next undo that saves the order writes it, also when it changes only the lock.
+    #[test]
+    fn an_order_the_tag_file_refused_is_written_by_the_next_undo() {
+        let folder = crate::test_support::fresh_dir("undo-order-late");
+        let store = FolderTagStore::for_folder(&folder);
+        let in_file = |store: &FolderTagStore| -> Vec<String> {
+            let tags = store.get_stored_tags().expect("tags");
+            let names = tags.iter().map(|t| t.value().to_string());
+            names.filter(|n| n == "pick" || n == "skip").collect()
+        };
+        assert_eq!(in_file(&store), ["pick", "skip"]);
+        let mut tag_list = TagList::new(store.clone(), FileSnapshot::parse("pick.skip.clip.mp4"));
+        let mut history = History::new(50);
+        tag_list.set_sync_locked(false);
+        let before = tag_list.order_state();
+        tag_list.set_sync_locked(true);
+        let after = tag_list.order_state();
+        history.push(Box::new(SyncTagOrderCommand { before, after }));
+        let skip = tag_list.tag_id_by_name("skip").expect("skip");
+        assert!(tag_list.reorder_tag_to_index(skip, 0));
+        let step = ReorderTagCommand::new(&tag_list, skip, 1, 0);
+        history.push(Box::new(step));
+        assert_eq!(in_file(&store), ["skip", "pick"], "setup: saved");
+
+        let file = folder.join(".frename");
+        let kept = std::fs::read(&file).expect("the tag file");
+        std::fs::remove_file(&file).expect("remove");
+        std::fs::create_dir(&file).expect("a folder cannot be written as a file");
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the list moves");
+        std::fs::remove_dir(&file).expect("remove");
+        std::fs::write(&file, kept).expect("the file is free again");
+
+        history.undo(&mut ctx).expect("the lock");
+        assert_eq!(in_file(&store), ["pick", "skip"]);
     }
 
     #[test]
