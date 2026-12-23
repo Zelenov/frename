@@ -64,8 +64,9 @@ pub struct TagList<S> {
     selected_tag_ids: OrderedCollection<TagId, ()>,
     /// Case-insensitive filter: only tags whose text contains this string are shown.
     filter_query: String,
-    /// True when display_tag_ids was rebalanced (insert_before caused order respread). Cleared after persisting all tag orders in save_tag.
-    display_tags_rebalanced: bool,
+    /// The order in `display_tag_ids` is not on disk: an insert moved the keys of other tags, or a
+    /// save of the order was refused. The next save of the order clears it.
+    display_order_unsaved: bool,
     /// Counter for assigning sequential tag colors (cycles through palette). Avoids timer-resolution bias.
     color_counter: u8,
     /// Name without extension (from snapshot at construction).
@@ -254,7 +255,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             .filter_map(|n| value_to_id.get(n.as_str()))
             .copied()
             .collect();
-        let mut display_tags_rebalanced = false;
+        let mut display_order_unsaved = false;
         for (idx, &id) in snapshot_forward_ids.iter().enumerate() {
             if display_tag_ids.get(&id).is_some() {
                 continue;
@@ -265,7 +266,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
                 .rev()
                 .find(|&&pred| display_tag_ids.get(&pred).is_some())
                 .copied();
-            display_tags_rebalanced |= display_tag_ids.insert_after(id, (), after_id.as_ref());
+            display_order_unsaved |= display_tag_ids.insert_after(id, (), after_id.as_ref());
         }
 
         // 6. selected_tag_ids starts as a copy of display order.
@@ -296,7 +297,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             filtered_display_tag_ids: Vec::new(),
             selected_tag_ids,
             filter_query,
-            display_tags_rebalanced,
+            display_order_unsaved,
             color_counter,
             name_without_extension,
             extension,
@@ -469,7 +470,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             tag.set_stored(true);
             tag.set_color_index(color_index);
         }
-        self.save_rebalanced_order();
+        self.save_unsaved_order();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -687,13 +688,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.tags_by_id.insert(id, tag);
         match position {
             Position::First => {
-                self.display_tags_rebalanced |=
+                self.display_order_unsaved |=
                     self.display_tag_ids.insert_before(id, (), Option::None);
                 self.selected_tag_ids.insert_before(id, (), Option::None);
             }
             Position::Last => {
                 let last_display = self.display_tag_ids.iter().last().map(|(k, _, _)| *k);
-                self.display_tags_rebalanced |=
+                self.display_order_unsaved |=
                     self.display_tag_ids
                         .insert_after(id, (), last_display.as_ref());
                 let last_selected = self.selected_tag_ids.iter().last().map(|(k, _, _)| *k);
@@ -832,7 +833,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         let anchor = after.and_then(|after| self.tag_id_by_name(after));
         let tag = Tag::with_id_order_checked(id, name, 0, false, 0, true);
         self.tags_by_id.insert(id, tag);
-        self.display_tags_rebalanced |= self.display_tag_ids.insert_after(id, (), anchor.as_ref());
+        self.display_order_unsaved |= self.display_tag_ids.insert_after(id, (), anchor.as_ref());
         self.selected_tag_ids.insert_after(id, (), anchor.as_ref());
         let order = self.display_tag_ids.get_order(&id).unwrap_or(0);
         if let Some(t) = self.tags_by_id.get_mut(&id) {
@@ -852,7 +853,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         }
         let tag = Tag::with_id_order_checked(id, &name, 0, false, 0, true);
         self.tags_by_id.insert(id, tag);
-        self.display_tags_rebalanced |= self.display_tag_ids.insert_before(id, (), None);
+        self.display_order_unsaved |= self.display_tag_ids.insert_before(id, (), None);
         self.selected_tag_ids.insert_before(id, (), None);
         let order = self.display_tag_ids.get_order(&id).unwrap_or(0);
         if let Some(t) = self.tags_by_id.get_mut(&id) {
@@ -887,7 +888,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             t.set_stored(true);
             t.set_color_index(color_index);
         }
-        self.save_rebalanced_order();
+        self.save_unsaved_order();
         // Saved tags move from the unsaved section to the stored one.
         self.rebuild_filtered_display_tag_ids();
         Ok(())
@@ -954,7 +955,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     }
 
     /// Put the tag orders and the lock back as [`Self::order_state`] saw them, saving the
-    /// grid's order when it changes. Tags that are not in the list any more are skipped, and tags
+    /// grid's order when it changes or is not on disk yet. Tags that are not in the list any more are skipped, and tags
     /// the state does not know stay where they are. When the save is refused nothing changes.
     pub fn restore_order_state(
         &mut self,
@@ -977,11 +978,12 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         let ids = |c: &OrderedCollection<TagId, ()>| -> Vec<TagId> {
             c.iter().map(|(id, _, _)| *id).collect()
         };
-        let before = self.display_tag_ids.clone();
+        let (before, unsaved_before) = (self.display_tag_ids.clone(), self.display_order_unsaved);
         self.display_tag_ids.sync_order_from(&display);
-        if ids(&self.display_tag_ids) != ids(&before) {
+        if unsaved_before || ids(&self.display_tag_ids) != ids(&before) {
             if let Err(e) = self.persist_display_order() {
                 self.display_tag_ids = before;
+                self.display_order_unsaved = unsaved_before;
                 return Err(e);
             }
         }
@@ -1117,19 +1119,20 @@ impl<S: StoredTagStore + Clone> TagList<S> {
                     .map(|_| (tid.0, ord))
             })
             .collect();
-        self.store.update_tag_orders(&tag_orders)
+        let saved = self.store.update_tag_orders(&tag_orders);
+        self.display_order_unsaved = saved.is_err();
+        saved
     }
 
-    /// Save the order of the other tags when the last insert moved their keys. The tag itself is
-    /// saved by now, so a refused write here does not undo that: it is tried again with the next
-    /// save.
-    fn save_rebalanced_order(&mut self) {
-        if !self.display_tags_rebalanced {
+    /// Save the grid's order when it is not on disk. Called after a tag was saved: a refused write
+    /// here does not undo that. It is tried again with the next save on this list (until another
+    /// clip opens).
+    fn save_unsaved_order(&mut self) {
+        if !self.display_order_unsaved {
             return;
         }
-        match self.persist_display_order() {
-            Ok(()) => self.display_tags_rebalanced = false,
-            Err(e) => log::error!("tag order not saved, to be tried again: {e}"),
+        if let Err(e) = self.persist_display_order() {
+            log::error!("tag order not saved: {e}");
         }
     }
 
@@ -1149,7 +1152,6 @@ impl<S: StoredTagStore + Clone> TagList<S> {
                 tag.set_starred(!starred);
             }
         }
-        self.rebuild_filtered_display_tag_ids();
         saved
     }
 
@@ -1963,5 +1965,64 @@ mod tests {
         assert!(list.has_tags());
         list.set_filter("nothing like it");
         assert!(list.has_tags());
+    }
+
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+
+    /// A store whose order update is refused while `refuse` is set.
+    #[derive(Clone)]
+    struct NoOrderStore {
+        inner: FakeAppStorage,
+        refuse: Arc<AtomicBool>,
+        orders_saved: Arc<AtomicUsize>,
+    }
+
+    type StoreResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+    impl StoredTagStore for NoOrderStore {
+        fn get_stored_tags(&self) -> StoreResult<Vec<StoredTag>> {
+            self.inner.get_stored_tags()
+        }
+        fn get_tag_color_mapping(&self) -> StoreResult<crate::TagColorMapping> {
+            self.inner.get_tag_color_mapping()
+        }
+        fn save_tag(&mut self, tag: StoredTag, color_index: u8) -> StoreResult<()> {
+            self.inner.save_tag(tag, color_index)
+        }
+        fn remove_stored_tag_by_id(&mut self, tag_id: Uuid) -> StoreResult<()> {
+            self.inner.remove_stored_tag_by_id(tag_id)
+        }
+        fn update_tag_orders(&mut self, tag_orders: &[(Uuid, i64)]) -> StoreResult<()> {
+            if self.refuse.load(SeqCst) {
+                return Err("refused".into());
+            }
+            self.orders_saved.fetch_add(1, SeqCst);
+            self.inner.update_tag_orders(tag_orders)
+        }
+    }
+
+    /// #728: a tag that was written is saved, also when the other tags' order right after is
+    /// refused; the next save writes that order.
+    #[test]
+    fn a_refused_order_update_is_tried_again_with_the_next_save() {
+        let store = NoOrderStore {
+            inner: FakeAppStorage::new(),
+            refuse: Arc::new(AtomicBool::new(true)),
+            orders_saved: Arc::default(),
+        };
+        let (refuse, orders_saved) = (store.refuse.clone(), store.orders_saved.clone());
+        let mut list = TagList::new(store, FileSnapshot::parse("a.b.clip.mp4"));
+        let a = list.tag_id_by_name("a").expect("a");
+        let b = list.tag_id_by_name("b").expect("b");
+        list.display_order_unsaved = true;
+        list.save_tag(a).expect("the tag itself is written");
+        assert!(list.get_tag(a).is_some_and(|t| t.is_stored()));
+        assert_eq!(orders_saved.load(SeqCst), 0);
+
+        refuse.store(false, SeqCst);
+        list.save_tag(b).expect("save");
+        assert_eq!(orders_saved.load(SeqCst), 1, "the order is written now");
+        assert!(!list.display_order_unsaved);
     }
 }

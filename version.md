@@ -1,6 +1,7 @@
 # 0.321
 ## Fixed
-- When the folder's tags cannot be saved (the folder is read-only, or `.frename` is in use), `Ctrl+Z` and `Ctrl+Y` of a starred, added, saved or deleted tag, Sync up, Sync down or the lock now say so and change nothing. Before, nothing was said, and a star could look changed when it was not.
+- When the folder's tags cannot be saved (the folder is read-only, or its `.frename` file is in use), `Ctrl+Z` and `Ctrl+Y` of a starred, added, saved or deleted tag, or of Sync up, now say so and change nothing. Before, nothing was said, and a star could look changed when it was not.
+- Undoing Sync down or the lock now works in such a folder.
 
 # 0.319
 ## Fixed
