@@ -2023,33 +2023,37 @@ mod tests {
         assert!(ctx.tag_list.get_tag(id).unwrap().is_checked(), "put back");
     }
 
-    /// #723: an undone move leaves the clip's tags unsaved; a save before the redo gives
-    /// it the tagged name again. The redo then has nothing to rename and only moves on.
+    /// #723: an undone move leaves the clip's tags unsaved, and a save before the redo (the redo
+    /// of a tag, a file action) renames it: to the tagged name, or to one between when only some
+    /// of the tags were saved. The redo renames it from there, and moves on.
     #[test]
     fn a_redo_after_the_clip_was_saved_again_moves_on() {
-        let (dir_path, mut directory, cmd, id) = rename_fixture("saved-again", "a.mp4", "t.a.mp4");
-        let (before, after) = (dir_path.join("a.mp4"), dir_path.join("t.a.mp4"));
-        write(&after, "clip");
-        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
-        let mut history = History::new(50);
-        history.push(Box::new(cmd));
-        let mut ctx = UndoContext {
-            directory: &mut directory,
-            tag_list: &mut tag_list,
-        };
-        history.undo(&mut ctx).expect("undo");
-        assert!(before.exists(), "renamed back");
+        for saved_as in ["t.u.a.mp4", "t.a.mp4"] {
+            let (dir_path, mut directory, cmd, id) =
+                rename_fixture("saved-again", "a.mp4", "t.u.a.mp4");
+            let (before, after) = (dir_path.join("a.mp4"), dir_path.join("t.u.a.mp4"));
+            write(&after, "clip");
+            let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+            let mut history = History::new(50);
+            history.push(Box::new(cmd));
+            let mut ctx = UndoContext {
+                directory: &mut directory,
+                tag_list: &mut tag_list,
+            };
+            history.undo(&mut ctx).expect("undo");
+            assert!(before.exists(), "renamed back");
 
-        // The clip is saved: a file action, or a click on its own row.
-        std::fs::rename(&before, &after).expect("the save's rename");
-        ctx.directory
-            .rename_file(id, &after, &FileSnapshot::parse("t.a.mp4"));
+            let saved = dir_path.join(saved_as);
+            std::fs::rename(&before, &saved).expect("the save's rename");
+            ctx.directory
+                .rename_file(id, &saved, &FileSnapshot::parse(saved_as));
 
-        history.redo(&mut ctx).expect("redo");
-        assert!(after.exists() && !before.exists());
-        assert!(!history.can_redo() && history.can_undo());
-        history.undo(&mut ctx).expect("undo again");
-        assert!(before.exists());
+            history.redo(&mut ctx).expect("redo");
+            assert!(after.exists() && !before.exists(), "from {saved_as}");
+            assert!(!history.can_redo() && history.can_undo());
+            history.undo(&mut ctx).expect("undo again");
+            assert!(before.exists());
+        }
     }
 
     /// #526: undo of a rename back to a longer name that a frame taken since would not fit is
