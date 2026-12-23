@@ -461,6 +461,7 @@ mod tests {
             path_after: dir_path.join("a.mp4"), // same path (no rename)
             snapshot_before: snap_before.clone(),
             snapshot_after: snap_after.clone(),
+            redone: false,
         }));
 
         {
@@ -488,6 +489,7 @@ mod tests {
                 path_after: dir_path.join(path_after),
                 snapshot_before: FileSnapshot::new(vec!["pick".into()], "a", ".mp4", "a.mp4"),
                 snapshot_after: FileSnapshot::new(vec!["pick".into()], "a", ".mp4", "pick.a.mp4"),
+                redone: false,
             })
         };
         let mut history: History<FakeAppStorage, FakeAppStorage> = History::new(50);
@@ -522,6 +524,7 @@ mod tests {
             path_after: dir_path.join("a.mp4"),
             snapshot_before: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
             snapshot_after: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
+            redone: false,
         }));
 
         {
@@ -1467,6 +1470,7 @@ mod tests {
             path_after: dir_path.join("a.mp4"),
             snapshot_before: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
             snapshot_after: FileSnapshot::new(vec![], "a", "mp4", "a.mp4"),
+            redone: false,
         }));
 
         {
@@ -1716,6 +1720,7 @@ mod tests {
             path_after: PathBuf::from("/x/a.mp4"),
             snapshot_before: FileSnapshot::default(),
             snapshot_after: FileSnapshot::default(),
+            redone: false,
         }));
         assert!(!history.undo_edits_open_video());
         assert!(history.undo_switches_file());
@@ -1747,6 +1752,7 @@ mod tests {
                 path_after,
                 snapshot_before: FileSnapshot::default(),
                 snapshot_after: FileSnapshot::default(),
+                redone: false,
             }));
             assert!(!history.redo_renames_file(), "nothing to redo yet");
             let mut ctx = UndoContext {
@@ -2215,6 +2221,7 @@ mod tests {
             path_after: dir_path.join(after),
             snapshot_before: snap.clone(),
             snapshot_after: snap,
+            redone: false,
         };
         (dir_path, directory, cmd, id)
     }

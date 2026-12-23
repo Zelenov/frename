@@ -107,8 +107,9 @@ file list alone: that save may have written what the move's save could not (#733
 the file moved to.
 
 A move whose save renamed nothing (`path_before == path_after`: no change of the name, or the save
-was refused) renames nothing in either direction. Its redo records the clip's name and snapshot as
-they are then, so the next undo leaves the row alone too.
+was refused) renames nothing in either direction. Once it was redone, its undo leaves the clip's
+row alone too, and only selects the clip: the save that follows the redo keeps the row current, and
+may not have run yet, so do not copy the row in the redo either.
 
 **Where to push (binary: `FolderWorkspace::apply_file_updated`):** the sketch below is the
 original shape. Today the move takes `history.mark()` when it happens (`apply_file_opened`, kept in
