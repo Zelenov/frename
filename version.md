@@ -3,6 +3,10 @@
 - An `In/Out:` line typed into a clip's comment no longer brings up "frename closed unexpectedly … was not applied" at the next start, after it was saved.
 - When such a line cannot be saved because the file is read-only or in use, frename says so also when the clip already had in/out points.
 
+# 0.319
+## Fixed
+- `Ctrl+Y` brings back everything you undid when you tag a clip, go on to the next one, and press `Ctrl+Z` more than once. It used to stop with "Not changed: … is no longer in the folder", and you stayed on the tagged clip.
+
 # 0.318
 ## Fixed
 - The tag grid keeps its place when you star the first tag or unstar the last one. It used to jump back to the top.

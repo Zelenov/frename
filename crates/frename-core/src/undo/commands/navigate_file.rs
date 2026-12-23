@@ -57,11 +57,18 @@ where
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        if self.path_before != self.path_after {
-            if !self.path_before.exists() {
-                return Err(UndoError::FileNotFound(self.path_before.clone()));
+        // From the name the clip has now, not `path_before`: the undo left its edits unsaved, and
+        // a save since then (the redo of a tag, a file action) may have renamed it already (#723).
+        let from = ctx
+            .directory
+            .file_by_id(self.file_id)
+            .map_or(self.path_before.as_path(), |file| file.file_path())
+            .to_path_buf();
+        if from != self.path_after {
+            if !from.exists() {
+                return Err(UndoError::FileNotFound(from));
             }
-            rename_with_sidecars(&self.path_before, &self.path_after)?;
+            rename_with_sidecars(&from, &self.path_after)?;
         }
         ctx.directory
             .rename_file(self.file_id, &self.path_after, &self.snapshot_after);
