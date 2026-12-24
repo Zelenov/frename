@@ -598,31 +598,28 @@ pub fn markers_from_comment(comment: &str) -> (String, Vec<Marker>) {
 /// Give markers read from a comment the ids they had before: a line holds none, so
 /// [`markers_from_comment`] gives each a new one, and the undo steps, which find a marker by its
 /// GUID, would no longer know it (#745). `known` are the clip's markers as it was left. A marker
-/// on the moment of one of them is that one; of several, the one of its name, then the one also
-/// the AI's or the editor's.
+/// on the moment of one of them is that one. The markers that also have its name and are the
+/// AI's or the editor's like it come first, so another line on the moment cannot take its ids.
 pub fn keep_marker_ids(read: &mut [Marker], known: &[Marker]) {
-    let mut known: Vec<&Marker> = known.iter().filter(|m| m.guid.is_some()).collect();
-    for marker in read {
-        let same = (0..known.len())
-            .filter(|&i| {
+    let mut left: Vec<&Marker> = known.iter().filter(|m| m.guid.is_some()).collect();
+    let mut unmatched: Vec<&mut Marker> = read.iter_mut().collect();
+    for exact in [true, false] {
+        unmatched.retain_mut(|marker| {
+            let was = left.iter().position(|m| {
                 same_moment(
-                    known[i].start_ms,
-                    known[i].duration_ms,
+                    m.start_ms,
+                    m.duration_ms,
                     marker.start_ms,
                     marker.duration_ms,
-                )
-            })
-            .min_by_key(|&i| {
-                (
-                    known[i].name.trim() != marker.name,
-                    known[i].ai != marker.ai,
-                )
+                ) && (!exact || (m.name.trim() == marker.name && m.ai == marker.ai))
             });
-        if let Some(i) = same {
-            let same = known.remove(i);
-            marker.guid = same.guid.clone();
-            marker.id = same.id.clone();
-        }
+            let Some(was) = was.map(|at| left.remove(at)) else {
+                return true;
+            };
+            marker.guid = was.guid.clone();
+            marker.id = was.id.clone();
+            false
+        });
     }
 }
 
@@ -1835,6 +1832,34 @@ mod tests {
             let new = read.iter().find(|m| m.start_ms == 50_000).expect("new");
             assert!(new.guid.is_some() && known.iter().all(|m| m.guid != new.guid));
         }
+    }
+
+    /// #745 (review): on one moment, a new line read first does not take the ids of the marker
+    /// the next line is; the AI's and the editor's of one name each keep their own.
+    #[test]
+    fn a_marker_read_back_does_not_take_the_ids_of_another_on_its_moment() {
+        let ai = |start, name| {
+            let mut marker = marker(start, 5_000, name, "");
+            (marker.ai, marker.color) = (true, AI_MARKER_COLOR);
+            marker
+        };
+        let mine = marker(30_000, 5_000, "Mine", "");
+        let mut read = [ai(29_980, "Street"), mine.clone()];
+        let new = Marker::new(0).guid;
+        read[0].guid = new.clone();
+        read[1].guid = Marker::new(0).guid;
+        keep_marker_ids(&mut read, std::slice::from_ref(&mine));
+        assert_eq!(read[1].guid, mine.guid);
+        assert_eq!(read[0].guid, new, "a new marker");
+
+        let known = [ai(30_000, "Mine"), mine];
+        let mut read = [known[1].clone(), known[0].clone()];
+        for marker in &mut read {
+            marker.guid = Marker::new(0).guid;
+        }
+        keep_marker_ids(&mut read, &known);
+        assert_eq!(read[0].guid, known[1].guid, "the editor's");
+        assert_eq!(read[1].guid, known[0].guid, "the AI's");
     }
 
     #[test]
