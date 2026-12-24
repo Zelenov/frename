@@ -101,11 +101,13 @@ pub struct NavigateFileCommand {
 2. `ctx.directory.update_file(&self.path_before, &self.snapshot_before)` — sync in-memory.
 3. `ctx.directory.select_index(self.from_index).ok_or(UndoError::IndexOutOfRange(self.from_index))?`
 
-The save after a redo can give the clip a name with a tag the move's own save did not have, so the
-undo of a redone move renames from the name in the clip's row, not from `path_after`. The edits it
-gives back are `snapshot_before`, which the app renews just before each redo (`History::redo_leaves`)
-with the edits the clip is left with. Do not read them from the row: it holds only what the save
-managed to write (#737).
+The sketch above is the original shape. A save since the move can have given the clip another name
+than the one recorded (a tag undone or redone and saved, a refused save), so the undo renames from
+the name in the clip's row, not from `path_after`, and a move that renamed nothing leaves the clip
+that name (#737, #742). The edits it gives back are `snapshot_before`, which the app renews just
+before each redo (`History::redo_leaves`) with the edits the clip is left with. Do not read them
+from the row: it holds only what the save managed to write. `undo_leaves_unsaved` compares
+the two, except the in/out points: whether the last save wrote those is `points_not_written`.
 
 **`redo`:** renames to `path_after` from the name the clip has now, not from `path_before`: a save
 since the undo may have renamed it (#723). With nothing to rename it leaves the clip's row in the
@@ -113,9 +115,8 @@ file list alone: that save may have written what the move's save could not (#733
 the file moved to.
 
 A move whose save renamed nothing (`path_before == path_after`: no change of the name, or the save
-was refused) renames nothing in either direction. Once it was redone, its undo leaves the clip's
-row alone too, and only selects the clip: the save that follows the redo keeps the row current, and
-may not have run yet, so do not copy the row in the redo either.
+was refused) renames nothing in either direction. Do not copy the clip's row in the redo: the save
+that follows keeps it current and may not have run yet.
 
 **Where to push (binary: `FolderWorkspace::apply_file_updated`):** the sketch below is the
 original shape. Today the move takes `history.mark()` when it happens (`apply_file_opened`, kept in

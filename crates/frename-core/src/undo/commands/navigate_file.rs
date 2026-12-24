@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use super::super::traits::Undoable;
 use super::super::{UndoContext, UndoError};
 use crate::db::{AppStateStore, StoredTagStore};
+use crate::recovery::saved_what_was_wanted;
 use crate::tags::{sidecar_name_too_long, target_name_taken};
-use crate::{FileId, FileSnapshot};
+use crate::{Directory, FileId, FileSnapshot};
 
 /// Records a file navigation (next / previous / indexed) together with its deferred save.
 /// One Ctrl+Z reverses both the rename on disk and the file selection change. When the save
@@ -19,12 +20,10 @@ pub struct NavigateFileCommand {
     /// Path after save_and_reparse. Equals `path_before` when the save renamed nothing: no change
     /// of the name, or the system refused it.
     pub path_after: PathBuf,
-    /// The edits the clip was left with, given back by the undo. A redo takes them anew
-    /// ([`Undoable::redo_leaves`]).
+    /// The edits the clip was left with, given back by the undo (of a new step whose save was
+    /// refused: what is on disk). A redo takes them anew ([`Undoable::redo_leaves`]).
     pub snapshot_before: FileSnapshot,
     pub snapshot_after: FileSnapshot,
-    /// Set by the redo; `false` in a new step.
-    pub redone: bool,
 }
 
 /// Rename `from` to `to` with the comment, subtitle and transcript files that travel with it.
@@ -47,6 +46,18 @@ impl NavigateFileCommand {
     fn renamed(&self) -> bool {
         self.path_before != self.path_after
     }
+
+    /// The path the clip has now, as the file list knows it; `recorded` when it is not listed.
+    fn path_now<SD: AppStateStore + Clone>(
+        &self,
+        directory: &Directory<SD>,
+        recorded: &Path,
+    ) -> PathBuf {
+        directory
+            .file_by_id(self.file_id)
+            .map_or(recorded, |file| file.file_path())
+            .to_path_buf()
+    }
 }
 
 impl<SD, ST> Undoable<SD, ST> for NavigateFileCommand
@@ -55,25 +66,18 @@ where
     ST: StoredTagStore + Clone,
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        // A redone move that renamed nothing leaves the clip's row to the saves since (#733).
-        if self.renamed() || !self.redone {
-            // The save after a redo may have given the clip a name with a tag the save of the
-            // move did not have (#737): the clip's row knows it.
-            let from = ctx
-                .directory
-                .file_by_id(self.file_id)
-                .filter(|_| self.redone)
-                .map_or(self.path_after.as_path(), |file| file.file_path())
-                .to_path_buf();
-            if from != self.path_before {
-                if !from.exists() {
-                    return Err(UndoError::FileNotFound(from));
-                }
-                rename_with_sidecars(&from, &self.path_before)?;
+        // A save since the move may have given the clip another name than `path_after` (#737,
+        // #742). A move that renamed nothing leaves it that name.
+        let mut path = self.path_now(ctx.directory, &self.path_after);
+        if self.renamed() && path != self.path_before {
+            if !path.exists() {
+                return Err(UndoError::FileNotFound(path));
             }
-            ctx.directory
-                .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
+            rename_with_sidecars(&path, &self.path_before)?;
+            path.clone_from(&self.path_before);
         }
+        ctx.directory
+            .rename_file(self.file_id, &path, &self.snapshot_before);
         ctx.directory
             .select_by_id(self.file_id)
             .ok_or(UndoError::FileNotFound(self.path_before.clone()))?;
@@ -81,14 +85,11 @@ where
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        // From the name the clip has now, not `path_before`: the undo left its edits unsaved, and
-        // a save since then (the redo of a tag, a file action) may have renamed it already (#723).
-        let from = ctx
-            .directory
-            .file_by_id(self.file_id)
-            .map_or(self.path_before.as_path(), |file| file.file_path())
-            .to_path_buf();
-        // With nothing to rename the clip's row stays as it is, for the same reason as in `undo`.
+        // Not `path_before`: the undo left the clip's edits unsaved, and a save since then (the
+        // redo of a tag, a file action) may have renamed it already (#723).
+        let from = self.path_now(ctx.directory, &self.path_before);
+        // With nothing to rename the clip's row stays as it is: a save since then may have written
+        // what the save of the move could not (#733).
         if self.renamed() && from != self.path_after {
             if !from.exists() {
                 return Err(UndoError::FileNotFound(from));
@@ -97,7 +98,6 @@ where
             ctx.directory
                 .rename_file(self.file_id, &self.path_after, &self.snapshot_after);
         }
-        self.redone = true;
         ctx.directory
             .select_by_id(self.to_file_id)
             .ok_or(UndoError::FileNotFound(self.path_after.clone()))?;
@@ -118,9 +118,13 @@ where
         self.renamed()
     }
 
-    /// The save renamed the clip: its undo renames it back, but the clip's row keeps the edits
-    /// that rename applied.
-    fn undo_leaves_unsaved(&self) -> Option<FileId> {
-        self.renamed().then_some(self.file_id)
+    /// The undo gives back edits the file does not have: it renames the clip, or some save could
+    /// not write its tags or comment. In/out points are left to the caller, who knows what the
+    /// last save made of them: kept in the video they read back other than set even when saved.
+    fn undo_leaves_unsaved(&self, directory: &Directory<SD>) -> Option<FileId> {
+        let row = directory.file_by_id(self.file_id)?;
+        let renames = self.renamed() && row.file_path() != self.path_before;
+        let written = saved_what_was_wanted(&self.snapshot_before, row.snapshot(), false);
+        (renames || !written).then_some(self.file_id)
     }
 }

@@ -42,8 +42,8 @@ impl FolderWorkspace {
 
     /// The clip just opened is the reference: only what differs from it is unsaved. A clip
     /// opened again while its save still waits for the video to unload, or brought back by an
-    /// undone move with the edits that move had saved (#611), has edits that are not on disk:
-    /// they count as unsaved from the start.
+    /// undone move with edits its file does not have (#611, #742), has edits that are not on
+    /// disk: they count as unsaved from the start.
     pub(super) fn journal_reset_baseline(&mut self) {
         self.journal_baseline = self.journal_entry();
         self.journal_written = None;

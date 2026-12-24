@@ -219,9 +219,12 @@ pub struct FolderWorkspace {
     journal_written: Option<(FileId, frename_core::recovery::Entry)>,
     /// The open clip was reopened with edits still waiting to be saved: journal it as it is.
     journal_force: bool,
-    /// Clips an undone move renamed back while they keep the edits that move had saved: their
-    /// rows hold those edits, their files on disk do not, until their next save (#611).
+    /// Clips an undone move brought back with edits their files on disk do not have, as it renamed
+    /// them back or a save could not write the edits: until their next save, the one after a redo
+    /// included (#611, #742).
     unsaved_after_undo: HashSet<FileId>,
+    /// Clips whose last save could not write their in/out points (or a changed comment).
+    points_not_written: HashSet<FileId>,
     /// The clip whose journal entry is being written (one write at a time).
     journal_in_flight: Option<FileId>,
     /// That clip was saved while its entry was being written: the entry is removed when the
@@ -404,6 +407,7 @@ impl FolderWorkspace {
             journal_written: None,
             journal_force: false,
             unsaved_after_undo: HashSet::new(),
+            points_not_written: HashSet::new(),
             journal_in_flight: None,
             journal_saved_while_writing: false,
             startup_notes: Vec::new(),
@@ -1292,6 +1296,7 @@ impl FolderWorkspace {
         self.navigation_targets.clear();
         // The scan reads every row from disk again (#611).
         self.unsaved_after_undo.clear();
+        self.points_not_written.clear();
 
         Task::future(async move {
             match Directory::open(&folder, store).await {
@@ -2595,6 +2600,11 @@ impl FolderWorkspace {
                 &snapshot_after_save,
                 report.points_in_comment,
             );
+        if comment_or_points_lost {
+            self.points_not_written.insert(id);
+        } else {
+            self.points_not_written.remove(&id);
+        }
         let refused_notice = if report.gone {
             // Another program renamed, moved or deleted the clip while it was open: nothing was
             // written, even what reads back as wanted (a cleared comment), and the reasons below
@@ -2742,7 +2752,6 @@ impl FolderWorkspace {
                     path_after: new_path,
                     snapshot_before,
                     snapshot_after: snapshot_after_save,
-                    redone: false,
                 }),
             );
         }
@@ -3812,7 +3821,10 @@ impl FolderWorkspace {
         let turns_a_video = self.history.undo_turns_a_video();
         let switches_file = self.history.undo_switches_file();
         let markers_only = self.history.undo_edits_open_video() && !turns_a_video;
-        let leaves_unsaved = self.history.undo_leaves_unsaved();
+        let leaves_unsaved = self
+            .directory
+            .as_ref()
+            .and_then(|dir| self.history.undo_leaves_unsaved(dir));
         // Inner block: limits the lifetime of dir/tl borrows so we can use self after.
         let result: Result<(), UndoError> = {
             let dir = self.directory.as_mut().expect("checked above");
@@ -3823,10 +3835,15 @@ impl FolderWorkspace {
             };
             self.history.undo(&mut ctx)
         };
-        // The clip is renamed back, but comes back with the edits the move saved: they are not
-        // on disk now, so it opens as unsaved and the journal keeps them (#611).
-        if let (Ok(()), Some(id)) = (&result, leaves_unsaved) {
-            self.unsaved_after_undo.insert(id);
+        // The clip comes back with the edits it was left with. Those that are not on disk now
+        // open as unsaved, and the journal keeps them (#611).
+        if result.is_ok() {
+            let back = switches_file
+                .then(|| self.directory.as_ref()?.selected_file())
+                .flatten()
+                .map(File::id)
+                .filter(|id| self.points_not_written.contains(id));
+            self.unsaved_after_undo.extend(leaves_unsaved.or(back));
         }
         self.after_undo_redo(
             result,
@@ -3873,7 +3890,6 @@ impl FolderWorkspace {
         let turns_a_video = self.history.redo_turns_a_video();
         let switches_file = self.history.redo_switches_file();
         let markers_only = self.history.redo_edits_open_video() && !turns_a_video;
-        let saves_again = self.history.redo_saves_again();
         if let Some((id, edits)) = self.file_workspace.get_snapshot() {
             let edits = self.with_markers_in_comment(id, edits);
             self.history.redo_leaves(id, &edits);
@@ -3887,10 +3903,6 @@ impl FolderWorkspace {
             };
             self.history.redo(&mut ctx)
         };
-        // The redo renames the clip to the name its edits make again (#611).
-        if let (Ok(()), Some(id)) = (&result, saves_again) {
-            self.unsaved_after_undo.remove(&id);
-        }
         self.after_undo_redo(
             result,
             UndoKind {
@@ -9347,6 +9359,91 @@ mod tests {
         }
     }
 
+    /// #742: a tag redone and saved after a move that renamed nothing, then everything undone
+    /// before the video lets go. The list never has a name that is not on disk.
+    #[test]
+    fn quick_undos_keep_the_name_on_disk_in_the_list() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let plain = path_of(&workspace, clip);
+        std::fs::write(&plain, []).expect("the clip on disk");
+        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+            step_on_disk(&mut workspace, clip, Message::Folder(to));
+        }
+        pick_tag(&mut workspace);
+        step_on_disk(&mut workspace, clip, Message::Undo);
+        step_on_disk(&mut workspace, clip, Message::Redo);
+        let tagged = path_of(&workspace, clip);
+        assert_ne!(tagged, plain, "setup: saved with its tag");
+
+        for _ in 0..3 {
+            let _ = workspace.update(Message::Undo);
+            flush_file_opened(&mut workspace);
+        }
+        assert!(!workspace.history.can_undo(), "all undone");
+        assert_eq!(path_of(&workspace, clip), tagged, "not saved yet");
+        assert!(tagged.exists());
+        unload(&mut workspace);
+        assert_eq!(path_of(&workspace, clip), plain, "saved without the tag");
+        let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
+        assert!(shown.tags().is_empty());
+    }
+
+    /// #742 (review): the In point set before a move is shown as saved after the undo of the move,
+    /// unless the clip's last save said it could not write it.
+    #[test]
+    fn an_undone_move_says_when_the_in_point_was_not_written() {
+        for written in [true, false] {
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = workspace_for_moves(&test_dir);
+            let clip = file_id_at(&workspace, 0);
+            step(
+                &mut workspace,
+                Message::MediaViewer(media_viewer::Message::SegmentStartMarked(3.0)),
+            );
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert!(workspace.points_not_written.is_empty(), "setup: saved");
+            if !written {
+                // The test backend always writes: what a locked comment file makes of the save.
+                workspace.points_not_written.insert(clip);
+            }
+            let _ = workspace.update(Message::Undo);
+            flush_file_opened(&mut workspace);
+            assert_eq!(workspace.file_workspace().segment_start_secs(), Some(3.0));
+            assert_eq!(workspace.unsaved_after_undo.contains(&clip), !written);
+
+            unload(&mut workspace);
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert!(workspace.unsaved_after_undo.is_empty(), "saved since");
+            assert!(workspace.points_not_written.is_empty(), "saved since");
+        }
+    }
+
+    /// #742: every save of the tag is refused. After undoing and redoing all, the undo of the
+    /// move brings the clip back as it was left, with its tag, unsaved.
+    #[test]
+    fn an_undone_move_gives_back_the_tag_no_save_could_write() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let plain = path_of(&workspace, clip);
+        let name = plain.file_name().expect("name").to_string_lossy();
+        std::fs::write(plain.with_file_name(format!("pick.{name}")), []).expect("the name taken");
+        pick_tag(&mut workspace);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        for message in [Message::Undo, Message::Undo, Message::Redo, Message::Redo] {
+            step(&mut workspace, message);
+        }
+        assert!(!workspace.unsaved_after_undo.contains(&clip));
+        let _ = workspace.update(Message::Undo);
+        assert!(workspace.unsaved_after_undo.contains(&clip), "journaled");
+        flush_file_opened(&mut workspace);
+        assert_eq!(path_of(&workspace, clip), plain);
+        let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
+        assert_eq!(shown.tags(), ["pick"]);
+    }
+
     /// #737: the save of a first move is refused, a later move saves the clip under another tag.
     /// All of it undone and redone, every step can be undone and redone again, also when the
     /// last redo and the undo come before the clip's save has run.
@@ -10676,6 +10773,11 @@ mod tests {
             crate::features::media_viewer::Message::Unloaded,
         ));
         assert!(!workspace.history.can_redo(), "redone");
+        // The next clip opens, and the one left is saved.
+        flush_file_opened(&mut workspace);
+        for (id, snapshot) in workspace.pending_file_updates.clone() {
+            let _ = workspace.update(Message::FileUpdated { id, snapshot });
+        }
         assert!(!workspace.unsaved_after_undo.contains(&a), "on disk again");
     }
 
