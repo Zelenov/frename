@@ -112,11 +112,32 @@ impl FolderWorkspace {
             Ok(()) => {
                 self.clear_from_video.remove(&id);
                 self.markers_in_video.remove(&id);
+                self.markers_in_steps.insert(id);
             }
             Err(e) => {
                 log::warn!("markers of {path:?} are in the comment, not out of the video: {e:?}");
             }
         }
+    }
+
+    /// The markers an undone move brings the clip `file` back with, when they are not where its
+    /// comment and video say: the clip opened without any, though its row has them (#747, #751).
+    /// Only when frename took them from there; ones another program deleted stay deleted. A row
+    /// whose comment holds the marker lines needs nothing.
+    pub(super) fn give_back_markers(&mut self, file: &frename_core::File) {
+        let shown = self.file_workspace.markers().unwrap_or_default();
+        let row = file.snapshot().markers().unwrap_or_default();
+        if row.is_empty()
+            || !shown.is_empty()
+            || !self.markers_in_steps.contains(&file.id())
+            || !frename_core::markers_from_comment(file.snapshot().comment())
+                .1
+                .is_empty()
+        {
+            return;
+        }
+        self.file_workspace.take_markers(row.to_vec());
+        self.unsaved_after_undo.insert(file.id());
     }
 
     /// Close the open marker row. The name typed in it is one undo step, pushed here, not one

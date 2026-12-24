@@ -49,9 +49,10 @@ impl FileTaggerBackend for InMemoryFileTagger {
         {
             return path.to_path_buf();
         }
-        // Read back, as from disk: spelled as it was saved, and without the markers, which a
-        // reparse does not read (#747).
+        // Read back, as from disk: spelled as it was saved, and with the number of the markers,
+        // which are all a reparse reads of them (#747).
         let mut stored = snapshot.clone();
+        stored.set_marker_count(snapshot.marker_count());
         stored.set_markers(None);
         stored.set_initial_file_name(new_file_name);
         self.storage
