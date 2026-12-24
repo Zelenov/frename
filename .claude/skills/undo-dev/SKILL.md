@@ -101,10 +101,11 @@ pub struct NavigateFileCommand {
 2. `ctx.directory.update_file(&self.path_before, &self.snapshot_before)` — sync in-memory.
 3. `ctx.directory.select_index(self.from_index).ok_or(UndoError::IndexOutOfRange(self.from_index))?`
 
-When a save after a redo left the clip with something else than the move's own save did (a tag this
-step never recorded), the undo renames from the name in the clip's row and keeps the row's snapshot,
-not `path_after` and `snapshot_before` (#737). Otherwise `snapshot_before` stays: it also holds what
-no save could write.
+The save after a redo can give the clip a name with a tag the move's own save did not have, so the
+undo of a redone move renames from the name in the clip's row, not from `path_after`. The edits it
+gives back are `snapshot_before`, which the app renews just before each redo (`History::redo_leaves`)
+with the edits the clip is left with. Do not read them from the row: it holds only what the save
+managed to write (#737).
 
 **`redo`:** renames to `path_after` from the name the clip has now, not from `path_before`: a save
 since the undo may have renamed it (#723). With nothing to rename it leaves the clip's row in the

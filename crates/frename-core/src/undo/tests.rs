@@ -2347,15 +2347,15 @@ mod tests {
             saved.set_segment_start(Some(1.0));
             ctx.directory.rename_file(id, &after, &saved);
 
+            history.redo_leaves(id, &saved);
             history.redo(&mut ctx).expect("redo");
             let file = ctx.directory.file_by_id(id).expect("in the list");
             assert_eq!(file.file_path(), after);
             assert_eq!(file.snapshot().segment_start(), Some(1.0), "{after:?}");
-            if before == after {
-                history.undo(&mut ctx).expect("undo again");
-                let file = ctx.directory.file_by_id(id).expect("in the list");
-                assert_eq!(file.snapshot().segment_start(), Some(1.0), "undone again");
-            }
+            history.undo(&mut ctx).expect("undo again");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.file_path(), before);
+            assert_eq!(file.snapshot().segment_start(), Some(1.0), "{after:?}");
         }
     }
 
@@ -2382,6 +2382,7 @@ mod tests {
         history.undo(&mut ctx).expect("undo");
 
         for round in 0..2 {
+            history.redo_leaves(id, &FileSnapshot::parse("pick.skip.a.mp4"));
             history.redo(&mut ctx).expect("redo");
             // The save of the clip left, which knows both tags.
             let file = ctx.directory.file_by_id(id).expect("in the list");
@@ -2398,19 +2399,18 @@ mod tests {
         }
     }
 
-    /// #737 (review): the save of the move renamed the clip but could not write its comment (the
-    /// comment file is read-only, or its name got too long), nor could the save after the redo.
-    /// The undo gives the comment back each time, not what was read back from the disk.
+    /// #737 (review): the save after the redo of a move could not write the clip's comment (its
+    /// file is read-only). The undo gives back the comment the clip was left with, not what was
+    /// read back from the disk; the edits of another open file are not taken.
     #[test]
-    fn a_redone_move_gives_back_the_comment_no_save_could_write() {
-        let (dir_path, mut directory, mut cmd, id) =
+    fn a_redone_move_gives_back_the_comment_its_save_could_not_write() {
+        let (dir_path, mut directory, cmd, id) =
             rename_fixture("undo-lost-comment", "a.mp4", "pick.a.mp4");
         let after = dir_path.join("pick.a.mp4");
         write(&after, "clip");
-        cmd.snapshot_after = FileSnapshot::parse("pick.a.mp4");
-        cmd.snapshot_before = cmd.snapshot_after.clone();
-        cmd.snapshot_before.set_comment("h".to_string());
-        let left = cmd.snapshot_after.clone();
+        let mut edits = FileSnapshot::parse("pick.a.mp4");
+        edits.set_comment("h".to_string());
+        let other = File::from_path(dir_path.join("b.mp4"), SystemTime::UNIX_EPOCH);
         let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
         let mut history = History::new(50);
         history.push(Box::new(cmd));
@@ -2418,14 +2418,16 @@ mod tests {
             directory: &mut directory,
             tag_list: &mut tag_list,
         };
-        for round in 0..2 {
-            history.undo(&mut ctx).expect("undo");
-            let file = ctx.directory.file_by_id(id).expect("in the list");
-            assert_eq!(file.snapshot().comment(), "h", "round {round}");
-            history.redo(&mut ctx).expect("redo");
-            // The save of the clip left: its comment is not written this time either.
-            ctx.directory.rename_file(id, &after, &left);
-        }
+        history.undo(&mut ctx).expect("undo");
+        history.redo_leaves(id, &edits);
+        history.redo_leaves(other.id(), &FileSnapshot::parse("b.mp4"));
+        history.redo(&mut ctx).expect("redo");
+        ctx.directory
+            .rename_file(id, &after, &FileSnapshot::parse("pick.a.mp4"));
+        history.undo(&mut ctx).expect("undo again");
+        let file = ctx.directory.file_by_id(id).expect("in the list");
+        assert_eq!(file.snapshot().comment(), "h");
+        assert_eq!(file.snapshot().tags(), ["pick"]);
     }
 
     /// #526: undo of a rename back to a longer name that a frame taken since would not fit is

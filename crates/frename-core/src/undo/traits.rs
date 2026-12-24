@@ -1,5 +1,5 @@
 use super::{UndoContext, UndoError};
-use crate::FileId;
+use crate::{FileId, FileSnapshot};
 
 /// Trait implemented by every undoable command. Generic over the two store types used by
 /// `UndoContext` (SD for Directory, ST for TagList).
@@ -23,6 +23,11 @@ pub trait Undoable<SD, ST>: Send {
     fn redo_renames_file(&self) -> bool {
         false
     }
+
+    /// Told just before its redo: the open file and its edits. The redo of a move saves that file
+    /// again, and the undo after it must give back these edits: they can hold more than at the
+    /// first move (#737), and more than the save manages to write.
+    fn redo_leaves(&mut self, _file: FileId, _edits: &FileSnapshot) {}
 
     /// Whether it only changes the open video (its markers or its turn), which stay editable in
     /// batch mode, unlike tags and the file name.
