@@ -192,6 +192,19 @@ mod tests {
         assert_eq!(tagger.disk_path(original), original);
     }
 
+    /// #751: as from disk, a saved clip reads back with the number of its markers, not with them.
+    #[test]
+    fn a_saved_clip_reads_back_with_its_marker_count_only() {
+        let tagger = InMemoryFileTagger::default();
+        let path = Path::new("shoots/clip.mp4");
+        let mut snapshot = FileSnapshot::parse("clip.mp4");
+        snapshot.set_markers(Some(vec![Marker::new(1_000), Marker::new(2_000)]));
+        tagger.save(&snapshot, path);
+        let read = tagger.parse(path, &FolderInfo::default());
+        assert_eq!(read.markers(), None);
+        assert_eq!(read.marker_count(), 2);
+    }
+
     /// #518: like the file, a save keeps a marker frename never knew (made elsewhere since it
     /// last read the clip), drops one it knew and no longer wants, and updates one by its GUID.
     #[test]

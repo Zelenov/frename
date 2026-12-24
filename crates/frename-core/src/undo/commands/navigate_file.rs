@@ -20,8 +20,9 @@ pub struct NavigateFileCommand {
     /// Path after save_and_reparse. Equals `path_before` when the save renamed nothing: no change
     /// of the name, or the system refused it.
     pub path_after: PathBuf,
-    /// The edits the clip was left with, given back by the undo (of a new step whose save was
-    /// refused: what is on disk, with the markers it was left with). A redo takes them anew ([`Undoable::redo_leaves`]).
+    /// The edits the clip was left with, given back by the undo. Of a new step whose save was
+    /// refused: what is on disk, with the markers the clip was left with.
+    /// A redo takes them anew ([`Undoable::redo_leaves`]).
     pub snapshot_before: FileSnapshot,
     pub snapshot_after: FileSnapshot,
 }

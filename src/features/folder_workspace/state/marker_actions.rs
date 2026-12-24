@@ -122,8 +122,9 @@ impl FolderWorkspace {
 
     /// The markers an undone move brings the clip `file` back with, when they are not where its
     /// comment and video say: the clip opened without any, though its row has them (#747, #751).
-    /// Only when frename took them from there; ones another program deleted stay deleted. A row
-    /// whose comment holds the marker lines needs nothing.
+    /// Only when frename took them from there, or could not write them; ones another program
+    /// deleted stay deleted. When the row's comment has the marker lines but shows none, the
+    /// setting was switched to the video since: they stay text there, not markers twice.
     pub(super) fn give_back_markers(&mut self, file: &frename_core::File) {
         let shown = self.file_workspace.markers().unwrap_or_default();
         let row = file.snapshot().markers().unwrap_or_default();

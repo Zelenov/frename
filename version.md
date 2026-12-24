@@ -1,6 +1,7 @@
 # 0.330
 ## Fixed
-- `Ctrl+Z` back to a time when a clip's markers were still in its video also keeps them when the video cannot be read at that moment, or when you changed where markers are kept since. A marker deleted in another program no longer comes back with it.
+- `Ctrl+Z` back to a time when a clip's markers were still in its video no longer loses them when the video cannot be read at that moment, or when you have changed where markers are kept since.
+- `Ctrl+Z` no longer brings back a marker you deleted in another program.
 
 # 0.329
 ## Fixed

@@ -2676,6 +2676,7 @@ impl FolderWorkspace {
                 // opens again, and its next save writes them. (A `.comment.txt` got them as they
                 // were edited.) A refused save already said so: its notice is dropped, the call
                 // only records that this one was said.
+                self.markers_in_steps.insert(id);
                 let notice =
                     self.keep_unsaved_markers(id, wanted, &marker_actions::markers_not_saved());
                 // The note that the comment was lost covers the marker lines it held.
@@ -2745,12 +2746,8 @@ impl FolderWorkspace {
             // would show them as if they had been saved. The markers are the ones the clip was
             // left with, written or not: the reparse does not read them (#747).
             let snapshot_before = if refused {
-                let left = snapshot.markers();
-                if left.is_some_and(|m| !self.markers_untouched_in_video(id, m)) {
-                    self.markers_in_steps.insert(id);
-                }
                 let mut before = snapshot_after_save.clone();
-                before.set_markers(left.map(<[Marker]>::to_vec));
+                before.set_markers(snapshot.markers().map(<[Marker]>::to_vec));
                 before
             } else {
                 snapshot
@@ -9675,22 +9672,77 @@ mod tests {
         assert_eq!(held, left, "saved in the video");
     }
 
+    /// #751: a clip whose video cannot hold markers (or be read), the comment inside it. The save
+    /// of the first move is refused, a later one writes the marker. Undone back to the first
+    /// move, the clip still has it, and a save keeps it.
+    #[test]
+    fn undoing_a_refused_save_keeps_a_marker_the_video_cannot_hold() {
+        let _storage = video_comment_storage();
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let held = frename_core::FileTagger::load_markers(&test_dir.target_file());
+        assert_eq!(held, None, "setup: not a video with markers");
+        let taken = test_dir.file_path("pick.file_0.mp4");
+        std::fs::write(&taken, []).expect("the name is taken");
+        pick_tag(&mut workspace);
+        send_marker(
+            &mut workspace,
+            crate::features::markers::Message::Add,
+            1_000,
+        );
+        let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
+        let left = shown(&workspace);
+        assert_eq!(left.as_ref().map(Vec::len), Some(1), "setup");
+        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+            step(&mut workspace, Message::Folder(to));
+        }
+        std::fs::remove_file(&taken).expect("the name is free");
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        assert!(workspace.unsaved_markers().is_empty(), "setup: written now");
+
+        for _ in 0..3 {
+            step(&mut workspace, Message::Undo);
+        }
+        assert_eq!(shown(&workspace), left, "undone");
+        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+            step(&mut workspace, Message::Folder(to));
+        }
+        assert_eq!(shown(&workspace), left, "saved");
+    }
+
     /// #751: a marker deleted in another program, never moved by frename, does not come back with
     /// the undo of a move.
     #[test]
     fn an_undone_move_does_not_bring_back_markers_deleted_elsewhere() {
-        let test_dir = TestDirectory::new(2);
-        let storage = frename_core::MarkerStorage::Comment;
-        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
-        let guid = first_marker_guid(&workspace);
-        step(&mut workspace, Message::Folder(folder::Message::NextFile));
-        let deleted = std::collections::HashSet::from([guid]);
-        frename_core::FileTagger::save_markers(&test_dir.target_file(), &[], &deleted)
-            .expect("deleted by another program");
-        step(&mut workspace, Message::Undo);
-        assert_eq!(workspace.file_workspace().markers(), Some(&[][..]));
-        let id = file_id_at(&workspace, 0);
-        assert!(!workspace.unsaved_after_undo.contains(&id));
+        use frename_core::MarkerStorage::{Comment, InVideo};
+        for (storage, refused) in [
+            (Comment, false),
+            (Comment, true),
+            (InVideo, false),
+            (InVideo, true),
+        ] {
+            let case = format!("{storage:?}, refused: {refused}");
+            let test_dir = TestDirectory::new(2);
+            let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
+            let guid = first_marker_guid(&workspace);
+            if refused {
+                let taken = test_dir.file_path("pick.file_0.mp4");
+                std::fs::write(taken, []).expect("the name is taken");
+                pick_tag(&mut workspace);
+            }
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            let deleted = std::collections::HashSet::from([guid]);
+            frename_core::FileTagger::save_markers(&test_dir.target_file(), &[], &deleted)
+                .expect("deleted by another program");
+            step(&mut workspace, Message::Undo);
+            assert_eq!(
+                workspace.file_workspace().markers(),
+                Some(&[][..]),
+                "{case}"
+            );
+            let id = file_id_at(&workspace, 0);
+            assert!(!workspace.unsaved_after_undo.contains(&id), "{case}");
+        }
     }
 
     /// #745: the marker steps of a clip left and opened again are undone and redone, wherever the
