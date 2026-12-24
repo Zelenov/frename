@@ -216,6 +216,9 @@ pub struct FolderWorkspace {
     /// it and untouched. Of any other marker, an older step of the undo history may be all that
     /// is left.
     markers_left_in_video: HashMap<FileId, HashSet<String>>,
+    /// The markers (GUIDs) another program deleted from a video frename had left them in, until
+    /// they are seen again: an undone move does not bring them back.
+    markers_deleted_elsewhere: HashSet<String>,
     /// The open clip's state when it was opened or last saved: edits are journaled once the clip
     /// differs from this.
     journal_baseline: Option<(FileId, frename_core::recovery::Entry)>,
@@ -407,6 +410,7 @@ impl FolderWorkspace {
             unsaved_markers: HashMap::new(),
             markers_in_video: HashMap::new(),
             markers_left_in_video: HashMap::new(),
+            markers_deleted_elsewhere: HashSet::new(),
             solo: solo::Solo::default(),
             journal_baseline: None,
             journal_written: None,
@@ -1285,6 +1289,7 @@ impl FolderWorkspace {
         self.unsaved_markers.clear();
         self.markers_in_video.clear();
         self.markers_left_in_video.clear();
+        self.markers_deleted_elsewhere.clear();
         self.clear_from_video.clear();
         // Batches for the folder being left must not land in the next one.
         self.comment_load_generation += 1;
@@ -1598,6 +1603,9 @@ impl FolderWorkspace {
         self.file_workspace.set_file(Some(opened));
         // The pending snapshot's comment has its marker lines taken out, so the markers it
         // carries are the ones to show, not those read from the comment (or the video).
+        if !same_file {
+            self.note_markers_deleted_elsewhere(&file);
+        }
         if let Some(markers) = pending_markers {
             self.file_workspace.take_markers(markers);
         } else if !same_file && !reread {
@@ -9586,6 +9594,17 @@ mod tests {
         }
     }
 
+    fn shown_markers(workspace: &FolderWorkspace) -> Option<Vec<frename_core::Marker>> {
+        workspace.file_workspace().markers().map(<[_]>::to_vec)
+    }
+
+    /// To the next clip and back, each step with its save.
+    fn leave_and_return(workspace: &mut FolderWorkspace) {
+        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+            step(workspace, Message::Folder(to));
+        }
+    }
+
     /// #747: a clip is left with its markers in the video, its save done or refused, then an edit
     /// moves them into the comment. Undone back to the first move, the clip still has them, a
     /// save keeps them, and the steps can be redone.
@@ -9605,8 +9624,7 @@ mod tests {
             let storage = frename_core::MarkerStorage::Comment;
             let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
             let _in_video = comment_in_video.then(video_comment_storage);
-            let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-            assert_eq!(shown(&workspace).map(|m| m.len()), Some(2), "setup");
+            assert_eq!(shown_markers(&workspace).map(|m| m.len()), Some(2), "setup");
             if refused {
                 let taken = test_dir.file_path("pick.file_0.mp4");
                 std::fs::write(taken, []).expect("the name is taken");
@@ -9617,13 +9635,11 @@ mod tests {
                 let blue = frename_core::MarkerColor::Blue;
                 send_marker(&mut workspace, M::SetColor(guid, blue), 0);
             }
-            let left = shown(&workspace);
-            for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-                step(&mut workspace, Message::Folder(to));
-            }
+            let left = shown_markers(&workspace);
+            leave_and_return(&mut workspace);
             let guid = first_marker_guid(&workspace);
             send_marker(&mut workspace, M::SetColor(guid, red), 0);
-            let recolored = shown(&workspace);
+            let recolored = shown_markers(&workspace);
             step(&mut workspace, Message::Folder(folder::Message::NextFile));
             let held = frename_core::FileTagger::load_markers(&test_dir.target_file());
             assert_eq!(held.unwrap_or_default(), [], "setup: out of the video");
@@ -9632,20 +9648,18 @@ mod tests {
             for _ in 0..4 {
                 step(&mut workspace, Message::Undo);
             }
-            assert_eq!(shown(&workspace), left, "undone, {case}");
+            assert_eq!(shown_markers(&workspace), left, "undone, {case}");
             let id = file_id_at(&workspace, 0);
             assert!(workspace.unsaved_after_undo.contains(&id), "in no file yet");
             for _ in 0..3 {
                 step(&mut workspace, Message::Redo);
             }
-            assert_eq!(shown(&workspace), recolored, "redone, {case}");
+            assert_eq!(shown_markers(&workspace), recolored, "redone, {case}");
             for _ in 0..3 {
                 step(&mut workspace, Message::Undo);
             }
-            for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-                step(&mut workspace, Message::Folder(to));
-            }
-            assert_eq!(shown(&workspace), left, "saved, {case}");
+            leave_and_return(&mut workspace);
+            assert_eq!(shown_markers(&workspace), left, "saved, {case}");
         }
     }
 
@@ -9657,11 +9671,8 @@ mod tests {
         let test_dir = TestDirectory::new(2);
         let storage = frename_core::MarkerStorage::Comment;
         let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
-        let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-        let left = shown(&workspace);
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
+        let left = shown_markers(&workspace);
+        leave_and_return(&mut workspace);
         let guid = first_marker_guid(&workspace);
         let red = frename_core::MarkerColor::Red;
         send_marker(&mut workspace, M::SetColor(guid, red), 0);
@@ -9670,7 +9681,7 @@ mod tests {
         for _ in 0..4 {
             step(&mut workspace, Message::Undo);
         }
-        assert_eq!(shown(&workspace), left, "undone");
+        assert_eq!(shown_markers(&workspace), left, "undone");
         step(&mut workspace, Message::Folder(folder::Message::NextFile));
         let held = frename_core::FileTagger::load_markers(&test_dir.target_file());
         assert_eq!(held, left, "saved in the video");
@@ -9694,12 +9705,9 @@ mod tests {
             crate::features::markers::Message::Add,
             1_000,
         );
-        let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-        let left = shown(&workspace);
+        let left = shown_markers(&workspace);
         assert_eq!(left.as_ref().map(Vec::len), Some(1), "setup");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
+        leave_and_return(&mut workspace);
         std::fs::remove_file(&taken).expect("the name is free");
         step(&mut workspace, Message::Folder(folder::Message::NextFile));
         assert!(workspace.unsaved_markers().is_empty(), "setup: written now");
@@ -9707,11 +9715,9 @@ mod tests {
         for _ in 0..3 {
             step(&mut workspace, Message::Undo);
         }
-        assert_eq!(shown(&workspace), left, "undone");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
-        assert_eq!(shown(&workspace), left, "saved");
+        assert_eq!(shown_markers(&workspace), left, "undone");
+        leave_and_return(&mut workspace);
+        assert_eq!(shown_markers(&workspace), left, "saved");
     }
 
     /// #751: the video refused the marker, then the setting is switched and the comment gets it.
@@ -9727,8 +9733,7 @@ mod tests {
             crate::features::markers::Message::Add,
             1_000,
         );
-        let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-        let left = shown(&workspace);
+        let left = shown_markers(&workspace);
         assert_eq!(left.as_ref().map(Vec::len), Some(1), "setup");
         step(&mut workspace, Message::Folder(folder::Message::NextFile));
         // The test backend always writes: what a video in use makes of the save.
@@ -9752,17 +9757,19 @@ mod tests {
             &mut workspace,
             Message::Folder(folder::Message::PreviousFile),
         );
-        assert_eq!(shown(&workspace), left, "setup: kept for the next save");
+        assert_eq!(
+            shown_markers(&workspace),
+            left,
+            "setup: kept for the next save"
+        );
         step(&mut workspace, Message::Folder(folder::Message::NextFile));
         assert!(workspace.unsaved_markers().is_empty(), "setup: written now");
         for _ in 0..3 {
             step(&mut workspace, Message::Undo);
         }
-        assert_eq!(shown(&workspace), left, "undone");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
-        assert_eq!(shown(&workspace), left, "saved");
+        assert_eq!(shown_markers(&workspace), left, "undone");
+        leave_and_return(&mut workspace);
+        assert_eq!(shown_markers(&workspace), left, "saved");
     }
 
     /// #751 (review): the markers moved into the comment, then another program adds one to the
@@ -9773,11 +9780,8 @@ mod tests {
         let test_dir = TestDirectory::new(2);
         let storage = frename_core::MarkerStorage::Comment;
         let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
-        let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-        let mut wanted = shown(&workspace).expect("markers");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
+        let mut wanted = shown_markers(&workspace).expect("markers");
+        leave_and_return(&mut workspace);
         let guid = first_marker_guid(&workspace);
         let red = frename_core::MarkerColor::Red;
         send_marker(&mut workspace, M::SetColor(guid, red), 0);
@@ -9792,11 +9796,9 @@ mod tests {
         for _ in 0..4 {
             step(&mut workspace, Message::Undo);
         }
-        assert_eq!(shown(&workspace), Some(wanted.clone()), "undone");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
-        assert_eq!(shown(&workspace), Some(wanted), "saved");
+        assert_eq!(shown_markers(&workspace), Some(wanted.clone()), "undone");
+        leave_and_return(&mut workspace);
+        assert_eq!(shown_markers(&workspace), Some(wanted), "saved");
     }
 
     /// #751 (review): the row of a clip that was gone at its save keeps the edits (#520); opened
@@ -9826,13 +9828,12 @@ mod tests {
     #[test]
     fn an_undone_move_does_not_bring_back_markers_deleted_elsewhere() {
         use frename_core::MarkerStorage::{Comment, InVideo};
-        for (storage, refused) in [
-            (Comment, false),
-            (Comment, true),
-            (InVideo, false),
-            (InVideo, true),
-        ] {
-            let case = format!("{storage:?}, refused: {refused}");
+        let cases = [Comment, InVideo].into_iter().flat_map(|storage| {
+            [(false, false), (false, true), (true, false), (true, true)]
+                .map(|(refused, visited)| (storage, refused, visited))
+        });
+        for (storage, refused, visited) in cases {
+            let case = format!("{storage:?}, refused: {refused}, visited since: {visited}");
             let test_dir = TestDirectory::new(2);
             let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
             let guid = first_marker_guid(&workspace);
@@ -9845,6 +9846,13 @@ mod tests {
             let deleted = std::collections::HashSet::from([guid]);
             frename_core::FileTagger::save_markers(&test_dir.target_file(), &[], &deleted)
                 .expect("deleted by another program");
+            if visited {
+                for to in [folder::Message::PreviousFile, folder::Message::NextFile] {
+                    step(&mut workspace, Message::Folder(to));
+                }
+                step(&mut workspace, Message::Undo);
+                step(&mut workspace, Message::Undo);
+            }
             step(&mut workspace, Message::Undo);
             assert_eq!(
                 workspace.file_workspace().markers(),
