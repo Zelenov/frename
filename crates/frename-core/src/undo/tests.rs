@@ -2398,6 +2398,36 @@ mod tests {
         }
     }
 
+    /// #737 (review): the save of the move renamed the clip but could not write its comment (the
+    /// comment file is read-only, or its name got too long), nor could the save after the redo.
+    /// The undo gives the comment back each time, not what was read back from the disk.
+    #[test]
+    fn a_redone_move_gives_back_the_comment_no_save_could_write() {
+        let (dir_path, mut directory, mut cmd, id) =
+            rename_fixture("undo-lost-comment", "a.mp4", "pick.a.mp4");
+        let after = dir_path.join("pick.a.mp4");
+        write(&after, "clip");
+        cmd.snapshot_after = FileSnapshot::parse("pick.a.mp4");
+        cmd.snapshot_before = cmd.snapshot_after.clone();
+        cmd.snapshot_before.set_comment("h".to_string());
+        let left = cmd.snapshot_after.clone();
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        for round in 0..2 {
+            history.undo(&mut ctx).expect("undo");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.snapshot().comment(), "h", "round {round}");
+            history.redo(&mut ctx).expect("redo");
+            // The save of the clip left: its comment is not written this time either.
+            ctx.directory.rename_file(id, &after, &left);
+        }
+    }
+
     /// #526: undo of a rename back to a longer name that a frame taken since would not fit is
     /// refused, changing nothing, instead of leaving the frame behind under the short name.
     #[cfg(unix)]

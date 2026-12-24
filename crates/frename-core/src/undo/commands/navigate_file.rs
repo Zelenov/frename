@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use super::super::traits::Undoable;
 use super::super::{UndoContext, UndoError};
 use crate::db::{AppStateStore, StoredTagStore};
+use crate::recovery::saved_what_was_wanted;
 use crate::tags::{sidecar_name_too_long, target_name_taken};
-use crate::{FileId, FileSnapshot};
+use crate::{File, FileId, FileSnapshot};
 
 /// Records a file navigation (next / previous / indexed) together with its deferred save.
 /// One Ctrl+Z reverses both the rename on disk and the file selection change. When the save
@@ -45,6 +46,12 @@ impl NavigateFileCommand {
     fn renamed(&self) -> bool {
         self.path_before != self.path_after
     }
+
+    /// Whether `file`, the clip's row, holds something else than the save of the move left.
+    fn saved_more_since(&self, file: &File) -> bool {
+        file.file_path() != self.path_after
+            || !saved_what_was_wanted(&self.snapshot_after, file.snapshot(), true)
+    }
 }
 
 impl<SD, ST> Undoable<SD, ST> for NavigateFileCommand
@@ -53,13 +60,14 @@ where
     ST: StoredTagStore + Clone,
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        // A save after the redo may have written what the save of the move could not (a tag, a
-        // comment, in/out points), or do so yet: the clip's row follows those saves, and the
-        // names and snapshots recorded here do not (#733, #737).
+        // The first undo gives back the edits the move's save was given, also one it could not
+        // write (a comment whose file is read-only). A save after a redo may have written what
+        // that save did not (a tag, a comment, in/out points): then the clip's row follows it,
+        // and the name and snapshots recorded here do not (#733, #737).
         let row = ctx
             .directory
             .file_by_id(self.file_id)
-            .filter(|_| self.redone);
+            .filter(|file| self.redone && self.saved_more_since(file));
         let (from, edits) = match row {
             Some(file) => (file.file_path().to_path_buf(), file.snapshot().clone()),
             None => (self.path_after.clone(), self.snapshot_before.clone()),
