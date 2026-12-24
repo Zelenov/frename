@@ -1,7 +1,7 @@
 # 0.330
 ## Fixed
 - `Ctrl+Z` back to a time when a clip's markers were still in its video keeps them in more cases: the video cannot be read, another program added a marker to it, or you changed the setting for where markers are kept.
-- With markers kept in the comment, `Ctrl+Z` no longer brings back a marker you deleted in another program.
+- With markers kept in the comment, `Ctrl+Z` no longer brings back a marker that was still in the video and that you deleted there in another program.
 
 # 0.329
 ## Fixed

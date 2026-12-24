@@ -102,8 +102,6 @@ impl FolderWorkspace {
         markers: Vec<Marker>,
         text: &str,
     ) -> Task<Message> {
-        // For a write of the markers that is not part of the clip's save.
-        self.markers_left_in_video.remove(&id);
         if self.unsaved_markers.insert(id, markers).is_none() {
             Self::notice(text)
         } else {
@@ -123,6 +121,7 @@ impl FolderWorkspace {
             Ok(()) => {
                 self.clear_from_video.remove(&id);
                 self.markers_in_video.remove(&id);
+                self.markers_left_in_video.remove(&id);
             }
             Err(e) => {
                 log::warn!("markers of {path:?} are in the comment, not out of the video: {e:?}");
@@ -130,13 +129,15 @@ impl FolderWorkspace {
         }
     }
 
-    /// The clip `file` was just opened: of the markers its last save left in the video, the ones
-    /// the video does not have any more were deleted by another program.
+    /// The clip `file` was just opened: of the markers frename left in its video, the ones the
+    /// video does not have any more were deleted by another program.
     pub(super) fn note_markers_deleted_elsewhere(&mut self, file: &frename_core::File) {
+        let id = file.id();
         let shown = guids(self.file_workspace.markers().unwrap_or_default());
-        self.markers_deleted_elsewhere
-            .retain(|guid| !shown.contains(guid));
-        let Some(left) = self.markers_left_in_video.get(&file.id()) else {
+        if let Some(deleted) = self.markers_deleted_elsewhere.get_mut(&id) {
+            deleted.retain(|guid| !shown.contains(guid));
+        }
+        let Some(left) = self.markers_left_in_video.get(&id) else {
             return;
         };
         if left.is_subset(&shown) {
@@ -146,6 +147,8 @@ impl FolderWorkspace {
         if let Some(held) = FileTagger::load_markers(file.file_path()) {
             let held = guids(&held);
             self.markers_deleted_elsewhere
+                .entry(id)
+                .or_default()
                 .extend(left.difference(&held).cloned());
         }
     }
@@ -153,7 +156,7 @@ impl FolderWorkspace {
     /// The markers an undone move brings the clip `file` back with, when they are not where its
     /// comment and video say: its row has them, but the clip opened without them (#747, #751).
     /// The row of a clip that was gone at its save has them too (#520); a saved clip's has none.
-    /// Not the ones its last save left in the video, nor any another program deleted there.
+    /// Not the ones frename left in its video, nor any another program deleted there.
     /// When the row's comment has the marker lines, they are shown already, or the setting was
     /// switched to the video since: then they stay text there, not markers twice.
     pub(super) fn give_back_markers(&mut self, file: &frename_core::File) {
@@ -166,9 +169,8 @@ impl FolderWorkspace {
         }
         let mut shown = self.file_workspace.markers().unwrap_or_default().to_vec();
         let mut not_lost = guids(&shown);
-        not_lost.extend(self.markers_deleted_elsewhere.iter().cloned());
-        if let Some(left) = self.markers_left_in_video.get(&file.id()) {
-            not_lost.extend(left.iter().cloned());
+        for known in [&self.markers_left_in_video, &self.markers_deleted_elsewhere] {
+            not_lost.extend(known.get(&file.id()).into_iter().flatten().cloned());
         }
         // One without a GUID was never frename's to move.
         let lost = row.markers().unwrap_or_default().iter();
@@ -184,7 +186,6 @@ impl FolderWorkspace {
             return;
         }
         shown.extend(lost);
-        frename_core::sort_markers(&mut shown);
         self.file_workspace.take_markers(shown);
         self.unsaved_after_undo.insert(file.id());
     }
@@ -691,6 +692,7 @@ impl FolderWorkspace {
             }
             Err(MarkersError::WriteFailed(reason)) => {
                 log::warn!("markers of {path:?} not saved, kept for the next save: {reason}");
+                self.markers_left_in_video.remove(&id);
                 self.keep_unsaved_markers(id, markers.to_vec(), &markers_not_saved())
             }
         }

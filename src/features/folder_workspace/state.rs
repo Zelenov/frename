@@ -212,13 +212,14 @@ pub struct FolderWorkspace {
     /// Files shown with the markers their video holds, while markers are kept in the comment:
     /// as read. Untouched, they stay in the video; edited, they move into the comment.
     markers_in_video: HashMap<FileId, Vec<Marker>>,
-    /// The markers (GUIDs) each file's last save left in its video: written there, or shown from
-    /// it and untouched. Of any other marker, an older step of the undo history may be all that
-    /// is left.
+    /// The markers (GUIDs) frename left in each file's video: written there, or shown from it and
+    /// untouched when the file was left. Gone from here once frename moves them out or fails to
+    /// write them: then an older step of the undo history may be all that has them.
     markers_left_in_video: HashMap<FileId, HashSet<String>>,
     /// The markers (GUIDs) another program deleted from a video frename had left them in, until
-    /// they are seen again: an undone move does not bring them back.
-    markers_deleted_elsewhere: HashSet<String>,
+    /// they are seen there again: an undone move does not bring them back. By file: copies of a
+    /// clip have markers with the same GUIDs.
+    markers_deleted_elsewhere: HashMap<FileId, HashSet<String>>,
     /// The open clip's state when it was opened or last saved: edits are journaled once the clip
     /// differs from this.
     journal_baseline: Option<(FileId, frename_core::recovery::Entry)>,
@@ -228,7 +229,7 @@ pub struct FolderWorkspace {
     journal_force: bool,
     /// Clips an undone move brought back with edits their files on disk do not have, as it renamed
     /// them back or a save could not write the edits: until their next save, the one after a redo
-    /// included (#611, #742).
+    /// included (#611, #742). Also a clip that was gone at its save, opened with its markers.
     unsaved_after_undo: HashSet<FileId>,
     /// Clips whose last save could not write their in/out points (or a changed comment).
     points_not_written: HashSet<FileId>,
@@ -410,7 +411,7 @@ impl FolderWorkspace {
             unsaved_markers: HashMap::new(),
             markers_in_video: HashMap::new(),
             markers_left_in_video: HashMap::new(),
-            markers_deleted_elsewhere: HashSet::new(),
+            markers_deleted_elsewhere: HashMap::new(),
             solo: solo::Solo::default(),
             journal_baseline: None,
             journal_written: None,
@@ -1601,11 +1602,11 @@ impl FolderWorkspace {
             self.pending_markers(file.id())
         };
         self.file_workspace.set_file(Some(opened));
-        // The pending snapshot's comment has its marker lines taken out, so the markers it
-        // carries are the ones to show, not those read from the comment (or the video).
         if !same_file {
             self.note_markers_deleted_elsewhere(&file);
         }
+        // The pending snapshot's comment has its marker lines taken out, so the markers it
+        // carries are the ones to show, not those read from the comment (or the video).
         if let Some(markers) = pending_markers {
             self.file_workspace.take_markers(markers);
         } else if !same_file && !reread {
@@ -2317,6 +2318,9 @@ impl FolderWorkspace {
         // The job renamed files behind the history: undoing across it would use stale paths.
         // Cleared, not replaced: a move still waiting for its save keeps its mark (#490).
         self.history.clear();
+        // The job may have moved markers in or out of the videos.
+        self.markers_left_in_video.clear();
+        self.markers_deleted_elsewhere.clear();
         // The job may have written subtitles: the plan is made again.
         let load_comments =
             Task::batch([self.load_next_comment_batch(false), self.subtitle_reads()]);
@@ -2566,7 +2570,6 @@ impl FolderWorkspace {
         let saved_state = snapshot.clone();
         let mut snapshot = snapshot;
         let mut moved_markers = None;
-        self.markers_left_in_video.remove(&id);
         let markers_saved = match (snapshot.markers(), frename_core::marker_storage()) {
             // Shown from the video and not touched: they stay where they are.
             (Some(markers), frename_core::MarkerStorage::Comment)
@@ -2584,6 +2587,7 @@ impl FolderWorkspace {
                 moved_markers = Some(wanted);
                 if self.markers_in_video.contains_key(&id) {
                     self.clear_from_video.insert(id);
+                    self.markers_left_in_video.remove(&id);
                 }
                 Task::none()
             }
@@ -2720,7 +2724,6 @@ impl FolderWorkspace {
         // back to it still shows the comment to copy out (the journal has no entry for a clip
         // that vanished before the edit, #520).
         let row = if report.gone {
-            self.markers_left_in_video.remove(&id);
             &saved_state
         } else {
             &snapshot_after_save
@@ -9598,6 +9601,16 @@ mod tests {
         workspace.file_workspace().markers().map(<[_]>::to_vec)
     }
 
+    /// Recolor the first marker, which the clip's video holds, and go to the next clip: with
+    /// markers kept in the comment, all of them move there.
+    fn move_markers_into_comment(workspace: &mut FolderWorkspace) {
+        use crate::features::markers::Message as M;
+        let guid = first_marker_guid(workspace);
+        let red = frename_core::MarkerColor::Red;
+        send_marker(workspace, M::SetColor(guid, red), 0);
+        step(workspace, Message::Folder(folder::Message::NextFile));
+    }
+
     /// To the next clip and back, each step with its save.
     fn leave_and_return(workspace: &mut FolderWorkspace) {
         for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
@@ -9667,16 +9680,12 @@ mod tests {
     /// back to the first move, the clip still has them, and its save writes them into the video.
     #[test]
     fn undoing_past_the_move_of_markers_keeps_them_after_the_setting_was_switched() {
-        use crate::features::markers::Message as M;
         let test_dir = TestDirectory::new(2);
         let storage = frename_core::MarkerStorage::Comment;
         let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
         let left = shown_markers(&workspace);
         leave_and_return(&mut workspace);
-        let guid = first_marker_guid(&workspace);
-        let red = frename_core::MarkerColor::Red;
-        send_marker(&mut workspace, M::SetColor(guid, red), 0);
-        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        move_markers_into_comment(&mut workspace);
         let _in_video = comment_file_storage(frename_core::MarkerStorage::InVideo);
         for _ in 0..4 {
             step(&mut workspace, Message::Undo);
@@ -9772,16 +9781,12 @@ mod tests {
     /// video. Undone back to the first move, the clip has them all, and a save keeps them.
     #[test]
     fn undoing_past_the_move_of_markers_keeps_them_beside_a_new_one_in_the_video() {
-        use crate::features::markers::Message as M;
         let test_dir = TestDirectory::new(2);
         let storage = frename_core::MarkerStorage::Comment;
         let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
         let mut wanted = shown_markers(&workspace).expect("markers");
         leave_and_return(&mut workspace);
-        let guid = first_marker_guid(&workspace);
-        let red = frename_core::MarkerColor::Red;
-        send_marker(&mut workspace, M::SetColor(guid, red), 0);
-        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        move_markers_into_comment(&mut workspace);
         let added = frename_core::Marker::new(30_000);
         let file = test_dir.target_file();
         let none_known = std::collections::HashSet::new();
@@ -9801,16 +9806,12 @@ mod tests {
     /// into the video with their GUIDs in capitals. The undone move shows each once.
     #[test]
     fn an_undone_move_knows_a_marker_by_its_guid_in_other_letters() {
-        use crate::features::markers::Message as M;
         let test_dir = TestDirectory::new(2);
         let storage = frename_core::MarkerStorage::Comment;
         let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
         let mut rewritten = shown_markers(&workspace).expect("markers");
         leave_and_return(&mut workspace);
-        let guid = first_marker_guid(&workspace);
-        let red = frename_core::MarkerColor::Red;
-        send_marker(&mut workspace, M::SetColor(guid, red), 0);
-        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        move_markers_into_comment(&mut workspace);
         for marker in &mut rewritten {
             marker.guid = marker.guid.as_ref().map(|guid| guid.to_uppercase());
         }
@@ -9821,6 +9822,114 @@ mod tests {
             step(&mut workspace, Message::Undo);
         }
         assert_eq!(shown_markers(&workspace).map(|m| m.len()), Some(2));
+    }
+
+    /// Another program deletes every marker from the video of clip `i`.
+    fn delete_markers_elsewhere(test_dir: &TestDirectory, i: usize) {
+        let path = test_dir.file_path(&format!("file_{i}.mp4"));
+        let held = frename_core::FileTagger::load_markers(&path).unwrap_or_default();
+        let known = super::marker_actions::guids(&held);
+        frename_core::FileTagger::save_markers(&path, &[], &known).expect("deleted");
+    }
+
+    /// Clips 1 and up get the markers of clip 0, as copies of it have.
+    fn copy_markers(workspace: &FolderWorkspace, test_dir: &TestDirectory, copies: usize) {
+        let markers = shown_markers(workspace).expect("markers");
+        for i in 1..=copies {
+            let path = test_dir.file_path(&format!("file_{i}.mp4"));
+            frename_core::FileTagger::save_markers(&path, &markers, &Default::default())
+                .expect("a copy");
+        }
+    }
+
+    /// #751 (review): a copy of the clip has the same marker. Seeing it there does not undo that
+    /// another program deleted it from the clip.
+    #[test]
+    fn a_marker_deleted_elsewhere_is_not_brought_back_by_a_copy_of_the_clip() {
+        let test_dir = TestDirectory::new(2);
+        let storage = frename_core::MarkerStorage::InVideo;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
+        copy_markers(&workspace, &test_dir, 1);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        assert_eq!(shown_markers(&workspace).map(|m| m.len()), Some(1), "copy");
+        delete_markers_elsewhere(&test_dir, 0);
+        for to in [folder::Message::PreviousFile, folder::Message::NextFile] {
+            step(&mut workspace, Message::Folder(to));
+        }
+        for _ in 0..3 {
+            step(&mut workspace, Message::Undo);
+        }
+        assert_eq!(shown_markers(&workspace), Some(Vec::new()));
+    }
+
+    /// #751 (review): the marker is deleted from a copy only. The clip whose marker frename moved
+    /// into the comment gets it back.
+    #[test]
+    fn a_marker_deleted_from_a_copy_of_the_clip_is_still_given_back() {
+        let test_dir = TestDirectory::new(3);
+        let storage = frename_core::MarkerStorage::Comment;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 3, 1, storage);
+        let left = shown_markers(&workspace);
+        copy_markers(&workspace, &test_dir, 1);
+        leave_and_return(&mut workspace);
+        move_markers_into_comment(&mut workspace);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        delete_markers_elsewhere(&test_dir, 1);
+        for _ in 0..5 {
+            step(&mut workspace, Message::Undo);
+        }
+        assert_eq!(shown_markers(&workspace), left);
+    }
+
+    /// #751 (review): a clip whose video could not be read when it was open is left: that says
+    /// nothing about the markers frename left in it before.
+    #[test]
+    fn leaving_a_clip_with_an_unreadable_video_keeps_what_was_left_in_it() {
+        for storage in [
+            frename_core::MarkerStorage::InVideo,
+            frename_core::MarkerStorage::Comment,
+        ] {
+            let test_dir = TestDirectory::new(2);
+            let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
+            let clip = file_id_at(&workspace, 0);
+            leave_and_return(&mut workspace);
+            let left = workspace.markers_left_in_video.get(&clip).cloned();
+            assert_eq!(
+                left.as_ref().map(|guids| guids.len()),
+                Some(1),
+                "{storage:?}"
+            );
+            // As the clip opens when its video cannot be read.
+            let unread = (storage == frename_core::MarkerStorage::Comment).then(Vec::new);
+            workspace.file_workspace.tag_list_mut().set_markers(unread);
+            workspace.markers_in_video.remove(&clip);
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert_eq!(
+                workspace.markers_left_in_video.get(&clip),
+                left.as_ref(),
+                "{storage:?}"
+            );
+        }
+    }
+
+    /// #751: a batch action may move markers out of the videos: what frename left in them, or
+    /// found deleted, is not known any more. The undo history starts again too.
+    #[test]
+    fn a_batch_action_forgets_which_markers_were_left_in_the_videos() {
+        let test_dir = TestDirectory::new(2);
+        let storage = frename_core::MarkerStorage::InVideo;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        delete_markers_elsewhere(&test_dir, 0);
+        step(
+            &mut workspace,
+            Message::Folder(folder::Message::PreviousFile),
+        );
+        assert!(!workspace.markers_left_in_video.is_empty(), "setup");
+        assert!(!workspace.markers_deleted_elsewhere.is_empty(), "setup");
+        let _ = workspace.batch_finished();
+        assert!(workspace.markers_left_in_video.is_empty());
+        assert!(workspace.markers_deleted_elsewhere.is_empty());
     }
 
     /// #751 (review): the row of a clip that was gone at its save keeps the edits (#520); opened
