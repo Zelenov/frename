@@ -1597,7 +1597,7 @@ impl FolderWorkspace {
         }
         if !same_file {
             self.markers_loaded(file.id());
-            if self.file_workspace.markers_from_step() {
+            if self.file_workspace.markers_from_row() {
                 self.unsaved_after_undo.insert(file.id());
             }
             self.journal_reset_baseline();
@@ -2741,12 +2741,9 @@ impl FolderWorkspace {
             // would show them as if they had been saved.
             let snapshot_before = if refused {
                 let mut on_disk = snapshot_after_save.clone();
-                // The reparse does not read the markers the video holds. An edit can move them
-                // into the comment later; the undo gives them back from here (#747).
-                let in_video = snapshot
-                    .markers()
-                    .filter(|markers| self.markers_untouched_in_video(id, markers));
-                on_disk.set_markers(in_video.map(<[Marker]>::to_vec));
+                // The reparse does not read markers. The ones the video held may move into the
+                // comment later; the undo gives them back from here (#747).
+                on_disk.set_markers(snapshot.markers().map(<[Marker]>::to_vec));
                 on_disk
             } else {
                 snapshot
@@ -9587,23 +9584,37 @@ mod tests {
     #[test]
     fn undoing_past_the_move_of_markers_into_the_comment_keeps_them() {
         use crate::features::markers::Message as M;
-        for refused in [false, true] {
+        let red = frename_core::MarkerColor::Red;
+        for (refused, edited_first, comment_in_video) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (false, false, true),
+            (true, false, true),
+            (true, true, true),
+        ] {
+            let case = format!("{refused}, {edited_first}, {comment_in_video}");
             let test_dir = TestDirectory::new(2);
             let storage = frename_core::MarkerStorage::Comment;
             let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
+            let _in_video = comment_in_video.then(video_comment_storage);
             let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-            let in_video = shown(&workspace).expect("markers");
-            assert_eq!(in_video.len(), 2, "setup");
+            assert_eq!(shown(&workspace).map(|m| m.len()), Some(2), "setup");
             if refused {
                 let taken = test_dir.file_path("pick.file_0.mp4");
                 std::fs::write(taken, []).expect("the name is taken");
                 pick_tag(&mut workspace);
             }
+            if edited_first {
+                let guid = first_marker_guid(&workspace);
+                let blue = frename_core::MarkerColor::Blue;
+                send_marker(&mut workspace, M::SetColor(guid, blue), 0);
+            }
+            let left = shown(&workspace);
             for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
                 step(&mut workspace, Message::Folder(to));
             }
             let guid = first_marker_guid(&workspace);
-            let red = frename_core::MarkerColor::Red;
             send_marker(&mut workspace, M::SetColor(guid, red), 0);
             let recolored = shown(&workspace);
             step(&mut workspace, Message::Folder(folder::Message::NextFile));
@@ -9614,21 +9625,20 @@ mod tests {
             for _ in 0..4 {
                 step(&mut workspace, Message::Undo);
             }
-            let undone = Some(in_video);
-            assert_eq!(shown(&workspace), undone, "undone, refused: {refused}");
+            assert_eq!(shown(&workspace), left, "undone, {case}");
             let id = file_id_at(&workspace, 0);
             assert!(workspace.unsaved_after_undo.contains(&id), "in no file yet");
             for _ in 0..3 {
                 step(&mut workspace, Message::Redo);
             }
-            assert_eq!(shown(&workspace), recolored, "redone, refused: {refused}");
+            assert_eq!(shown(&workspace), recolored, "redone, {case}");
             for _ in 0..3 {
                 step(&mut workspace, Message::Undo);
             }
             for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
                 step(&mut workspace, Message::Folder(to));
             }
-            assert_eq!(shown(&workspace), undone, "saved, refused: {refused}");
+            assert_eq!(shown(&workspace), left, "saved, {case}");
         }
     }
 
