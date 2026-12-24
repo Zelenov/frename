@@ -9474,6 +9474,46 @@ mod tests {
         }
     }
 
+    /// #745: the marker steps of a clip left and opened again are undone and redone, wherever the
+    /// markers are kept.
+    #[test]
+    fn marker_steps_are_undone_after_the_clip_was_reopened() {
+        use crate::features::markers::Message as M;
+        for storage in [
+            frename_core::MarkerStorage::InVideo,
+            frename_core::MarkerStorage::Comment,
+        ] {
+            let _storage = comment_file_storage(storage);
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = marker_workspace(&test_dir, 2);
+            let colors = |w: &FolderWorkspace| -> Vec<_> {
+                let markers = w.file_workspace().markers().unwrap_or_default();
+                markers.iter().map(|m| m.color).collect()
+            };
+            send_marker(&mut workspace, M::Add, 1_000);
+            let added = colors(&workspace);
+            let guid = first_marker_guid(&workspace);
+            let red = frename_core::MarkerColor::Red;
+            send_marker(&mut workspace, M::SetColor(guid, red), 0);
+            assert_eq!(colors(&workspace), [red], "setup: {storage:?}");
+
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            for round in 0..2 {
+                step(&mut workspace, Message::Undo);
+                assert_eq!(colors(&workspace), [red], "{storage:?} {round}: back");
+                step(&mut workspace, Message::Undo);
+                assert_eq!(colors(&workspace), added, "{storage:?} {round}: color");
+                step(&mut workspace, Message::Undo);
+                assert!(colors(&workspace).is_empty(), "{storage:?} {round}: added");
+                step(&mut workspace, Message::Redo);
+                assert_eq!(colors(&workspace), added, "{storage:?} {round}: redone");
+                step(&mut workspace, Message::Redo);
+                assert_eq!(colors(&workspace), [red], "{storage:?} {round}: redone");
+                step(&mut workspace, Message::Redo);
+            }
+        }
+    }
+
     /// #733: an In point set before a move that renamed nothing is still there when both were
     /// undone and redone and the move is undone again, also when the clip's save had not run yet
     /// when the move was redone.

@@ -1,3 +1,7 @@
+# 0.328
+## Fixed
+- With markers kept in the comment, `Ctrl+Z` and `Ctrl+Y` of a marker work again after you left the clip and came back. Before, `Ctrl+Z` did nothing and `Ctrl+Y` added the marker a second time.
+
 # 0.326
 ## Fixed
 - `Ctrl+Z` no longer stops with "no longer in the folder" after you undo several steps and redo them. This happened when a clip could not be renamed the first time you left it (it was in use, read-only, or the name was taken) and you tagged it again later.

@@ -595,6 +595,34 @@ pub fn markers_from_comment(comment: &str) -> (String, Vec<Marker>) {
     (text, markers)
 }
 
+/// Give markers read from a comment the ids they had before: a line keeps none, so
+/// [`markers_from_comment`] gives each a new one, and the undo steps, which find a marker by its
+/// GUID, would no longer know it (#745). `known` are the clip's markers as it was left; one read
+/// from the line it is written as is the same marker.
+pub fn keep_marker_ids(read: &mut [Marker], known: &[Marker]) {
+    let line = |marker: &Marker| {
+        let mut marker = marker.clone();
+        // A pause of the AI has no color in the comment and reads back white (#680).
+        if marker.is_ai_pause() {
+            marker.color = AI_MARKER_COLOR;
+        }
+        format_marker_line(&marker)
+    };
+    let mut known: Vec<(String, &Marker)> = known
+        .iter()
+        .filter(|m| m.guid.is_some())
+        .map(|m| (line(m), m))
+        .collect();
+    for marker in read {
+        let written = line(marker);
+        if let Some(at) = known.iter().position(|(line, _)| *line == written) {
+            let (_, same) = known.remove(at);
+            marker.guid = same.guid.clone();
+            marker.id = same.id.clone();
+        }
+    }
+}
+
 /// A segment line of the AI block for `marker`: `0:00–0:14 Street.`
 fn format_ai_line(marker: &Marker) -> String {
     let mut line = format_marker_time(marker.start_ms);
@@ -1768,6 +1796,35 @@ mod tests {
         assert_eq!(moved.updated.len(), 1);
         assert_eq!(moved.updated[0].name, "The main gate");
         assert!(!moved.updated[0].ai);
+    }
+
+    /// #745: read back from the comment they were written into, markers get their ids back, each
+    /// its own, also the AI's and its pauses. One changed since is another marker.
+    #[test]
+    fn markers_read_back_from_a_comment_keep_their_ids() {
+        let mut known = vec![
+            marker(1_000, 0, "Same", ""),
+            marker(1_000, 0, "Same", ""),
+            marker(20_000, 3_000, "Range", "with a comment"),
+            marker(30_000, 0, "Changed", ""),
+        ];
+        let mut pause = marker(40_000, 2_000, "Pause", "");
+        (pause.ai, pause.color) = (true, PAUSE_MARKER_COLOR);
+        known.push(pause);
+        let mut read = known.clone();
+        for m in &mut read {
+            let fresh = Marker::new(0);
+            (m.guid, m.id) = (fresh.guid, fresh.id);
+        }
+        read[3].name = "Changed since".to_string();
+        (read[4].ai, read[4].color) = (true, AI_MARKER_COLOR);
+        let fresh = read[3].guid.clone();
+        keep_marker_ids(&mut read, &known);
+        for i in [0, 1, 2, 4] {
+            assert_eq!(read[i].guid, known[i].guid, "{i}");
+            assert_eq!(read[i].id, known[i].id, "{i}");
+        }
+        assert_eq!(read[3].guid, fresh);
     }
 
     #[test]
