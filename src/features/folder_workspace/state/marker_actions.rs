@@ -3,6 +3,7 @@
 //! so saving, undo and renames carry them; this module also writes them into the file when it
 //! is saved.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use frename_core::{
@@ -20,6 +21,11 @@ use crate::features::media_viewer::{self, video};
 /// `Shift+F1` skips a marker the playhead passed less than this ago, so pressing it again
 /// while playing goes on to the one before instead of back to the same one.
 const PREVIOUS_SLACK_MS: u64 = 750;
+
+/// The GUIDs of `markers`.
+pub(super) fn guids(markers: &[Marker]) -> HashSet<String> {
+    markers.iter().filter_map(|m| m.guid.clone()).collect()
+}
 
 /// Said when markers could not be written into the video, or into a comment inside it.
 pub(super) fn markers_not_saved() -> String {
@@ -93,6 +99,7 @@ impl FolderWorkspace {
         markers: Vec<Marker>,
         text: &str,
     ) -> Task<Message> {
+        self.markers_left_in_video.remove(&id);
         if self.unsaved_markers.insert(id, markers).is_none() {
             Self::notice(text)
         } else {
@@ -112,7 +119,6 @@ impl FolderWorkspace {
             Ok(()) => {
                 self.clear_from_video.remove(&id);
                 self.markers_in_video.remove(&id);
-                self.markers_in_steps.insert(id);
             }
             Err(e) => {
                 log::warn!("markers of {path:?} are in the comment, not out of the video: {e:?}");
@@ -121,23 +127,35 @@ impl FolderWorkspace {
     }
 
     /// The markers an undone move brings the clip `file` back with, when they are not where its
-    /// comment and video say: the clip opened without any, though its row has them (#747, #751).
-    /// Only when frename took them from there, or could not write them; ones another program
-    /// deleted stay deleted. When the row's comment has the marker lines but shows none, the
-    /// setting was switched to the video since: they stay text there, not markers twice.
+    /// comment and video say: its row has them, but the clip opened without them (#747, #751).
+    /// Not the ones its last save left in the video: another program deleted those.
+    /// When the row's comment has the marker lines, they are shown already, or the setting was
+    /// switched to the video since: then they stay text there, not markers twice.
     pub(super) fn give_back_markers(&mut self, file: &frename_core::File) {
-        let shown = self.file_workspace.markers().unwrap_or_default();
-        let row = file.snapshot().markers().unwrap_or_default();
-        if row.is_empty()
-            || !shown.is_empty()
-            || !self.markers_in_steps.contains(&file.id())
-            || !frename_core::markers_from_comment(file.snapshot().comment())
-                .1
-                .is_empty()
+        let row = file.snapshot();
+        if !frename_core::markers_from_comment(row.comment())
+            .1
+            .is_empty()
         {
             return;
         }
-        self.file_workspace.take_markers(row.to_vec());
+        let mut shown = self.file_workspace.markers().unwrap_or_default().to_vec();
+        let mut here = guids(&shown);
+        if let Some(left) = self.markers_left_in_video.get(&file.id()) {
+            here.extend(left.iter().cloned());
+        }
+        // One without a GUID was never frename's to move.
+        let lost = row.markers().unwrap_or_default().iter();
+        let lost: Vec<Marker> = lost
+            .filter(|m| m.guid.as_ref().is_some_and(|guid| !here.contains(guid)))
+            .cloned()
+            .collect();
+        if lost.is_empty() {
+            return;
+        }
+        shown.extend(lost);
+        frename_core::sort_markers(&mut shown);
+        self.file_workspace.take_markers(shown);
         self.unsaved_after_undo.insert(file.id());
     }
 
@@ -633,9 +651,9 @@ impl FolderWorkspace {
     ) -> Task<Message> {
         match result {
             Ok(()) => {
-                self.known_marker_guids
-                    .extend(markers.iter().filter_map(|m| m.guid.clone()));
+                self.known_marker_guids.extend(guids(markers));
                 self.unsaved_markers.remove(&id);
+                self.markers_left_in_video.insert(id, guids(markers));
                 Task::none()
             }
             Err(MarkersError::CannotHoldMarkers | MarkersError::Damaged) => {
