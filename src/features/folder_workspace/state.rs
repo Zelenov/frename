@@ -9741,11 +9741,7 @@ mod tests {
         frename_core::FileTagger::save_markers(
             &path,
             &[],
-            &left
-                .iter()
-                .flatten()
-                .filter_map(|m| m.guid.clone())
-                .collect(),
+            &super::marker_actions::guids(left.as_deref().unwrap_or_default()),
         )
         .expect("not in the video");
         let failed = Err(frename_core::MarkersError::WriteFailed("in use".into()));
@@ -9799,6 +9795,32 @@ mod tests {
         assert_eq!(shown_markers(&workspace), Some(wanted.clone()), "undone");
         leave_and_return(&mut workspace);
         assert_eq!(shown_markers(&workspace), Some(wanted), "saved");
+    }
+
+    /// #751 (review): the markers moved into the comment, then another program writes them back
+    /// into the video with their GUIDs in capitals. The undone move shows each once.
+    #[test]
+    fn an_undone_move_knows_a_marker_by_its_guid_in_other_letters() {
+        use crate::features::markers::Message as M;
+        let test_dir = TestDirectory::new(2);
+        let storage = frename_core::MarkerStorage::Comment;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
+        let mut rewritten = shown_markers(&workspace).expect("markers");
+        leave_and_return(&mut workspace);
+        let guid = first_marker_guid(&workspace);
+        let red = frename_core::MarkerColor::Red;
+        send_marker(&mut workspace, M::SetColor(guid, red), 0);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        for marker in &mut rewritten {
+            marker.guid = marker.guid.as_ref().map(|guid| guid.to_uppercase());
+        }
+        let file = test_dir.target_file();
+        frename_core::FileTagger::save_markers(&file, &rewritten, &Default::default())
+            .expect("written back by another program");
+        for _ in 0..4 {
+            step(&mut workspace, Message::Undo);
+        }
+        assert_eq!(shown_markers(&workspace).map(|m| m.len()), Some(2));
     }
 
     /// #751 (review): the row of a clip that was gone at its save keeps the edits (#520); opened

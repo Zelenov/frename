@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use frename_core::{
-    AddMarkerCommand, DeleteMarkerCommand, FileId, FileTagger, Marker, MarkersError,
-    SetMarkerColorCommand, SetMarkerNameCommand, SetMarkerSpanCommand, MARKER_SNAP_MS,
+    normalize_guid, AddMarkerCommand, DeleteMarkerCommand, FileId, FileTagger, Marker,
+    MarkersError, SetMarkerColorCommand, SetMarkerNameCommand, SetMarkerSpanCommand,
+    MARKER_SNAP_MS,
 };
 use iced::widget::operation;
 use iced::Task;
@@ -22,9 +23,11 @@ use crate::features::media_viewer::{self, video};
 /// while playing goes on to the one before instead of back to the same one.
 const PREVIOUS_SLACK_MS: u64 = 750;
 
-/// The GUIDs of `markers`.
+/// The GUIDs of `markers`, as compared ([`normalize_guid`]): another program may write one back
+/// in other letters.
 pub(super) fn guids(markers: &[Marker]) -> HashSet<String> {
-    markers.iter().filter_map(|m| m.guid.clone()).collect()
+    let guids = markers.iter().filter_map(|m| m.guid.as_deref());
+    guids.map(normalize_guid).collect()
 }
 
 /// Said when markers could not be written into the video, or into a comment inside it.
@@ -170,7 +173,11 @@ impl FolderWorkspace {
         // One without a GUID was never frename's to move.
         let lost = row.markers().unwrap_or_default().iter();
         let lost: Vec<Marker> = lost
-            .filter(|m| m.guid.as_ref().is_some_and(|guid| !not_lost.contains(guid)))
+            .filter(|m| {
+                m.guid
+                    .as_deref()
+                    .is_some_and(|guid| !not_lost.contains(&normalize_guid(guid)))
+            })
             .cloned()
             .collect();
         if lost.is_empty() {

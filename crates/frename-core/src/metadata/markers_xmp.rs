@@ -72,7 +72,7 @@ impl Rate {
 }
 
 /// A GUID as compared: without the `xmp:id:` prefix some writers add, in lower case.
-pub(crate) fn normalize_guid(guid: &str) -> String {
+pub fn normalize_guid(guid: &str) -> String {
     let guid = guid.trim();
     guid.strip_prefix("xmp:id:")
         .unwrap_or(guid)
