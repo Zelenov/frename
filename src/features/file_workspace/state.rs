@@ -107,17 +107,19 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                         // A comment without marker lines, on a clip whose video holds some:
                         // they are shown, and move into the comment on the first edit.
                         if markers.is_empty() {
-                            if let Some(held) =
-                                frename_core::FileTagger::load_markers(f.file_path())
-                                    .filter(|held| !held.is_empty())
-                            {
-                                self.markers_from_video = Some(held.clone());
-                                markers = held;
-                            } else if let Some(held) = f.snapshot().markers() {
+                            match frename_core::FileTagger::load_markers(f.file_path()) {
+                                Some(held) if !held.is_empty() => {
+                                    self.markers_from_video = Some(held.clone());
+                                    markers = held;
+                                }
                                 // An undone move from when the video held them; they moved into
                                 // the comment since, and the next save writes them there (#747).
-                                markers = held.to_vec();
-                                self.markers_from_row = !markers.is_empty();
+                                Some(_) => {
+                                    markers = f.snapshot().markers().unwrap_or_default().to_vec();
+                                    self.markers_from_row = !markers.is_empty();
+                                }
+                                // The video cannot be read now: it may hold them still.
+                                None => {}
                             }
                         }
                         Some(markers)
