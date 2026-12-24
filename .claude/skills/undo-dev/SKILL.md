@@ -151,6 +151,11 @@ pending_file_updated: Option<(PathBuf, FileSnapshot, Option<usize>)>,
 Capture `from_index = self.directory.as_ref().and_then(|d| d.selected_index())` in
 `select_next()`, `select_previous()`, and `select_file_at()` **before** advancing.
 
+### Marker commands (`commands/marker.rs`)
+
+They find their marker by its GUID. A marker kept in the comment has none there, so
+`FileWorkspace::set_file` gives it back with `keep_marker_ids` when the clip is opened again (#745).
+
 ### `ReorderTagCommand`  (`commands/reorder_tag.rs`)
 
 ```rust

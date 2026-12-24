@@ -65,13 +65,12 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     /// The same file again (same [`FileId`], e.g. after an in-place rename or an undo refresh)
     /// only takes its new path: the tag list keeps the edits not saved yet, markers included,
     /// which must not be read from the file again while a save of them may still be waiting.
-    /// Another file gets its clip markers read from the file.
+    /// Another file gets its clip markers read from the file; read from its comment, they get back
+    /// the ids they had when it was left.
     pub fn set_file(&mut self, file: Option<File>) {
-        if let (Some(open), Some(markers)) = (&self.file, self.tag_list.markers()) {
-            self.markers_left.insert(open.id(), markers.to_vec());
-        }
         match file {
             None => {
+                self.remember_markers();
                 self.loading = false;
                 self.file = None;
                 self.tag_list = TagList::new(self.store.clone(), FileSnapshot::default());
@@ -85,6 +84,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                     self.file = Some(f);
                     return;
                 }
+                self.remember_markers();
                 let mut snapshot = f.snapshot().clone();
                 // Markers kept in the comment come out of it while the file is open: they are
                 // edited as markers, and saving writes them back as lines.
@@ -119,6 +119,13 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                 self.tag_list = TagList::new(self.store.clone(), snapshot);
                 self.tag_list.set_markers(markers);
             }
+        }
+    }
+
+    /// The open clip is being left: keep its markers for [`Self::markers_left`].
+    fn remember_markers(&mut self) {
+        if let (Some(open), Some(markers)) = (&self.file, self.tag_list.markers()) {
+            self.markers_left.insert(open.id(), markers.to_vec());
         }
     }
 

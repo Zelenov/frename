@@ -595,28 +595,31 @@ pub fn markers_from_comment(comment: &str) -> (String, Vec<Marker>) {
     (text, markers)
 }
 
-/// Give markers read from a comment the ids they had before: a line keeps none, so
+/// Give markers read from a comment the ids they had before: a line holds none, so
 /// [`markers_from_comment`] gives each a new one, and the undo steps, which find a marker by its
-/// GUID, would no longer know it (#745). `known` are the clip's markers as it was left; one read
-/// from the line it is written as is the same marker.
+/// GUID, would no longer know it (#745). `known` are the clip's markers as it was left. A marker
+/// on the moment of one of them is that one; of several, the one of its name, then the one also
+/// the AI's or the editor's.
 pub fn keep_marker_ids(read: &mut [Marker], known: &[Marker]) {
-    let line = |marker: &Marker| {
-        let mut marker = marker.clone();
-        // A pause of the AI has no color in the comment and reads back white (#680).
-        if marker.is_ai_pause() {
-            marker.color = AI_MARKER_COLOR;
-        }
-        format_marker_line(&marker)
-    };
-    let mut known: Vec<(String, &Marker)> = known
-        .iter()
-        .filter(|m| m.guid.is_some())
-        .map(|m| (line(m), m))
-        .collect();
+    let mut known: Vec<&Marker> = known.iter().filter(|m| m.guid.is_some()).collect();
     for marker in read {
-        let written = line(marker);
-        if let Some(at) = known.iter().position(|(line, _)| *line == written) {
-            let (_, same) = known.remove(at);
+        let same = (0..known.len())
+            .filter(|&i| {
+                same_moment(
+                    known[i].start_ms,
+                    known[i].duration_ms,
+                    marker.start_ms,
+                    marker.duration_ms,
+                )
+            })
+            .min_by_key(|&i| {
+                (
+                    known[i].name.trim() != marker.name,
+                    known[i].ai != marker.ai,
+                )
+            });
+        if let Some(i) = same {
+            let same = known.remove(i);
             marker.guid = same.guid.clone();
             marker.id = same.id.clone();
         }
@@ -1798,33 +1801,40 @@ mod tests {
         assert!(!moved.updated[0].ai);
     }
 
-    /// #745: read back from the comment they were written into, markers get their ids back, each
-    /// its own, also the AI's and its pauses. One changed since is another marker.
+    /// #745: read back from the comment they were written into, with or without an AI block,
+    /// markers get their ids back, each its own. One a line typed since renamed keeps them too; a
+    /// line for another moment is a new marker.
     #[test]
     fn markers_read_back_from_a_comment_keep_their_ids() {
-        let mut known = vec![
-            marker(1_000, 0, "Same", ""),
-            marker(1_000, 0, "Same", ""),
+        let ai = |start, duration, name, color| {
+            let mut marker = marker(start, duration, name, "");
+            (marker.ai, marker.color) = (true, color);
+            marker
+        };
+        let known = [
+            marker(1_000, 0, "", ""),
             marker(20_000, 3_000, "Range", "with a comment"),
-            marker(30_000, 0, "Changed", ""),
+            marker(30_000, 0, "Mine", ""),
+            ai(40_000, 2_000, "Pause", PAUSE_MARKER_COLOR),
+            // Without a block, the two lines for 0:30 would join into one marker.
+            ai(30_000, 0, "Street", AI_MARKER_COLOR),
         ];
-        let mut pause = marker(40_000, 2_000, "Pause", "");
-        (pause.ai, pause.color) = (true, PAUSE_MARKER_COLOR);
-        known.push(pause);
-        let mut read = known.clone();
-        for m in &mut read {
-            let fresh = Marker::new(0);
-            (m.guid, m.id) = (fresh.guid, fresh.id);
+        let block = "AI: A walk.\n— Claude Haiku 4.5, 2026-09-26 —";
+        for (text, known) in [("", &known[..4]), (block, &known[..])] {
+            let comment = markers_into_comment(text, known);
+            let comment = format!("0:01 — Lion\n0:50 — New\n{comment}");
+            let (_, mut read) = markers_from_comment(&comment);
+            keep_marker_ids(&mut read, known);
+            for was in known {
+                let ids = |m: &Marker| (m.guid.clone(), m.id.clone());
+                let found = read.iter().filter(|m| ids(m) == ids(was));
+                let found: Vec<_> = found.map(|m| m.start_ms).collect();
+                assert_eq!(found, [was.start_ms], "{:?} in {comment}", was.name);
+            }
+            assert!(read.iter().any(|m| m.name == "Lion"), "{comment}");
+            let new = read.iter().find(|m| m.start_ms == 50_000).expect("new");
+            assert!(new.guid.is_some() && known.iter().all(|m| m.guid != new.guid));
         }
-        read[3].name = "Changed since".to_string();
-        (read[4].ai, read[4].color) = (true, AI_MARKER_COLOR);
-        let fresh = read[3].guid.clone();
-        keep_marker_ids(&mut read, &known);
-        for i in [0, 1, 2, 4] {
-            assert_eq!(read[i].guid, known[i].guid, "{i}");
-            assert_eq!(read[i].id, known[i].id, "{i}");
-        }
-        assert_eq!(read[3].guid, fresh);
     }
 
     #[test]
