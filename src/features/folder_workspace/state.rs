@@ -2742,7 +2742,6 @@ impl FolderWorkspace {
                     path_after: new_path,
                     snapshot_before,
                     snapshot_after: snapshot_after_save,
-                    redone: false,
                 }),
             );
         }
@@ -3812,7 +3811,10 @@ impl FolderWorkspace {
         let turns_a_video = self.history.undo_turns_a_video();
         let switches_file = self.history.undo_switches_file();
         let markers_only = self.history.undo_edits_open_video() && !turns_a_video;
-        let leaves_unsaved = self.history.undo_leaves_unsaved();
+        let leaves_unsaved = self
+            .directory
+            .as_ref()
+            .and_then(|dir| self.history.undo_leaves_unsaved(dir));
         // Inner block: limits the lifetime of dir/tl borrows so we can use self after.
         let result: Result<(), UndoError> = {
             let dir = self.directory.as_mut().expect("checked above");
@@ -3873,7 +3875,6 @@ impl FolderWorkspace {
         let turns_a_video = self.history.redo_turns_a_video();
         let switches_file = self.history.redo_switches_file();
         let markers_only = self.history.redo_edits_open_video() && !turns_a_video;
-        let saves_again = self.history.redo_saves_again();
         if let Some((id, edits)) = self.file_workspace.get_snapshot() {
             let edits = self.with_markers_in_comment(id, edits);
             self.history.redo_leaves(id, &edits);
@@ -3887,10 +3888,6 @@ impl FolderWorkspace {
             };
             self.history.redo(&mut ctx)
         };
-        // The redo renames the clip to the name its edits make again (#611).
-        if let (Ok(()), Some(id)) = (&result, saves_again) {
-            self.unsaved_after_undo.remove(&id);
-        }
         self.after_undo_redo(
             result,
             UndoKind {
@@ -9347,6 +9344,61 @@ mod tests {
         }
     }
 
+    /// #742: a tag redone and saved after a move that renamed nothing, then everything undone
+    /// before the video lets go. The list never has a name that is not on disk.
+    #[test]
+    fn quick_undos_keep_the_name_on_disk_in_the_list() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let plain = path_of(&workspace, clip);
+        std::fs::write(&plain, []).expect("the clip on disk");
+        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+            step_on_disk(&mut workspace, clip, Message::Folder(to));
+        }
+        pick_tag(&mut workspace);
+        step_on_disk(&mut workspace, clip, Message::Undo);
+        step_on_disk(&mut workspace, clip, Message::Redo);
+        let tagged = path_of(&workspace, clip);
+        assert_ne!(tagged, plain, "setup: saved with its tag");
+
+        for _ in 0..3 {
+            let _ = workspace.update(Message::Undo);
+            flush_file_opened(&mut workspace);
+        }
+        assert!(!workspace.history.can_undo(), "all undone");
+        assert_eq!(path_of(&workspace, clip), tagged, "not saved yet");
+        assert!(tagged.exists());
+        unload(&mut workspace);
+        assert_eq!(path_of(&workspace, clip), plain, "saved without the tag");
+        let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
+        assert!(shown.tags().is_empty());
+    }
+
+    /// #742: every save of the tag is refused. After undoing and redoing all, the undo of the
+    /// move brings the clip back as it was left, with its tag, unsaved.
+    #[test]
+    fn an_undone_move_gives_back_the_tag_no_save_could_write() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let plain = path_of(&workspace, clip);
+        let name = plain.file_name().expect("name").to_string_lossy();
+        std::fs::write(plain.with_file_name(format!("pick.{name}")), []).expect("the name taken");
+        pick_tag(&mut workspace);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        for message in [Message::Undo, Message::Undo, Message::Redo, Message::Redo] {
+            step(&mut workspace, message);
+        }
+        assert!(!workspace.unsaved_after_undo.contains(&clip));
+        let _ = workspace.update(Message::Undo);
+        assert!(workspace.unsaved_after_undo.contains(&clip), "journaled");
+        flush_file_opened(&mut workspace);
+        assert_eq!(path_of(&workspace, clip), plain);
+        let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
+        assert_eq!(shown.tags(), ["pick"]);
+    }
+
     /// #737: the save of a first move is refused, a later move saves the clip under another tag.
     /// All of it undone and redone, every step can be undone and redone again, also when the
     /// last redo and the undo come before the clip's save has run.
@@ -10676,6 +10728,11 @@ mod tests {
             crate::features::media_viewer::Message::Unloaded,
         ));
         assert!(!workspace.history.can_redo(), "redone");
+        // The next clip opens, and the one left is saved.
+        flush_file_opened(&mut workspace);
+        for (id, snapshot) in workspace.pending_file_updates.clone() {
+            let _ = workspace.update(Message::FileUpdated { id, snapshot });
+        }
         assert!(!workspace.unsaved_after_undo.contains(&a), "on disk again");
     }
 

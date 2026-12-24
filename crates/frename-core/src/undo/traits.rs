@@ -1,5 +1,5 @@
 use super::{UndoContext, UndoError};
-use crate::{FileId, FileSnapshot};
+use crate::{Directory, FileId, FileSnapshot};
 
 /// Trait implemented by every undoable command. Generic over the two store types used by
 /// `UndoContext` (SD for Directory, ST for TagList).
@@ -37,8 +37,8 @@ pub trait Undoable<SD, ST>: Send {
 
     /// The file undoing it leaves with edits that are not in the file on disk: an undone move
     /// renames the clip back to its name from before the move's save, while the clip comes back
-    /// with the edits that save applied, to be undone in turn (#611).
-    fn undo_leaves_unsaved(&self) -> Option<FileId> {
+    /// with the edits that save applied, to be undone in turn (#611). Asked before the undo.
+    fn undo_leaves_unsaved(&self, _directory: &Directory<SD>) -> Option<FileId> {
         None
     }
 }
