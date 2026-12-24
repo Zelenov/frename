@@ -157,6 +157,9 @@ Capture `from_index = self.directory.as_ref().and_then(|d| d.selected_index())` 
 They find their marker by its GUID. A marker kept in the comment has none there, so
 `FileWorkspace::set_file` gives it back with `keep_marker_ids` when the clip is opened again (#745).
 
+Markers a clip's video held when it was left may have moved into the comment since. An undone move gives
+them back from `snapshot_before.markers()`, so a step must keep them, a refused save's too (#747).
+
 ### `ReorderTagCommand`  (`commands/reorder_tag.rs`)
 
 ```rust

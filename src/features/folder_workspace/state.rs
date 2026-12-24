@@ -1597,6 +1597,9 @@ impl FolderWorkspace {
         }
         if !same_file {
             self.markers_loaded(file.id());
+            if self.file_workspace.markers_from_step() {
+                self.unsaved_after_undo.insert(file.id());
+            }
             self.journal_reset_baseline();
         }
         log::info!("Opening file: {}", file.file_path().display());
@@ -2737,7 +2740,14 @@ impl FolderWorkspace {
             // really on disk (snapshot_after_save), not the picked-but-unsaved tags, or Ctrl+Z
             // would show them as if they had been saved.
             let snapshot_before = if refused {
-                snapshot_after_save.clone()
+                let mut on_disk = snapshot_after_save.clone();
+                // The reparse does not read the markers the video holds. An edit can move them
+                // into the comment later; the undo gives them back from here (#747).
+                let in_video = snapshot
+                    .markers()
+                    .filter(|markers| self.markers_untouched_in_video(id, markers));
+                on_disk.set_markers(in_video.map(<[Marker]>::to_vec));
+                on_disk
             } else {
                 snapshot
             };
@@ -9571,35 +9581,55 @@ mod tests {
         }
     }
 
-    /// #747: a clip is left with its markers in the video, then an edit moves them into the
-    /// comment. Undone back to the first move, the clip still has them, and its save keeps them.
+    /// #747: a clip is left with its markers in the video, its save done or refused, then an edit
+    /// moves them into the comment. Undone back to the first move, the clip still has them, a
+    /// save keeps them, and the steps can be redone.
     #[test]
     fn undoing_past_the_move_of_markers_into_the_comment_keeps_them() {
         use crate::features::markers::Message as M;
-        let test_dir = TestDirectory::new(2);
-        let storage = frename_core::MarkerStorage::Comment;
-        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
-        let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
-        let in_video = shown(&workspace).expect("markers");
-        assert_eq!(in_video.len(), 2, "setup");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
-        let guid = first_marker_guid(&workspace);
-        let red = frename_core::MarkerColor::Red;
-        send_marker(&mut workspace, M::SetColor(guid, red), 0);
-        step(&mut workspace, Message::Folder(folder::Message::NextFile));
-        let held = frename_core::FileTagger::load_markers(&test_dir.target_file());
-        assert_eq!(held.unwrap_or_default(), [], "setup: out of the video");
+        for refused in [false, true] {
+            let test_dir = TestDirectory::new(2);
+            let storage = frename_core::MarkerStorage::Comment;
+            let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 2, storage);
+            let shown = |w: &FolderWorkspace| w.file_workspace().markers().map(<[_]>::to_vec);
+            let in_video = shown(&workspace).expect("markers");
+            assert_eq!(in_video.len(), 2, "setup");
+            if refused {
+                let taken = test_dir.file_path("pick.file_0.mp4");
+                std::fs::write(taken, []).expect("the name is taken");
+                pick_tag(&mut workspace);
+            }
+            for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+                step(&mut workspace, Message::Folder(to));
+            }
+            let guid = first_marker_guid(&workspace);
+            let red = frename_core::MarkerColor::Red;
+            send_marker(&mut workspace, M::SetColor(guid, red), 0);
+            let recolored = shown(&workspace);
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            let held = frename_core::FileTagger::load_markers(&test_dir.target_file());
+            assert_eq!(held.unwrap_or_default(), [], "setup: out of the video");
 
-        while workspace.history.can_undo() {
-            step(&mut workspace, Message::Undo);
+            // Back to the first move, not past the tag before it.
+            for _ in 0..4 {
+                step(&mut workspace, Message::Undo);
+            }
+            let undone = Some(in_video);
+            assert_eq!(shown(&workspace), undone, "undone, refused: {refused}");
+            let id = file_id_at(&workspace, 0);
+            assert!(workspace.unsaved_after_undo.contains(&id), "in no file yet");
+            for _ in 0..3 {
+                step(&mut workspace, Message::Redo);
+            }
+            assert_eq!(shown(&workspace), recolored, "redone, refused: {refused}");
+            for _ in 0..3 {
+                step(&mut workspace, Message::Undo);
+            }
+            for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
+                step(&mut workspace, Message::Folder(to));
+            }
+            assert_eq!(shown(&workspace), undone, "saved, refused: {refused}");
         }
-        assert_eq!(shown(&workspace), Some(in_video.clone()), "undone");
-        for to in [folder::Message::NextFile, folder::Message::PreviousFile] {
-            step(&mut workspace, Message::Folder(to));
-        }
-        assert_eq!(shown(&workspace), Some(in_video), "saved in the comment");
     }
 
     /// #745: the marker steps of a clip left and opened again are undone and redone, wherever the
