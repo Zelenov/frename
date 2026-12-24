@@ -2495,6 +2495,33 @@ impl FolderWorkspace {
         ])
     }
 
+    /// Whether `markers` are the ones the video of `id` holds, as read: kept in the comment
+    /// otherwise, they stay in the video until edited.
+    fn markers_untouched_in_video(&self, id: FileId, markers: &[Marker]) -> bool {
+        self.markers_in_video
+            .get(&id)
+            .is_some_and(|read| read.as_slice() == markers)
+    }
+
+    /// The edits of the open file `id` as its save writes them: with markers kept in the comment,
+    /// as lines in it (they are out of it while the file is open).
+    fn with_markers_in_comment(
+        &self,
+        id: FileId,
+        mut edits: frename_core::FileSnapshot,
+    ) -> frename_core::FileSnapshot {
+        if frename_core::marker_storage() == frename_core::MarkerStorage::Comment {
+            if let Some(markers) = edits
+                .markers()
+                .filter(|markers| !self.markers_untouched_in_video(id, markers))
+            {
+                let comment = frename_core::markers_into_comment(edits.comment(), markers);
+                edits.set_comment(comment);
+            }
+        }
+        edits
+    }
+
     fn apply_file_updated(
         &mut self,
         id: FileId,
@@ -2521,10 +2548,7 @@ impl FolderWorkspace {
         let markers_saved = match (snapshot.markers(), frename_core::marker_storage()) {
             // Shown from the video and not touched: they stay where they are.
             (Some(markers), frename_core::MarkerStorage::Comment)
-                if self
-                    .markers_in_video
-                    .get(&id)
-                    .is_some_and(|read| read.as_slice() == markers) =>
+                if self.markers_untouched_in_video(id, markers) =>
             {
                 self.unsaved_markers.remove(&id);
                 Task::none()
@@ -3850,6 +3874,10 @@ impl FolderWorkspace {
         let switches_file = self.history.redo_switches_file();
         let markers_only = self.history.redo_edits_open_video() && !turns_a_video;
         let saves_again = self.history.redo_saves_again();
+        if let Some((id, edits)) = self.file_workspace.get_snapshot() {
+            let edits = self.with_markers_in_comment(id, edits);
+            self.history.redo_leaves(id, &edits);
+        }
         let result: Result<(), UndoError> = {
             let dir = self.directory.as_mut().expect("checked above");
             let tl = self.file_workspace.tag_list_mut();
@@ -9189,54 +9217,32 @@ mod tests {
     #[test]
     fn a_tag_and_a_move_undone_together_are_both_redone() {
         let test_dir = TestDirectory::new(2);
-        let mut workspace = test_workspace();
-        let _ = workspace.update(Message::FolderLoaded {
-            directory: test_dir.directory(),
-            target_file: Some(test_dir.target_file()),
-        });
-        flush_file_opened(&mut workspace);
+        let mut workspace = workspace_for_moves(&test_dir);
         let (file_0, file_1) = (file_id_at(&workspace, 0), file_id_at(&workspace, 1));
-        let path_of = |w: &FolderWorkspace| {
-            w.directory()
-                .and_then(|d| d.file_by_id(file_0))
-                .map(|f| f.file_path().to_path_buf())
-                .expect("file_0")
-        };
-        // The runtime's part of a step: the clip opens (or is saved, when it is open already)
-        // and the video lets go. The test backend renames in memory only, undo and redo on
-        // disk: a save's rename is made on disk here.
-        let settle = |workspace: &mut FolderWorkspace| {
-            flush_file_opened(workspace);
-            let before = path_of(workspace);
-            unload(workspace);
-            let after = path_of(workspace);
-            if before != after && !after.exists() {
-                std::fs::rename(&before, &after).expect("the save's rename");
-            }
-        };
-        let original = path_of(&workspace);
+        let original = path_of(&workspace, file_0);
         std::fs::write(&original, []).expect("the clip on disk");
 
         pick_tag(&mut workspace);
-        let _ = workspace.update(Message::Folder(folder::Message::NextFile));
-        settle(&mut workspace);
-        let tagged = path_of(&workspace);
+        step_on_disk(
+            &mut workspace,
+            file_0,
+            Message::Folder(folder::Message::NextFile),
+        );
+        let tagged = path_of(&workspace, file_0);
         assert_ne!(tagged, original, "setup: saved with its tag");
 
-        let _ = workspace.update(Message::Undo);
-        settle(&mut workspace);
-        assert_eq!(path_of(&workspace), original, "the move is undone");
-        let _ = workspace.update(Message::Undo);
-        settle(&mut workspace);
+        step_on_disk(&mut workspace, file_0, Message::Undo);
+        assert_eq!(path_of(&workspace, file_0), original, "the move is undone");
+        step_on_disk(&mut workspace, file_0, Message::Undo);
         assert!(!workspace.history.can_undo(), "the tag is undone");
 
-        let _ = workspace.update(Message::Redo);
-        settle(&mut workspace);
-        assert_eq!(path_of(&workspace), tagged, "the redone tag is saved");
-        // The redo of a move waits for the open video first (#602).
-        let _ = workspace.update(Message::Redo);
-        unload(&mut workspace);
-        flush_file_opened(&mut workspace);
+        step_on_disk(&mut workspace, file_0, Message::Redo);
+        assert_eq!(
+            path_of(&workspace, file_0),
+            tagged,
+            "the redone tag is saved"
+        );
+        step_on_disk(&mut workspace, file_0, Message::Redo);
         assert!(!workspace.history.can_redo(), "the move is redone");
         assert!(tagged.exists());
         let open = workspace.file_workspace().file().map(|f| f.id());
@@ -9259,6 +9265,30 @@ mod tests {
         let _ = workspace.update(message);
         flush_file_opened(workspace);
         unload(workspace);
+    }
+
+    fn path_of(workspace: &FolderWorkspace, clip: FileId) -> PathBuf {
+        workspace
+            .directory()
+            .and_then(|d| d.file_by_id(clip))
+            .map(|f| f.file_path().to_path_buf())
+            .expect("the clip")
+    }
+
+    /// [`step`] with the rename of `clip` by its save made on disk too: the test backend renames
+    /// in memory only, the undo and redo of a move on disk. A redo waits for the video (#602).
+    fn step_on_disk(workspace: &mut FolderWorkspace, clip: FileId, message: Message) {
+        let _ = workspace.update(message);
+        if workspace.redo_after_unload {
+            unload(workspace);
+        }
+        flush_file_opened(workspace);
+        let before = path_of(workspace, clip);
+        unload(workspace);
+        let after = path_of(workspace, clip);
+        if before != after && !after.exists() {
+            std::fs::rename(&before, &after).expect("the save's rename");
+        }
     }
 
     /// `Ctrl+Y` twice, the second before the save of the first has run.
@@ -9314,6 +9344,133 @@ mod tests {
             assert_eq!(shown.tags(), ["pick"], "with its tag");
             step(&mut workspace, Message::Redo);
             assert_eq!(path_of(&workspace), tagged, "redone, quickly: {quickly}");
+        }
+    }
+
+    /// #737: the save of a first move is refused, a later move saves the clip under another tag.
+    /// All of it undone and redone, every step can be undone and redone again, also when the
+    /// last redo and the undo come before the clip's save has run.
+    #[test]
+    fn all_steps_undo_again_after_a_refused_save_and_a_later_move() {
+        for quickly in [false, true] {
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = workspace_for_moves(&test_dir);
+            let clip = file_id_at(&workspace, 0);
+            let plain = path_of(&workspace, clip);
+            std::fs::write(&plain, []).expect("the clip on disk");
+            let name = plain.file_name().expect("name").to_string_lossy();
+            let taken = plain.with_file_name(format!("pick.{name}"));
+            std::fs::write(&taken, []).expect("another clip has the name");
+            let tags = |w: &FolderWorkspace| {
+                let (_, shown) = w.file_workspace().get_snapshot().expect("open");
+                let mut tags = shown.tags().to_vec();
+                tags.sort();
+                tags
+            };
+
+            pick_tag(&mut workspace);
+            step_on_disk(
+                &mut workspace,
+                clip,
+                Message::Folder(folder::Message::NextFile),
+            );
+            assert_eq!(
+                path_of(&workspace, clip),
+                plain,
+                "setup: the save is refused"
+            );
+            std::fs::remove_file(&taken).expect("the name is free");
+            step_on_disk(
+                &mut workspace,
+                clip,
+                Message::Folder(folder::Message::PreviousFile),
+            );
+            let skip = workspace
+                .file_workspace()
+                .tag_list()
+                .tag_id_by_name("skip")
+                .expect("skip is a built-in tag");
+            let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(skip)));
+            step_on_disk(
+                &mut workspace,
+                clip,
+                Message::Folder(folder::Message::NextFile),
+            );
+            assert_ne!(path_of(&workspace, clip), plain, "setup: saved with a tag");
+
+            for _ in 0..5 {
+                assert!(workspace.history.can_undo());
+                step_on_disk(&mut workspace, clip, Message::Undo);
+            }
+            assert!(!workspace.history.can_undo(), "setup: all undone");
+            assert_eq!(path_of(&workspace, clip), plain);
+            for _ in 0..4 {
+                step_on_disk(&mut workspace, clip, Message::Redo);
+            }
+            if quickly {
+                let _ = workspace.update(Message::Redo);
+                unload(&mut workspace);
+                flush_file_opened(&mut workspace);
+            } else {
+                step_on_disk(&mut workspace, clip, Message::Redo);
+            }
+            assert!(!workspace.history.can_redo(), "all redone");
+
+            step_on_disk(&mut workspace, clip, Message::Undo);
+            assert!(workspace.history.can_redo(), "undone, quickly: {quickly}");
+            assert_eq!(tags(&workspace), ["pick", "skip"], "quickly: {quickly}");
+            step_on_disk(&mut workspace, clip, Message::Undo);
+            assert_eq!(tags(&workspace), ["pick"], "quickly: {quickly}");
+            for _ in 0..3 {
+                step_on_disk(&mut workspace, clip, Message::Undo);
+            }
+            assert!(!workspace.history.can_undo(), "all undone again");
+            assert_eq!(path_of(&workspace, clip), plain, "quickly: {quickly}");
+            assert!(plain.exists(), "on disk, quickly: {quickly}");
+            assert!(tags(&workspace).is_empty());
+        }
+    }
+
+    /// #737 (review): an In point and a marker were saved by a move, but could not be by the save
+    /// after its redo (another program holds the comment file). The next undo still shows them.
+    #[test]
+    fn an_undone_move_gives_back_what_the_save_after_its_redo_could_not_write() {
+        let _storage = comment_file_storage(frename_core::MarkerStorage::Comment);
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let clip = file_id_at(&workspace, 0);
+        let plain = path_of(&workspace, clip);
+        std::fs::write(&plain, []).expect("the clip on disk");
+        pick_tag(&mut workspace);
+        let _ = workspace.update(Message::MediaViewer(
+            media_viewer::Message::SegmentStartMarked(3.0),
+        ));
+        send_marker(
+            &mut workspace,
+            crate::features::markers::Message::Add,
+            1_000,
+        );
+        step_on_disk(
+            &mut workspace,
+            clip,
+            Message::Folder(folder::Message::NextFile),
+        );
+        // The marker's edit wrote the comment file at once; the test's rename leaves it behind.
+        let _ = std::fs::remove_file(format!("{}.comment.txt", plain.display()));
+        for round in 0..2 {
+            step_on_disk(&mut workspace, clip, Message::Undo);
+            let open = workspace.file_workspace().file().map(|f| f.id());
+            assert_eq!(open, Some(clip), "round {round}");
+            assert_eq!(workspace.file_workspace().segment_start_secs(), Some(3.0));
+            assert_eq!(marker_names(&workspace).len(), 1, "round {round}");
+
+            step_on_disk(&mut workspace, clip, Message::Redo);
+            // What the row reads when only the rename took.
+            let path = path_of(&workspace, clip);
+            let name = path.file_name().expect("name").to_string_lossy();
+            let left = FileSnapshot::parse(&name);
+            let dir = workspace.directory.as_mut().expect("folder");
+            assert!(dir.rename_file(clip, &path, &left));
         }
     }
 

@@ -1,3 +1,7 @@
+# 0.326
+## Fixed
+- `Ctrl+Z` no longer stops with "no longer in the folder" after you undo several steps and redo them. This happened when a clip could not be renamed the first time you left it (it was in use, read-only, or the name was taken) and you tagged it again later.
+
 # 0.325
 ## Fixed
 - When you undo a tag, change something else and go to the next clip in quick succession, `Ctrl+Z` brings the clip back as you left it. Before, in/out points or a comment set in between could be lost on disk, the clip could be listed under an old name, or `Ctrl+Z` could stop working until you opened the folder again.

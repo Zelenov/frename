@@ -2,7 +2,7 @@ use crate::db::{AppStateStore, StoredTagStore};
 
 use super::traits::Undoable;
 use super::{UndoContext, UndoError};
-use crate::FileId;
+use crate::{FileId, FileSnapshot};
 
 /// Where a step goes when it is only recorded later: taken with [`History::mark`], given back to
 /// [`History::push_at_mark`].
@@ -95,6 +95,14 @@ where
         let cmd = self.redo_stack.pop().expect("just peeked");
         self.undo_stack.push(cmd);
         Ok(())
+    }
+
+    /// Tell the step [`Self::redo`] would take which file is open, with its edits (see
+    /// [`Undoable::redo_leaves`]).
+    pub fn redo_leaves(&mut self, file: FileId, edits: &FileSnapshot) {
+        if let Some(cmd) = self.redo_stack.last_mut() {
+            cmd.redo_leaves(file, edits);
+        }
     }
 
     pub fn can_undo(&self) -> bool {

@@ -19,6 +19,8 @@ pub struct NavigateFileCommand {
     /// Path after save_and_reparse. Equals `path_before` when the save renamed nothing: no change
     /// of the name, or the system refused it.
     pub path_after: PathBuf,
+    /// The edits the clip was left with, given back by the undo. A redo takes them anew
+    /// ([`Undoable::redo_leaves`]).
     pub snapshot_before: FileSnapshot,
     pub snapshot_after: FileSnapshot,
     /// Set by the redo; `false` in a new step.
@@ -53,16 +55,22 @@ where
     ST: StoredTagStore + Clone,
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        if self.renamed() {
-            if !self.path_after.exists() {
-                return Err(UndoError::FileNotFound(self.path_after.clone()));
-            }
-            rename_with_sidecars(&self.path_after, &self.path_before)?;
-        }
-        // A save after the redo may have written what the save of the move could not (a tag, a
-        // comment, in/out points), or do so yet: the clip's row follows those saves, and the
-        // names and snapshots recorded here do not (#733).
+        // A redone move that renamed nothing leaves the clip's row to the saves since (#733).
         if self.renamed() || !self.redone {
+            // The save after a redo may have given the clip a name with a tag the save of the
+            // move did not have (#737): the clip's row knows it.
+            let from = ctx
+                .directory
+                .file_by_id(self.file_id)
+                .filter(|_| self.redone)
+                .map_or(self.path_after.as_path(), |file| file.file_path())
+                .to_path_buf();
+            if from != self.path_before {
+                if !from.exists() {
+                    return Err(UndoError::FileNotFound(from));
+                }
+                rename_with_sidecars(&from, &self.path_before)?;
+            }
             ctx.directory
                 .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
         }
@@ -96,6 +104,12 @@ where
         Ok(())
     }
 
+    fn redo_leaves(&mut self, file: FileId, edits: &FileSnapshot) {
+        if file == self.file_id {
+            self.snapshot_before = edits.clone();
+        }
+    }
+
     fn switches_file(&self) -> bool {
         true
     }
@@ -104,8 +118,8 @@ where
         self.renamed()
     }
 
-    /// The save renamed the clip: its undo renames it back, but the clip's row keeps
-    /// `snapshot_before`, the edits that rename applied.
+    /// The save renamed the clip: its undo renames it back, but the clip's row keeps the edits
+    /// that rename applied.
     fn undo_leaves_unsaved(&self) -> Option<FileId> {
         self.renamed().then_some(self.file_id)
     }
