@@ -49,9 +49,10 @@ impl FileTaggerBackend for InMemoryFileTagger {
         {
             return path.to_path_buf();
         }
-        // Read back, as from disk: spelled as it was saved, and without the markers, which a
-        // reparse does not read (#747).
+        // Read back, as from disk: spelled as it was saved, and with the number of the markers,
+        // which are all a reparse reads of them (#747).
         let mut stored = snapshot.clone();
+        stored.set_marker_count(snapshot.marker_count());
         stored.set_markers(None);
         stored.set_initial_file_name(new_file_name);
         self.storage
@@ -189,6 +190,19 @@ mod tests {
         let renamed = tagger.save(&snapshot, &renamed);
         assert_eq!(tagger.disk_path(&renamed), original);
         assert_eq!(tagger.disk_path(original), original);
+    }
+
+    /// #751: as from disk, a saved clip reads back with the number of its markers, not with them.
+    #[test]
+    fn a_saved_clip_reads_back_with_its_marker_count_only() {
+        let tagger = InMemoryFileTagger::default();
+        let path = Path::new("shoots/clip.mp4");
+        let mut snapshot = FileSnapshot::parse("clip.mp4");
+        snapshot.set_markers(Some(vec![Marker::new(1_000), Marker::new(2_000)]));
+        tagger.save(&snapshot, path);
+        let read = tagger.parse(path, &FolderInfo::default());
+        assert_eq!(read.markers(), None);
+        assert_eq!(read.marker_count(), 2);
     }
 
     /// #518: like the file, a save keeps a marker frename never knew (made elsewhere since it

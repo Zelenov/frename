@@ -158,7 +158,10 @@ They find their marker by its GUID. A marker kept in the comment has none there,
 `FileWorkspace::set_file` gives it back with `keep_marker_ids` when the clip is opened again (#745).
 
 Markers a clip's video held when it was left may have moved into the comment since. An undone move gives
-them back from `snapshot_before.markers()`, so a step must keep them, a refused save's too (#747).
+them back from `snapshot_before.markers()` (`give_back_markers`), so a step must keep them, a refused
+save's too (#747). It leaves out the ones another program deleted (`markers_deleted_elsewhere`: left in
+the video by frename, gone when the clip was opened next). Never give back only some of the others: the
+next save deletes from the video what the clip does not show (#751).
 
 ### `ReorderTagCommand`  (`commands/reorder_tag.rs`)
 
