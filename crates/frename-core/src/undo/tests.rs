@@ -477,7 +477,7 @@ mod tests {
     /// renamed nothing leaves nothing unsaved, unless the file does not have the edits it gives
     /// back: its save, or a later one, was refused or could not write a comment (#742).
     #[test]
-    fn an_undone_move_that_renamed_the_clip_leaves_it_unsaved() {
+    fn an_undone_move_says_when_its_edits_are_not_on_disk() {
         let dir_path = PathBuf::from("C:/test");
         let leaves = |path_after: &str, listed: &str, comment: &str| {
             let file = File::from_path(dir_path.join(listed), SystemTime::UNIX_EPOCH);

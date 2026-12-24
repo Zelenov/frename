@@ -2,7 +2,7 @@
 ## Fixed
 - The file list no longer shows a name the clip does not have after several quick `Ctrl+Z`.
 - `Ctrl+Z` no longer stops with "no longer in the folder" when a clip was saved under another name since you left it.
-- When a clip's tags, comment or in/out points could not be saved, `Ctrl+Z` after undoing and redoing the step to the next clip brings the clip back with them, marked as unsaved.
+- Undoing the step to the next clip a second time (`Ctrl+Z`, `Ctrl+Y`, `Ctrl+Z`) keeps tags, a comment or in/out points that could not be saved, and shows the clip as unsaved.
 
 # 0.326
 ## Fixed

@@ -5,7 +5,7 @@ use super::super::{UndoContext, UndoError};
 use crate::db::{AppStateStore, StoredTagStore};
 use crate::recovery::saved_what_was_wanted;
 use crate::tags::{sidecar_name_too_long, target_name_taken};
-use crate::{metadata_storage, Directory, FileId, FileSnapshot, InOutStorage};
+use crate::{Directory, FileId, FileSnapshot};
 
 /// Records a file navigation (next / previous / indexed) together with its deferred save.
 /// One Ctrl+Z reverses both the rename on disk and the file selection change. When the save
@@ -119,14 +119,12 @@ where
     }
 
     /// The undo gives back edits the file does not have: it renames the clip, or some save could
-    /// not write them.
+    /// not write its tags or comment. In/out points are left to the caller, who knows what the
+    /// last save made of them: kept in the video they read back other than set even when saved.
     fn undo_leaves_unsaved(&self, directory: &Directory<SD>) -> Option<FileId> {
         let row = directory.file_by_id(self.file_id)?;
         let renames = self.renamed() && row.file_path() != self.path_before;
-        // Points kept in the video read back other than set even when saved (an In at 0 s).
-        let points_in_comment = metadata_storage().in_out == InOutStorage::Comment;
-        let written =
-            saved_what_was_wanted(&self.snapshot_before, row.snapshot(), points_in_comment);
+        let written = saved_what_was_wanted(&self.snapshot_before, row.snapshot(), false);
         (renames || !written).then_some(self.file_id)
     }
 }

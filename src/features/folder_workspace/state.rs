@@ -223,6 +223,8 @@ pub struct FolderWorkspace {
     /// them back or a save could not write the edits: until their next save, the one after a redo
     /// included (#611, #742).
     unsaved_after_undo: HashSet<FileId>,
+    /// Clips whose last save could not write their in/out points (or a changed comment).
+    points_not_written: HashSet<FileId>,
     /// The clip whose journal entry is being written (one write at a time).
     journal_in_flight: Option<FileId>,
     /// That clip was saved while its entry was being written: the entry is removed when the
@@ -405,6 +407,7 @@ impl FolderWorkspace {
             journal_written: None,
             journal_force: false,
             unsaved_after_undo: HashSet::new(),
+            points_not_written: HashSet::new(),
             journal_in_flight: None,
             journal_saved_while_writing: false,
             startup_notes: Vec::new(),
@@ -1293,6 +1296,7 @@ impl FolderWorkspace {
         self.navigation_targets.clear();
         // The scan reads every row from disk again (#611).
         self.unsaved_after_undo.clear();
+        self.points_not_written.clear();
 
         Task::future(async move {
             match Directory::open(&folder, store).await {
@@ -2596,6 +2600,11 @@ impl FolderWorkspace {
                 &snapshot_after_save,
                 report.points_in_comment,
             );
+        if comment_or_points_lost {
+            self.points_not_written.insert(id);
+        } else {
+            self.points_not_written.remove(&id);
+        }
         let refused_notice = if report.gone {
             // Another program renamed, moved or deleted the clip while it was open: nothing was
             // written, even what reads back as wanted (a cleared comment), and the reasons below
@@ -3828,8 +3837,13 @@ impl FolderWorkspace {
         };
         // The clip comes back with the edits it was left with. Those that are not on disk now
         // open as unsaved, and the journal keeps them (#611).
-        if let (Ok(()), Some(id)) = (&result, leaves_unsaved) {
-            self.unsaved_after_undo.insert(id);
+        if result.is_ok() {
+            let back = switches_file
+                .then(|| self.directory.as_ref()?.selected_file())
+                .flatten()
+                .map(File::id)
+                .filter(|id| self.points_not_written.contains(id));
+            self.unsaved_after_undo.extend(leaves_unsaved.or(back));
         }
         self.after_undo_redo(
             result,
@@ -9374,6 +9388,36 @@ mod tests {
         assert_eq!(path_of(&workspace, clip), plain, "saved without the tag");
         let (_, shown) = workspace.file_workspace().get_snapshot().expect("open");
         assert!(shown.tags().is_empty());
+    }
+
+    /// #742 (review): the In point set before a move is shown as saved after the undo of the move,
+    /// unless the clip's last save said it could not write it.
+    #[test]
+    fn an_undone_move_says_when_the_in_point_was_not_written() {
+        for written in [true, false] {
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = workspace_for_moves(&test_dir);
+            let clip = file_id_at(&workspace, 0);
+            step(
+                &mut workspace,
+                Message::MediaViewer(media_viewer::Message::SegmentStartMarked(3.0)),
+            );
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert!(workspace.points_not_written.is_empty(), "setup: saved");
+            if !written {
+                // The test backend always writes: what a locked comment file makes of the save.
+                workspace.points_not_written.insert(clip);
+            }
+            let _ = workspace.update(Message::Undo);
+            flush_file_opened(&mut workspace);
+            assert_eq!(workspace.file_workspace().segment_start_secs(), Some(3.0));
+            assert_eq!(workspace.unsaved_after_undo.contains(&clip), !written);
+
+            unload(&mut workspace);
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert!(workspace.unsaved_after_undo.is_empty(), "saved since");
+            assert!(workspace.points_not_written.is_empty(), "saved since");
+        }
     }
 
     /// #742: every save of the tag is refused. After undoing and redoing all, the undo of the

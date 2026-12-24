@@ -106,7 +106,8 @@ than the one recorded (a tag undone or redone and saved, a refused save), so the
 the name in the clip's row, not from `path_after`, and a move that renamed nothing leaves the clip
 that name (#737, #742). The edits it gives back are `snapshot_before`, which the app renews just
 before each redo (`History::redo_leaves`) with the edits the clip is left with. Do not read them
-from the row: it holds only what the save managed to write. `undo_leaves_unsaved` compares the two.
+from the row: it holds only what the save managed to write. `undo_leaves_unsaved` compares
+the two, except the in/out points: whether the last save wrote those is `points_not_written`.
 
 **`redo`:** renames to `path_after` from the name the clip has now, not from `path_before`: a save
 since the undo may have renamed it (#723). With nothing to rename it leaves the clip's row in the
