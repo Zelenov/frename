@@ -35,6 +35,9 @@ pub struct FileWorkspace<S> {
     /// Markers kept in the comment, read from the video's XMP instead because the comment has
     /// none yet (the clip got them in the other storage, from Premiere or from the AI).
     markers_from_video: Option<Vec<frename_core::Marker>>,
+    /// The open clip's markers came from its row in the file list (an undone move brought them
+    /// back): neither its comment nor its video has them (#747).
+    markers_from_row: bool,
     /// The markers of the clips opened before, as each was left. Kept in the comment they have no
     /// ids there; a clip opened again gets them back from here, for the undo steps (#745).
     markers_left: HashMap<FileId, Vec<frename_core::Marker>>,
@@ -56,6 +59,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
             comment_expanded: false,
             comment_focused: false,
             markers_from_video: None,
+            markers_from_row: false,
             markers_left: HashMap::new(),
         }
     }
@@ -67,6 +71,8 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     /// which must not be read from the file again while a save of them may still be waiting.
     /// Another file gets its clip markers read from the file; read from its comment, they get back
     /// the ids they had when it was left.
+    /// When markers are kept in the comment and neither it nor the video has any, the ones in the
+    /// file's snapshot are shown: an undone move brings them back (#747).
     pub fn set_file(&mut self, file: Option<File>) {
         match file {
             None => {
@@ -89,6 +95,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                 // Markers kept in the comment come out of it while the file is open: they are
                 // edited as markers, and saving writes them back as lines.
                 self.markers_from_video = None;
+                self.markers_from_row = false;
                 let markers = match frename_core::marker_storage() {
                     frename_core::MarkerStorage::Comment => {
                         let (text, mut markers) =
@@ -100,12 +107,19 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                         // A comment without marker lines, on a clip whose video holds some:
                         // they are shown, and move into the comment on the first edit.
                         if markers.is_empty() {
-                            if let Some(held) =
-                                frename_core::FileTagger::load_markers(f.file_path())
-                                    .filter(|held| !held.is_empty())
-                            {
-                                self.markers_from_video = Some(held.clone());
-                                markers = held;
+                            match frename_core::FileTagger::load_markers(f.file_path()) {
+                                Some(held) if !held.is_empty() => {
+                                    self.markers_from_video = Some(held.clone());
+                                    markers = held;
+                                }
+                                // An undone move from when the video held them; they moved into
+                                // the comment since, and the next save writes them there (#747).
+                                Some(_) => {
+                                    markers = f.snapshot().markers().unwrap_or_default().to_vec();
+                                    self.markers_from_row = !markers.is_empty();
+                                }
+                                // The video cannot be read now: it may hold them still.
+                                None => {}
                             }
                         }
                         Some(markers)
@@ -140,6 +154,11 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     /// they were read; see [`Self::set_file`].
     pub fn markers_from_video(&self) -> Option<&[frename_core::Marker]> {
         self.markers_from_video.as_deref()
+    }
+
+    /// Whether the open clip's markers are in no file yet; see [`Self::set_file`].
+    pub fn markers_from_row(&self) -> bool {
+        self.markers_from_row
     }
 
     /// The current file when ready. Returns None if nothing set or still loading.
