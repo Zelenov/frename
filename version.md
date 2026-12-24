@@ -1,3 +1,7 @@
+# 0.328
+## Fixed
+- With markers kept in the comment, `Ctrl+Z` and `Ctrl+Y` of a marker work again after you left the clip and came back. Before, `Ctrl+Z` did nothing, and `Ctrl+Y` could add the marker a second time.
+
 # 0.327
 ## Fixed
 - The file list no longer shows a name the clip does not have after several quick `Ctrl+Z`.

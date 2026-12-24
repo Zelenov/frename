@@ -10,6 +10,7 @@ use frename_core::{
     File, FileId, FileSnapshot, FolderTagStore, StoredTagStore, TagColorMapping, TagId, TagList,
 };
 use iced::widget::text_editor;
+use std::collections::HashMap;
 
 /// File workspace: current file and stored tags with checked state (source of truth for UI).
 /// Generic over the store type S; store is set only in the constructor.
@@ -34,6 +35,9 @@ pub struct FileWorkspace<S> {
     /// Markers kept in the comment, read from the video's XMP instead because the comment has
     /// none yet (the clip got them in the other storage, from Premiere or from the AI).
     markers_from_video: Option<Vec<frename_core::Marker>>,
+    /// The markers of the clips opened before, as each was left. Kept in the comment they have no
+    /// ids there; a clip opened again gets them back from here, for the undo steps (#745).
+    markers_left: HashMap<FileId, Vec<frename_core::Marker>>,
 }
 
 /// The comment box's heights: at first, lowest, tallest.
@@ -52,6 +56,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
             comment_expanded: false,
             comment_focused: false,
             markers_from_video: None,
+            markers_left: HashMap::new(),
         }
     }
 
@@ -60,10 +65,12 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
     /// The same file again (same [`FileId`], e.g. after an in-place rename or an undo refresh)
     /// only takes its new path: the tag list keeps the edits not saved yet, markers included,
     /// which must not be read from the file again while a save of them may still be waiting.
-    /// Another file gets its clip markers read from the file.
+    /// Another file gets its clip markers read from the file; read from its comment, they get back
+    /// the ids they had when it was left.
     pub fn set_file(&mut self, file: Option<File>) {
         match file {
             None => {
+                self.remember_markers();
                 self.loading = false;
                 self.file = None;
                 self.tag_list = TagList::new(self.store.clone(), FileSnapshot::default());
@@ -77,6 +84,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                     self.file = Some(f);
                     return;
                 }
+                self.remember_markers();
                 let mut snapshot = f.snapshot().clone();
                 // Markers kept in the comment come out of it while the file is open: they are
                 // edited as markers, and saving writes them back as lines.
@@ -86,6 +94,9 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                         let (text, mut markers) =
                             frename_core::markers_from_comment(snapshot.comment());
                         snapshot.set_comment(text);
+                        if let Some(left) = self.markers_left.get(&f.id()) {
+                            frename_core::keep_marker_ids(&mut markers, left);
+                        }
                         // A comment without marker lines, on a clip whose video holds some:
                         // they are shown, and move into the comment on the first edit.
                         if markers.is_empty() {
@@ -108,6 +119,13 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                 self.tag_list = TagList::new(self.store.clone(), snapshot);
                 self.tag_list.set_markers(markers);
             }
+        }
+    }
+
+    /// The open clip is being left: keep its markers for [`Self::markers_left`].
+    fn remember_markers(&mut self) {
+        if let (Some(open), Some(markers)) = (&self.file, self.tag_list.markers()) {
+            self.markers_left.insert(open.id(), markers.to_vec());
         }
     }
 

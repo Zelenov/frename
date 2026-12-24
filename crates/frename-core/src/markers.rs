@@ -595,6 +595,34 @@ pub fn markers_from_comment(comment: &str) -> (String, Vec<Marker>) {
     (text, markers)
 }
 
+/// Give markers read from a comment the ids they had before: a line holds none, so
+/// [`markers_from_comment`] gives each a new one, and the undo steps, which find a marker by its
+/// GUID, would no longer know it (#745). `known` are the clip's markers as it was left. A marker
+/// on the moment of one of them is that one. The markers that also have its name and are the
+/// AI's or the editor's like it come first, so another line on the moment cannot take its ids.
+pub fn keep_marker_ids(read: &mut [Marker], known: &[Marker]) {
+    let mut left: Vec<&Marker> = known.iter().filter(|m| m.guid.is_some()).collect();
+    let mut unmatched: Vec<&mut Marker> = read.iter_mut().collect();
+    for exact in [true, false] {
+        unmatched.retain_mut(|marker| {
+            let was = left.iter().position(|m| {
+                same_moment(
+                    m.start_ms,
+                    m.duration_ms,
+                    marker.start_ms,
+                    marker.duration_ms,
+                ) && (!exact || (m.name.trim() == marker.name && m.ai == marker.ai))
+            });
+            let Some(was) = was.map(|at| left.remove(at)) else {
+                return true;
+            };
+            marker.guid = was.guid.clone();
+            marker.id = was.id.clone();
+            false
+        });
+    }
+}
+
 /// A segment line of the AI block for `marker`: `0:00–0:14 Street.`
 fn format_ai_line(marker: &Marker) -> String {
     let mut line = format_marker_time(marker.start_ms);
@@ -1768,6 +1796,70 @@ mod tests {
         assert_eq!(moved.updated.len(), 1);
         assert_eq!(moved.updated[0].name, "The main gate");
         assert!(!moved.updated[0].ai);
+    }
+
+    /// #745: read back from the comment they were written into, with or without an AI block,
+    /// markers get their ids back, each its own. One a line typed since renamed keeps them too; a
+    /// line for another moment is a new marker.
+    #[test]
+    fn markers_read_back_from_a_comment_keep_their_ids() {
+        let ai = |start, duration, name, color| {
+            let mut marker = marker(start, duration, name, "");
+            (marker.ai, marker.color) = (true, color);
+            marker
+        };
+        let known = [
+            marker(1_000, 0, "", ""),
+            marker(20_000, 3_000, "Range", "with a comment"),
+            marker(30_000, 0, "Mine", ""),
+            ai(40_000, 2_000, "Pause", PAUSE_MARKER_COLOR),
+            // Without a block, the two lines for 0:30 would join into one marker.
+            ai(30_000, 0, "Street", AI_MARKER_COLOR),
+        ];
+        let block = "AI: A walk.\n— Claude Haiku 4.5, 2026-09-26 —";
+        for (text, known) in [("", &known[..4]), (block, &known[..])] {
+            let comment = markers_into_comment(text, known);
+            let comment = format!("0:01 — Lion\n0:50 — New\n{comment}");
+            let (_, mut read) = markers_from_comment(&comment);
+            keep_marker_ids(&mut read, known);
+            for was in known {
+                let ids = |m: &Marker| (m.guid.clone(), m.id.clone());
+                let found = read.iter().filter(|m| ids(m) == ids(was));
+                let found: Vec<_> = found.map(|m| m.start_ms).collect();
+                assert_eq!(found, [was.start_ms], "{:?} in {comment}", was.name);
+            }
+            assert!(read.iter().any(|m| m.name == "Lion"), "{comment}");
+            let new = read.iter().find(|m| m.start_ms == 50_000).expect("new");
+            assert!(new.guid.is_some() && known.iter().all(|m| m.guid != new.guid));
+        }
+    }
+
+    /// #745 (review): on one moment, a new line read first does not take the ids of the marker
+    /// the next line is; the AI's and the editor's of one name each keep their own.
+    #[test]
+    fn a_marker_read_back_does_not_take_the_ids_of_another_on_its_moment() {
+        let ai = |start, name| {
+            let mut marker = marker(start, 5_000, name, "");
+            (marker.ai, marker.color) = (true, AI_MARKER_COLOR);
+            marker
+        };
+        let mine = marker(30_000, 5_000, "Mine", "");
+        let mut read = [ai(29_980, "Street"), mine.clone()];
+        let new = Marker::new(0).guid;
+        read[0].guid = new.clone();
+        read[1].guid = Marker::new(0).guid;
+        keep_marker_ids(&mut read, std::slice::from_ref(&mine));
+        assert_eq!(read[1].guid, mine.guid);
+        assert_eq!(read[0].guid, new, "a new marker");
+
+        let known = [ai(30_000, "Mine"), mine];
+        let mut read = [known[1].clone(), known[0].clone()];
+        for marker in &mut read {
+            marker.guid = Marker::new(0).guid;
+        }
+        keep_marker_ids(&mut read, &known);
+        assert_eq!(read[0].guid, known[1].guid, "the editor's");
+        assert_eq!(read[1].guid, known[0].guid, "the AI's");
     }
 
     #[test]
