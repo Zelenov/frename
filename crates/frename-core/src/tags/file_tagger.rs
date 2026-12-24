@@ -300,6 +300,10 @@ impl FileTagger {
     /// The clip markers of the file at `path`, in time order; `None` when the file cannot hold
     /// them.
     pub fn load_markers(path: &Path) -> Option<Vec<Marker>> {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::test_support::is_video_unreadable(path) {
+            return None;
+        }
         backend().load_markers(path)
     }
 
@@ -313,6 +317,10 @@ impl FileTagger {
         markers: &[Marker],
         known: &HashSet<String>,
     ) -> Result<(), MarkersError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if crate::test_support::is_video_unreadable(path) {
+            return Err(MarkersError::Damaged);
+        }
         backend().save_markers(path, markers, known)
     }
 

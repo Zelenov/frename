@@ -47,3 +47,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+thread_local! {
+    static UNREADABLE: std::cell::RefCell<std::collections::HashSet<std::path::PathBuf>> =
+        std::cell::RefCell::default();
+}
+
+/// On this thread, the markers of the video at `path` cannot be read nor written while `on`, as
+/// when its drive dropped or it is damaged (#751).
+pub fn video_unreadable_on_this_thread(path: &std::path::Path, on: bool) {
+    UNREADABLE.with(|paths| {
+        let mut paths = paths.borrow_mut();
+        if on {
+            paths.insert(path.to_path_buf());
+        } else {
+            paths.remove(path);
+        }
+    });
+}
+
+/// Whether [`video_unreadable_on_this_thread`] is on for `path`.
+pub(crate) fn is_video_unreadable(path: &std::path::Path) -> bool {
+    UNREADABLE.with(|paths| paths.borrow().contains(path))
+}

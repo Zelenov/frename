@@ -159,8 +159,9 @@ They find their marker by its GUID. A marker kept in the comment has none there,
 
 Markers a clip's video held when it was left may have moved into the comment since. An undone move gives
 them back from `snapshot_before.markers()` (`give_back_markers`), so a step must keep them, a refused
-save's too (#747). It leaves out the ones the clip's last save left in the video
-(`markers_left_in_video`) and the ones another program deleted (`markers_deleted_elsewhere`) (#751).
+save's too (#747). It leaves out the ones another program deleted (`markers_deleted_elsewhere`: left in
+the video by frename, gone when the clip was opened next). Never give back only some of the others: the
+next save deletes from the video what the clip does not show (#751).
 
 ### `ReorderTagCommand`  (`commands/reorder_tag.rs`)
 

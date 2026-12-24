@@ -156,7 +156,8 @@ impl FolderWorkspace {
     /// The markers an undone move brings the clip `file` back with, when they are not where its
     /// comment and video say: its row has them, but the clip opened without them (#747, #751).
     /// The row of a clip that was gone at its save has them too (#520); a saved clip's has none.
-    /// Not the ones frename left in its video, nor any another program deleted there.
+    /// Not the ones another program deleted. When the video cannot be read all others come back,
+    /// also the ones it may hold still: the save of only some of them would delete those there.
     /// When the row's comment has the marker lines, they are shown already, or the setting was
     /// switched to the video since: then they stay text there, not markers twice.
     pub(super) fn give_back_markers(&mut self, file: &frename_core::File) {
@@ -169,8 +170,8 @@ impl FolderWorkspace {
         }
         let mut shown = self.file_workspace.markers().unwrap_or_default().to_vec();
         let mut not_lost = guids(&shown);
-        for known in [&self.markers_left_in_video, &self.markers_deleted_elsewhere] {
-            not_lost.extend(known.get(&file.id()).into_iter().flatten().cloned());
+        if let Some(deleted) = self.markers_deleted_elsewhere.get(&file.id()) {
+            not_lost.extend(deleted.iter().cloned());
         }
         // One without a GUID was never frename's to move.
         let lost = row.markers().unwrap_or_default().iter();

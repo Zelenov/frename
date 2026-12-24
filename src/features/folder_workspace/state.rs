@@ -213,8 +213,9 @@ pub struct FolderWorkspace {
     /// as read. Untouched, they stay in the video; edited, they move into the comment.
     markers_in_video: HashMap<FileId, Vec<Marker>>,
     /// The markers (GUIDs) frename left in each file's video: written there, or shown from it and
-    /// untouched when the file was left. Gone from here once frename moves them out or fails to
-    /// write them: then an older step of the undo history may be all that has them.
+    /// untouched when the file was left. What the video does not have of them any more when the
+    /// file is opened was deleted by another program. Gone from here once frename moves them out
+    /// or cannot write them.
     markers_left_in_video: HashMap<FileId, HashSet<String>>,
     /// The markers (GUIDs) another program deleted from a video frename had left them in, until
     /// they are seen there again: an undone move does not bring them back. By file: copies of a
@@ -2584,8 +2585,12 @@ impl FolderWorkspace {
                 let wanted = markers.to_vec();
                 let comment = frename_core::markers_into_comment(snapshot.comment(), markers);
                 snapshot.set_comment(comment);
+                let any = !wanted.is_empty();
                 moved_markers = Some(wanted);
-                if self.markers_in_video.contains_key(&id) {
+                // Also ones given back while the video could not be read, or shown from it before
+                // the setting was switched: it may hold them still.
+                let left = any && self.markers_left_in_video.contains_key(&id);
+                if left || self.markers_in_video.contains_key(&id) {
                     self.clear_from_video.insert(id);
                     self.markers_left_in_video.remove(&id);
                 }
@@ -9910,6 +9915,49 @@ mod tests {
                 "{storage:?}"
             );
         }
+    }
+
+    /// #751 (review): an undone move brings back a clip whose video cannot be read. It shows all
+    /// the markers of the step, not only the ones the video never had: once the video can be read
+    /// again, the save would delete the others there.
+    #[test]
+    fn undoing_a_move_with_an_unreadable_video_never_deletes_a_marker_there() {
+        use crate::features::markers::Message as M;
+        use frename_core::test_support::video_unreadable_on_this_thread as unreadable;
+        let test_dir = TestDirectory::new(2);
+        let storage = frename_core::MarkerStorage::InVideo;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
+        let file = test_dir.target_file();
+        leave_and_return(&mut workspace);
+        send_marker(&mut workspace, M::Add, 20_000);
+        let left = shown_markers(&workspace);
+        assert_eq!(left.as_ref().map(Vec::len), Some(2), "setup");
+        unreadable(&file, true);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        step(&mut workspace, Message::Undo);
+        assert_eq!(shown_markers(&workspace), left, "both, in no doubt");
+        unreadable(&file, false);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        assert_eq!(frename_core::FileTagger::load_markers(&file), left);
+    }
+
+    /// #751 (review): the setting is switched to the comment while the clip is open, after
+    /// another program deleted its marker. Left, the clip has it in the comment: the undo of the
+    /// moves before shows it.
+    #[test]
+    fn a_marker_written_into_the_comment_is_not_one_deleted_elsewhere() {
+        let test_dir = TestDirectory::new(2);
+        let storage = frename_core::MarkerStorage::InVideo;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 1, storage);
+        let left = shown_markers(&workspace);
+        leave_and_return(&mut workspace);
+        delete_markers_elsewhere(&test_dir, 0);
+        let _comment = comment_file_storage(frename_core::MarkerStorage::Comment);
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        for _ in 0..3 {
+            step(&mut workspace, Message::Undo);
+        }
+        assert_eq!(shown_markers(&workspace), left);
     }
 
     /// #751: a batch action may move markers out of the videos: what frename left in them, or
