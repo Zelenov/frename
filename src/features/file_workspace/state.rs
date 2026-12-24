@@ -106,6 +106,10 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                             {
                                 self.markers_from_video = Some(held.clone());
                                 markers = held;
+                            } else if let Some(held) = f.snapshot().markers() {
+                                // An undone move from when the video held them; they moved into
+                                // the comment since, and the next save writes them there (#747).
+                                markers = held.to_vec();
                             }
                         }
                         Some(markers)
