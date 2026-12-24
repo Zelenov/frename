@@ -35,9 +35,10 @@ pub trait Undoable<SD, ST>: Send {
         false
     }
 
-    /// The file undoing it leaves with edits that are not in the file on disk: an undone move
-    /// renames the clip back to its name from before the move's save, while the clip comes back
-    /// with the edits that save applied, to be undone in turn (#611). Asked before the undo.
+    /// The file undoing it leaves with edits that are not in the file on disk, to be undone in
+    /// turn: an undone move brings the clip back with the edits it was left with, but renames it
+    /// back to its name from before (#611), or a save could not write them (#742). Asked before
+    /// the undo.
     fn undo_leaves_unsaved(&self, _directory: &Directory<SD>) -> Option<FileId> {
         None
     }

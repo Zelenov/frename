@@ -5,7 +5,7 @@ use super::super::{UndoContext, UndoError};
 use crate::db::{AppStateStore, StoredTagStore};
 use crate::recovery::saved_what_was_wanted;
 use crate::tags::{sidecar_name_too_long, target_name_taken};
-use crate::{Directory, FileId, FileSnapshot};
+use crate::{metadata_storage, Directory, FileId, FileSnapshot, InOutStorage};
 
 /// Records a file navigation (next / previous / indexed) together with its deferred save.
 /// One Ctrl+Z reverses both the rename on disk and the file selection change. When the save
@@ -46,6 +46,18 @@ impl NavigateFileCommand {
     fn renamed(&self) -> bool {
         self.path_before != self.path_after
     }
+
+    /// The path the clip has now, as the file list knows it; `recorded` when it is not listed.
+    fn path_now<SD: AppStateStore + Clone>(
+        &self,
+        directory: &Directory<SD>,
+        recorded: &Path,
+    ) -> PathBuf {
+        directory
+            .file_by_id(self.file_id)
+            .map_or(recorded, |file| file.file_path())
+            .to_path_buf()
+    }
 }
 
 impl<SD, ST> Undoable<SD, ST> for NavigateFileCommand
@@ -54,26 +66,18 @@ where
     ST: StoredTagStore + Clone,
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        // From the name the clip has now, not `path_after`: a save since the move may have given
-        // it another one (#737, #742). A move that renamed nothing leaves it that name.
-        let from = ctx
-            .directory
-            .file_by_id(self.file_id)
-            .map_or(self.path_after.as_path(), |file| file.file_path())
-            .to_path_buf();
-        let to = if self.renamed() {
-            &self.path_before
-        } else {
-            &from
-        };
-        if from != *to {
-            if !from.exists() {
-                return Err(UndoError::FileNotFound(from));
+        // A save since the move may have given the clip another name than `path_after` (#737,
+        // #742). A move that renamed nothing leaves it that name.
+        let mut path = self.path_now(ctx.directory, &self.path_after);
+        if self.renamed() && path != self.path_before {
+            if !path.exists() {
+                return Err(UndoError::FileNotFound(path));
             }
-            rename_with_sidecars(&from, to)?;
+            rename_with_sidecars(&path, &self.path_before)?;
+            path.clone_from(&self.path_before);
         }
         ctx.directory
-            .rename_file(self.file_id, to, &self.snapshot_before);
+            .rename_file(self.file_id, &path, &self.snapshot_before);
         ctx.directory
             .select_by_id(self.file_id)
             .ok_or(UndoError::FileNotFound(self.path_before.clone()))?;
@@ -81,13 +85,9 @@ where
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        // From the name the clip has now, not `path_before`: the undo left its edits unsaved, and
-        // a save since then (the redo of a tag, a file action) may have renamed it already (#723).
-        let from = ctx
-            .directory
-            .file_by_id(self.file_id)
-            .map_or(self.path_before.as_path(), |file| file.file_path())
-            .to_path_buf();
+        // Not `path_before`: the undo left the clip's edits unsaved, and a save since then (the
+        // redo of a tag, a file action) may have renamed it already (#723).
+        let from = self.path_now(ctx.directory, &self.path_before);
         // With nothing to rename the clip's row stays as it is: a save since then may have written
         // what the save of the move could not (#733).
         if self.renamed() && from != self.path_after {
@@ -123,8 +123,10 @@ where
     fn undo_leaves_unsaved(&self, directory: &Directory<SD>) -> Option<FileId> {
         let row = directory.file_by_id(self.file_id)?;
         let renames = self.renamed() && row.file_path() != self.path_before;
-        let unsaved =
-            renames || !saved_what_was_wanted(&self.snapshot_before, row.snapshot(), true);
-        unsaved.then_some(self.file_id)
+        // Points kept in the video read back other than set even when saved (an In at 0 s).
+        let points_in_comment = metadata_storage().in_out == InOutStorage::Comment;
+        let written =
+            saved_what_was_wanted(&self.snapshot_before, row.snapshot(), points_in_comment);
+        (renames || !written).then_some(self.file_id)
     }
 }

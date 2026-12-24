@@ -219,8 +219,9 @@ pub struct FolderWorkspace {
     journal_written: Option<(FileId, frename_core::recovery::Entry)>,
     /// The open clip was reopened with edits still waiting to be saved: journal it as it is.
     journal_force: bool,
-    /// Clips an undone move renamed back while they keep the edits that move had saved: their
-    /// rows hold those edits, their files on disk do not, until their next save (#611).
+    /// Clips an undone move brought back with edits their files on disk do not have, as it renamed
+    /// them back or a save could not write the edits: until their next save, the one after a redo
+    /// included (#611, #742).
     unsaved_after_undo: HashSet<FileId>,
     /// The clip whose journal entry is being written (one write at a time).
     journal_in_flight: Option<FileId>,
@@ -3825,8 +3826,8 @@ impl FolderWorkspace {
             };
             self.history.undo(&mut ctx)
         };
-        // The clip is renamed back, but comes back with the edits the move saved: they are not
-        // on disk now, so it opens as unsaved and the journal keeps them (#611).
+        // The clip comes back with the edits it was left with. Those that are not on disk now
+        // open as unsaved, and the journal keeps them (#611).
         if let (Ok(()), Some(id)) = (&result, leaves_unsaved) {
             self.unsaved_after_undo.insert(id);
         }

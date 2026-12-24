@@ -485,6 +485,8 @@ mod tests {
             let directory = Directory::with_files(&dir_path, vec![file], FakeAppStorage::new());
             let mut edits = FileSnapshot::parse(path_after);
             edits.set_comment(comment.to_string());
+            // Saved in the video, an In at 0 s reads back as none (#448).
+            edits.set_segment_start(Some(0.0));
             let mut history: History<FakeAppStorage, FakeAppStorage> = History::new(50);
             assert_eq!(history.undo_leaves_unsaved(&directory), None, "empty");
             history.push(Box::new(NavigateFileCommand {
