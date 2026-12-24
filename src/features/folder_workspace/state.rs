@@ -9317,6 +9317,102 @@ mod tests {
         }
     }
 
+    /// #737: the save of a first move is refused, a later move saves the clip under another tag.
+    /// All of it undone and redone, every step can be undone and redone again, also when the
+    /// last redo and the undo come before the clip's save has run.
+    #[test]
+    fn all_steps_undo_again_after_a_refused_save_and_a_later_move() {
+        for quickly in [false, true] {
+            let test_dir = TestDirectory::new(2);
+            let mut workspace = workspace_for_moves(&test_dir);
+            let clip = file_id_at(&workspace, 0);
+            let path_of = |w: &FolderWorkspace| {
+                w.directory()
+                    .and_then(|d| d.file_by_id(clip))
+                    .map(|f| f.file_path().to_path_buf())
+                    .expect("the clip")
+            };
+            // The test backend renames in memory only, undo and redo on disk: a save's rename is
+            // made on disk here.
+            let settle = |workspace: &mut FolderWorkspace| {
+                let before = path_of(workspace);
+                unload(workspace);
+                let after = path_of(workspace);
+                if before != after && before.exists() && !after.exists() {
+                    std::fs::rename(&before, &after).expect("the save's rename");
+                }
+                assert!(path_of(workspace).exists(), "the list has the name on disk");
+            };
+            let run = |workspace: &mut FolderWorkspace, message: Message| {
+                let waits = matches!(message, Message::Redo);
+                let _ = workspace.update(message);
+                if waits && workspace.redo_after_unload {
+                    unload(workspace);
+                }
+                flush_file_opened(workspace);
+                settle(workspace);
+            };
+            let plain = path_of(&workspace);
+            std::fs::write(&plain, []).expect("the clip on disk");
+            let name = plain.file_name().expect("name").to_string_lossy();
+            let taken = plain.with_file_name(format!("pick.{name}"));
+            std::fs::write(&taken, []).expect("another clip has the name");
+            let tags = |w: &FolderWorkspace| {
+                let (_, shown) = w.file_workspace().get_snapshot().expect("open");
+                let mut tags = shown.tags().to_vec();
+                tags.sort();
+                tags
+            };
+
+            pick_tag(&mut workspace);
+            run(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert_eq!(path_of(&workspace), plain, "setup: the save is refused");
+            std::fs::remove_file(&taken).expect("the name is free");
+            run(
+                &mut workspace,
+                Message::Folder(folder::Message::PreviousFile),
+            );
+            let skip = workspace
+                .file_workspace()
+                .tag_list()
+                .tag_id_by_name("skip")
+                .expect("skip is a built-in tag");
+            let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(skip)));
+            run(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert_ne!(path_of(&workspace), plain, "setup: saved with a tag");
+
+            for _ in 0..5 {
+                assert!(workspace.history.can_undo());
+                run(&mut workspace, Message::Undo);
+            }
+            assert!(!workspace.history.can_undo(), "setup: all undone");
+            assert_eq!(path_of(&workspace), plain);
+            for _ in 0..4 {
+                run(&mut workspace, Message::Redo);
+            }
+            if quickly {
+                let _ = workspace.update(Message::Redo);
+                unload(&mut workspace);
+                flush_file_opened(&mut workspace);
+            } else {
+                run(&mut workspace, Message::Redo);
+            }
+            assert!(!workspace.history.can_redo(), "all redone");
+
+            run(&mut workspace, Message::Undo);
+            assert!(workspace.history.can_redo(), "undone, quickly: {quickly}");
+            assert_eq!(tags(&workspace), ["pick", "skip"], "quickly: {quickly}");
+            run(&mut workspace, Message::Undo);
+            assert_eq!(tags(&workspace), ["pick"], "quickly: {quickly}");
+            for _ in 0..3 {
+                run(&mut workspace, Message::Undo);
+            }
+            assert!(!workspace.history.can_undo(), "all undone again");
+            assert_eq!(path_of(&workspace), plain, "quickly: {quickly}");
+            assert!(tags(&workspace).is_empty());
+        }
+    }
+
     /// #733: an In point set before a move that renamed nothing is still there when both were
     /// undone and redone and the move is undone again, also when the clip's save had not run yet
     /// when the move was redone.

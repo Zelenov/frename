@@ -53,18 +53,26 @@ where
     ST: StoredTagStore + Clone,
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
-        if self.renamed() {
-            if !self.path_after.exists() {
-                return Err(UndoError::FileNotFound(self.path_after.clone()));
-            }
-            rename_with_sidecars(&self.path_after, &self.path_before)?;
-        }
         // A save after the redo may have written what the save of the move could not (a tag, a
         // comment, in/out points), or do so yet: the clip's row follows those saves, and the
-        // names and snapshots recorded here do not (#733).
+        // names and snapshots recorded here do not (#733, #737).
+        let row = ctx
+            .directory
+            .file_by_id(self.file_id)
+            .filter(|_| self.redone);
+        let (from, edits) = match row {
+            Some(file) => (file.file_path().to_path_buf(), file.snapshot().clone()),
+            None => (self.path_after.clone(), self.snapshot_before.clone()),
+        };
+        if self.renamed() && from != self.path_before {
+            if !from.exists() {
+                return Err(UndoError::FileNotFound(from));
+            }
+            rename_with_sidecars(&from, &self.path_before)?;
+        }
         if self.renamed() || !self.redone {
             ctx.directory
-                .rename_file(self.file_id, &self.path_before, &self.snapshot_before);
+                .rename_file(self.file_id, &self.path_before, &edits);
         }
         ctx.directory
             .select_by_id(self.file_id)
@@ -104,8 +112,8 @@ where
         self.renamed()
     }
 
-    /// The save renamed the clip: its undo renames it back, but the clip's row keeps
-    /// `snapshot_before`, the edits that rename applied.
+    /// The save renamed the clip: its undo renames it back, but the clip's row keeps the edits
+    /// that rename applied.
     fn undo_leaves_unsaved(&self) -> Option<FileId> {
         self.renamed().then_some(self.file_id)
     }

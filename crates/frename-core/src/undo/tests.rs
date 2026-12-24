@@ -2359,6 +2359,45 @@ mod tests {
         }
     }
 
+    /// #737: a tag whose own save was refused was undone, redone and saved, so the save after the
+    /// redo of a later move gives the clip a name that move never recorded. Undoing the move
+    /// again still renames the clip back, and its row keeps that tag for the next save.
+    #[test]
+    fn a_redone_move_is_undone_from_the_name_saved_since() {
+        let (dir_path, mut directory, cmd, id) =
+            rename_fixture("undo-after-redo", "a.mp4", "skip.a.mp4");
+        let plain = dir_path.join("a.mp4");
+        let (recorded, full) = (
+            dir_path.join("skip.a.mp4"),
+            dir_path.join("pick.skip.a.mp4"),
+        );
+        write(&recorded, "clip");
+        let mut tag_list = TagList::new(FakeAppStorage::new(), FileSnapshot::default());
+        let mut history = History::new(50);
+        history.push(Box::new(cmd));
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("undo");
+
+        for round in 0..2 {
+            history.redo(&mut ctx).expect("redo");
+            // The save of the clip left, which knows both tags.
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            std::fs::rename(file.file_path(), &full).expect("the save's rename");
+            ctx.directory
+                .rename_file(id, &full, &FileSnapshot::parse("pick.skip.a.mp4"));
+
+            assert_eq!(history.undo_leaves_unsaved(), Some(id));
+            history.undo(&mut ctx).expect("undo again");
+            assert!(plain.exists() && !full.exists(), "round {round}");
+            let file = ctx.directory.file_by_id(id).expect("in the list");
+            assert_eq!(file.file_path(), plain);
+            assert_eq!(file.snapshot().tags(), ["pick", "skip"], "round {round}");
+        }
+    }
+
     /// #526: undo of a rename back to a longer name that a frame taken since would not fit is
     /// refused, changing nothing, instead of leaving the frame behind under the short name.
     #[cfg(unix)]
