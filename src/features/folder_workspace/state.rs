@@ -1543,6 +1543,11 @@ impl FolderWorkspace {
             self.pending_to_file_id = None;
             return Task::none();
         }
+        // A save that waited for the clip's video may have run since the message was sent: the
+        // clip's row is the one to open, not the copy sent (#771).
+        let row = self.directory.as_ref();
+        let row = row.and_then(|d| d.file_by_id(file.id())).cloned();
+        let file = row.unwrap_or(file);
         // The typing in the comment box belongs to the file it was typed in.
         self.end_comment_session();
         let file = self.with_comment_loaded(file);
@@ -5942,6 +5947,35 @@ mod tests {
         assert_eq!(workspace.busy_clip(), Some(file_id_at(&workspace, 1)));
         unload(&mut workspace);
         assert!(!workspace.needs_media_unload(), "the item has the file");
+    }
+
+    /// Going back to a clip while its save waits: the video closes, and the save runs, between the
+    /// click and its `FileOpened`. The clip opens as saved, under the name it has now, and not as
+    /// it was at the click, or the next save would write that over the edits (#771).
+    #[test]
+    fn a_clip_saved_between_the_click_and_its_opening_opens_as_saved() {
+        let test_dir = TestDirectory::new(2);
+        let (mut workspace, file_0_id) = workspace_with_a_waiting_save(&test_dir);
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(0)));
+        let directory = workspace.directory().expect("a folder");
+        let clicked = directory.file_by_id(file_0_id).expect("file_0").clone();
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, file_0_id), ["pick"], "setup: saved");
+        let saved_path = |workspace: &FolderWorkspace| {
+            let directory = workspace.directory().expect("a folder");
+            let file = directory.file_by_id(file_0_id).expect("file_0");
+            file.file_path().to_path_buf()
+        };
+        let path = saved_path(&workspace);
+
+        let _ = workspace.update(Message::FileOpened(clicked));
+        let open = workspace.file_workspace().file().expect("open");
+        assert_eq!(open.file_path(), path);
+        close_the_video(&mut workspace);
+        let _ = workspace.flush_open_file();
+        assert_eq!(tags_of(&workspace, file_0_id), ["pick"]);
+        assert_eq!(saved_path(&workspace), path);
     }
 
     /// Closing frename opens no video again, also when the player says twice that it has closed (a
