@@ -2,6 +2,10 @@
 ## Fixed
 - Going to the next clip and straight back no longer loses the tags, comment or in/out points you just set, or leaves the player without the video. This could happen when you went back just as the clip's video closed.
 
+# 0.338
+## Fixed
+- When Sync up cannot save the tag order (the folder is read-only or its `.frename` file is in use), that order is no longer saved later on its own, with the next tag you star or save.
+
 # 0.337
 ## Fixed
 - Closing frename while a batch job runs no longer loses the tags, comment and in/out points you just changed on the open clip.
