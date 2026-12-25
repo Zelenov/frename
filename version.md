@@ -1,3 +1,7 @@
+# 0.341
+## Fixed
+- In/out points kept in the comment are no longer lost when the comment starts with a space or an empty line before the AI's text and that text has an `In/Out:` line.
+
 # 0.340
 ## Fixed
 - Tags, comments, markers and in/out points you change after you close frename or open another folder, while the clip's video is still closing, are now saved.

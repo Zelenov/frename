@@ -110,7 +110,11 @@ pub(crate) fn parse_in_out_line(line: &str) -> Option<Segment> {
 /// `Mine\n\nIn/Out: …\nAI: my note`, the editor's `AI: my note` would follow a blank line and a
 /// new AI run would replace it. The blank lines right above the line then go with it; if that
 /// is not enough, the comment keeps the line, as text.
+///
+/// The comment is read trimmed, as it is stored: white space before `AI: ` would hide the AI
+/// block, and a line in the block would pass for the editor's (#776).
 pub(crate) fn split_in_out_line(comment: &str) -> (String, Segment) {
+    let comment = comment.trim();
     let block_before = crate::ai::block::ai_block(comment);
     for drop_blank_above in [false, true] {
         let Some((kept, segment)) = take_in_out_lines(comment, drop_blank_above) else {
@@ -169,11 +173,13 @@ fn take_in_out_lines(comment: &str, drop_blank_above: bool) -> Option<(String, S
 
 /// `comment` (which holds no in/out line) with the line for `segment` added as the last line
 /// of the editor's part, above the AI block if there is one; `comment` as it is when `segment`
-/// is empty. A blank line keeps separating the AI block from the text above it.
+/// is empty. A blank line keeps separating the AI block from the text above it. Reads the comment
+/// trimmed, like [`split_in_out_line`].
 pub(crate) fn with_in_out_line(comment: &str, segment: Segment) -> String {
     let Some(line) = format_in_out_line(segment) else {
         return comment.to_string();
     };
+    let comment = comment.trim();
     let (editor, block) = match crate::ai::block::ai_block_range(comment) {
         Some(range) => comment.split_at(range.start),
         None => (comment, ""),

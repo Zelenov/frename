@@ -1062,6 +1062,27 @@ mod tests {
         }
     }
 
+    /// #776: white space before an AI block does not make its `In/Out:` line a typed one, so the
+    /// points that were set stay.
+    #[test]
+    fn white_space_before_an_ai_block_keeps_the_set_points() {
+        let tagger = ProductionFileTagger;
+        let block = "AI: A walk.\nIn/Out: 00:00:00.050 – 00:00:00.150";
+        for (name, storage) in [("space-ai-text", TEXT), ("space-ai-video", ADOBE)] {
+            let path = saved_clip(name, storage, "Mine", (Some(0.1), None));
+            let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+            wanted.set_comment(format!(" {block}"));
+            let report = tagger.save_reporting_with(&wanted, &path, storage);
+            let saved = tagger.parse_with(&report.path, &FolderInfo::default(), storage);
+            assert_eq!(points(&saved), (Some(0.1), None), "{name}");
+            assert_eq!(saved.comment(), block, "{name}");
+            assert!(
+                crate::recovery::saved_what_was_wanted(&wanted, &saved, report.points_in_comment),
+                "{name}: nothing to tell"
+            );
+        }
+    }
+
     /// #601: with comments in the video, a read-only comment file left over from the text-file
     /// storage still goes once the comment is in the video: kept, its old text would win over
     /// the video's when the clip is read back.
