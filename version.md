@@ -1,3 +1,7 @@
+# 0.339
+## Fixed
+- Going to the next clip and straight back no longer loses the tags, comment or in/out points you just set, or leaves the player without the video. This could happen when you went back just as the clip's video closed.
+
 # 0.337
 ## Fixed
 - Closing frename while a batch job runs no longer loses the tags, comment and in/out points you just changed on the open clip.
