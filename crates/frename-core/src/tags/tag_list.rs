@@ -1102,6 +1102,12 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.sync_locked
     }
 
+    /// Whether moving a tag saves the grid's order (the lock is on) and the tag file refused the
+    /// last such save: the order in the list is not the one on disk.
+    pub fn order_refused(&self) -> bool {
+        self.sync_locked && self.display_order_unsaved
+    }
+
     /// Set lock mode. Only takes effect when `is_selected_match_display_order` is true.
     pub fn set_sync_locked(&mut self, locked: bool) {
         if self.is_selected_match_display_order {

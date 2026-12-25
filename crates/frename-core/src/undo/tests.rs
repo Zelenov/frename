@@ -1405,8 +1405,8 @@ mod tests {
         assert!(!ctx.tag_list.sync_locked());
     }
 
-    /// #728: the undo of a reorder moves the list even when the tag file refuses it (#640). The
-    /// next undo that saves the order writes it, also when it changes only the lock.
+    /// The undo of a reorder moves the list even when the tag file refuses it (#755). The next undo
+    /// that saves the order writes it, also when it changes only the lock.
     #[test]
     fn an_order_the_tag_file_refused_is_written_by_the_next_undo() {
         let folder = crate::test_support::fresh_dir("undo-order-late");

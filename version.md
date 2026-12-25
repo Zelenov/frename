@@ -2,6 +2,14 @@
 ## Fixed
 - The player no longer stays blank when a batch job starts on the clip you just left.
 
+# 0.332
+## Fixed
+- With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the new order is not kept, because the folder is read-only or its `.frename` file is in use.
+
+# 0.331
+## Fixed
+- In a write-protected folder with no `.frename` file, such as a locked camera card, frename no longer tries to write that file over and over while the folder is open, which also filled the log.
+
 # 0.330
 ## Fixed
 - The tags, comment and in/out points of the clip you just left are no longer lost when you open another folder or close frename before the clip's video has closed. A video on a slow drive could take seconds to close.
