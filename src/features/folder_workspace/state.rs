@@ -2435,6 +2435,21 @@ impl FolderWorkspace {
         Task::batch(tasks)
     }
 
+    /// The window or the folder closes now. The open clip could still be edited while that waited
+    /// for its video: its waiting save, taken before those edits, gets them too. A clip stepped to
+    /// since has no save waiting, and needs one only when it was edited.
+    fn queue_late_edits(&mut self) {
+        let Some((id, edits)) = self.file_workspace.get_snapshot() else {
+            return;
+        };
+        let mut waiting = self.pending_file_updates.iter_mut().rev();
+        if let Some((_, taken_before)) = waiting.find(|(waits, _)| *waits == id) {
+            *taken_before = edits;
+        } else if self.open_clip_unsaved() {
+            self.pending_file_updates.push((id, edits));
+        }
+    }
+
     /// Called when media has unloaded. Runs whichever action was waiting on it — a batch, a
     /// deferred close, a deferred folder scan, or a plain file-switch save — then, for the plain
     /// case, opens the newly selected file.
@@ -2495,9 +2510,11 @@ impl FolderWorkspace {
         // Not while a job runs: Run clicked meanwhile puts the close off until it ends (#764).
         if self.closing && !self.batch.is_running() {
             self.pending_scan = None;
+            self.queue_late_edits();
             return self.apply_pending_file_updates();
         }
         if let Some(pair) = self.pending_scan.take() {
+            self.queue_late_edits();
             let saved = self.apply_pending_file_updates();
             return Task::batch([saved, self.scan_folder(pair)]);
         }
@@ -5998,7 +6015,7 @@ mod tests {
     #[test]
     fn edits_made_while_a_close_waits_for_the_video_are_saved() {
         let test_dir = TestDirectory::new(2);
-        let mut workspace = workspace_for_moves(&test_dir);
+        let mut workspace = journal_workspace(&test_dir);
         let [first, second] = [0, 1].map(|i| file_id_at(&workspace, i));
         let _ = workspace.flush_open_file();
         toggle_tag(&mut workspace, "pick");
