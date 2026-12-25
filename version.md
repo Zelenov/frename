@@ -1,3 +1,7 @@
+# 0.337
+## Fixed
+- Closing frename while a batch job runs no longer loses the tags, comment and in/out points you just changed on the open clip.
+
 # 0.336
 ## Fixed
 - Clips play again when you click Run in batch mode while frename is about to close: it stays open until the job ends, and the clips you stepped to had no video.

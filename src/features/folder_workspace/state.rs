@@ -4292,6 +4292,11 @@ impl FolderWorkspace {
         self.batch.is_running()
     }
 
+    /// Whether a batch job runs, or has ended and its `BatchFinished` is still on the way.
+    pub fn batch_end_is_due(&self) -> bool {
+        self.batch.is_running() || self.batch_end_pending
+    }
+
     /// Currently selected file (from directory selection).
     pub fn current_file(&self) -> Option<&File> {
         self.directory.as_ref().and_then(|d| d.selected_file())
