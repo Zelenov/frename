@@ -1,3 +1,7 @@
+# 0.333
+## Fixed
+- The player no longer stays blank when a batch job starts on the clip you just left.
+
 # 0.332
 ## Fixed
 - With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the new order is not kept, because the folder is read-only or its `.frename` file is in use.
