@@ -1,3 +1,7 @@
+# 0.336
+## Fixed
+- Clips play again when you click Run in batch mode while frename is about to close: it stays open until the job ends, and the clips you stepped to had no video.
+
 # 0.333
 ## Fixed
 - The player no longer stays blank when a batch job starts on the clip you just left.
