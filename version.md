@@ -1,3 +1,7 @@
+# 0.338
+## Fixed
+- When Sync up cannot save the tag order (the folder is read-only or its `.frename` file is in use), that order is no longer saved later on its own, with the next tag you star or save.
+
 # 0.335
 ## Fixed
 - `Ctrl+Z` of the tag order lock or of Sync down no longer gets stuck after you moved a tag in a folder that is read-only or whose `.frename` file is in use.
