@@ -958,12 +958,17 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         }
     }
 
-    /// Put the tag orders and the lock back as [`Self::order_state`] saw them, saving the
-    /// grid's order when it changes or is not on disk yet. Tags that are not in the list any more are skipped, and tags
-    /// the state does not know stay where they are. When the save is refused nothing changes.
+    /// Undo or redo a step from the orders and the lock `from` to `to` (see [`Self::order_state`]),
+    /// saving the grid's order when it changes or is not on disk yet. Tags that are not in the list
+    /// any more are skipped, and tags the state does not know stay where they are. When the save is
+    /// refused, a step that changes the grid's order (Sync up) fails and changes nothing. The others
+    /// (Sync down, the lock) need no save, so they go through (#761): the order stands in the list
+    /// as after a refused drag, and the caller says so when it was on disk before
+    /// ([`Self::order_unsaved`]).
     pub fn restore_order_state(
         &mut self,
-        state: TagOrderState,
+        from: &TagOrderState,
+        to: TagOrderState,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let wanted = |names: &[String]| -> OrderedCollection<TagId, ()> {
             let mut wanted = OrderedCollection::new();
@@ -978,7 +983,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             }
             wanted
         };
-        let (display, selected) = (wanted(&state.display), wanted(&state.selected));
+        let (display, selected) = (wanted(&to.display), wanted(&to.selected));
         let ids = |c: &OrderedCollection<TagId, ()>| -> Vec<TagId> {
             c.iter().map(|(id, _, _)| *id).collect()
         };
@@ -986,15 +991,18 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         self.display_tag_ids.sync_order_from(&display);
         if unsaved_before || ids(&self.display_tag_ids) != ids(&before) {
             if let Err(e) = self.persist_display_order() {
-                self.display_tag_ids = before;
-                self.display_order_unsaved = unsaved_before;
-                return Err(e);
+                if from.display != to.display {
+                    self.display_tag_ids = before;
+                    self.display_order_unsaved = unsaved_before;
+                    return Err(e);
+                }
+                log::error!("tag order not saved: {e}");
             }
         }
         self.selected_tag_ids.sync_order_from(&selected);
         self.rebuild_filtered_display_tag_ids();
         self.update_is_selected_match_display_order();
-        self.set_sync_locked(state.sync_locked);
+        self.set_sync_locked(to.sync_locked);
         Ok(())
     }
 
@@ -1106,6 +1114,11 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     /// last such save: the order in the list is not the one on disk.
     pub fn order_refused(&self) -> bool {
         self.sync_locked && self.display_order_unsaved
+    }
+
+    /// Whether the tag file refused the last save of the grid's order.
+    pub fn order_unsaved(&self) -> bool {
+        self.display_order_unsaved
     }
 
     /// Set lock mode. Only takes effect when `is_selected_match_display_order` is true.

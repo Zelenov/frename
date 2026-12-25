@@ -1,3 +1,7 @@
+# 0.335
+## Fixed
+- `Ctrl+Z` of the tag order lock or of Sync down no longer gets stuck after you moved a tag in a folder that is read-only or whose `.frename` file is in use.
+
 # 0.334
 ## Fixed
 - A folder's `.frename` file that cannot be read, for example after a typo in a hand edit, no longer fills the log while the folder is open.
