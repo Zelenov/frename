@@ -1405,6 +1405,119 @@ mod tests {
         assert!(!ctx.tag_list.sync_locked());
     }
 
+    /// #761: a drag the tag file refused leaves an order to save. The lock is not in the file, so its
+    /// undo and redo go through all the same, and the steps under them stay within reach. That order
+    /// is written once the file can be.
+    #[test]
+    fn the_lock_is_undone_after_a_drag_the_tag_file_refused() {
+        let folder = crate::test_support::fresh_dir("undo-lock-after-refused-drag");
+        let store = FolderTagStore::for_folder(&folder);
+        let mut tag_list = TagList::new(store.clone(), FileSnapshot::parse("pick.skip.clip.mp4"));
+        let mut history = History::new(50);
+        let skip = tag_list.tag_id_by_name("skip").expect("skip");
+        let scratch = folder.join(".frename.tmp");
+        std::fs::create_dir(&scratch).expect("no scratch file can be written");
+        assert!(!tag_list.reorder_tag_to_index(skip, 0), "refused");
+        let step = ReorderTagCommand::new(&tag_list, skip, 1, 0);
+        history.push(Box::new(step));
+        let before = tag_list.order_state();
+        tag_list.set_sync_locked(false);
+        let after = tag_list.order_state();
+        history.push(Box::new(SyncTagOrderCommand { before, after }));
+
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the lock");
+        assert!(ctx.tag_list.sync_locked());
+        history.redo(&mut ctx).expect("the lock again");
+        assert!(!ctx.tag_list.sync_locked());
+        std::fs::remove_dir(&scratch).expect("the file is free again");
+        history.undo(&mut ctx).expect("the lock");
+        let first = store.get_stored_tags().expect("tags").remove(0);
+        assert_eq!(first.value(), "skip", "the late order is written");
+        history.undo(&mut ctx).expect("the drag");
+        assert_eq!(ctx.tag_list.checked_index_of(skip), Some(1));
+    }
+
+    /// #761: the same when the grid is not as the lock step left it. The undo of a drag puts the tag
+    /// back among the checked tags, so an unchecked tag between them ("skip") can change places.
+    #[test]
+    fn the_lock_is_undone_after_refused_drags_over_an_unchecked_tag() {
+        let folder = crate::test_support::fresh_dir("undo-lock-over-unchecked");
+        let store = FolderTagStore::for_folder(&folder);
+        let name = FileSnapshot::parse("pick.review.close.clip.mp4");
+        let mut tag_list = TagList::new(store, name);
+        let mut history = History::new(50);
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("no scratch file can be written");
+        let drag_to_front =
+            |list: &mut TagList<FolderTagStore>, history: &mut History<_, _>, name| {
+                let id = list.tag_id_by_name(name).expect("a built-in tag");
+                assert!(!list.reorder_tag_to_index(id, 0), "refused");
+                history.push(Box::new(ReorderTagCommand::new(list, id, 2, 0)));
+            };
+        drag_to_front(&mut tag_list, &mut history, "close");
+        for locked in [false, true] {
+            let before = tag_list.order_state();
+            tag_list.set_sync_locked(locked);
+            let after = tag_list.order_state();
+            history.push(Box::new(SyncTagOrderCommand { before, after }));
+        }
+        let grid = tag_list.display_tag_names_ordered();
+        drag_to_front(&mut tag_list, &mut history, "review");
+
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the second drag");
+        let moved = ctx.tag_list.display_tag_names_ordered();
+        assert_ne!(moved, grid, "setup: an unchecked tag changed places");
+        for locked in [false, true] {
+            history.undo(&mut ctx).expect("the lock");
+            assert_eq!(ctx.tag_list.sync_locked(), locked);
+        }
+        history.undo(&mut ctx).expect("the first drag");
+        assert!(!history.can_undo());
+    }
+
+    /// #761: Sync down changes only the file name's order, so its undo needs no save either: also
+    /// where the folder has no tag file at all (a locked card).
+    #[test]
+    fn sync_down_is_undone_after_a_refused_drag_with_no_tag_file() {
+        let folder = crate::test_support::fresh_dir("undo-sync-down-refused");
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("no scratch file can be written");
+        let store = FolderTagStore::for_folder(&folder);
+        let mut tag_list = TagList::new(store, FileSnapshot::parse("wide.pick.clip.mp4"));
+        let mut history = History::new(50);
+        let before = tag_list.order_state();
+        tag_list.sync_display_to_selected();
+        tag_list.set_sync_locked(true);
+        let after = tag_list.order_state();
+        assert!(!before.same_as(&after), "setup: the order changes");
+        history.push(Box::new(SyncTagOrderCommand { before, after }));
+        let wide = tag_list.tag_id_by_name("wide").expect("wide");
+        assert!(!tag_list.reorder_tag_to_index(wide, 0), "refused");
+        let step = ReorderTagCommand::new(&tag_list, wide, 1, 0);
+        history.push(Box::new(step));
+
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the drag");
+        history.undo(&mut ctx).expect("Sync down");
+        assert_eq!(
+            ctx.tag_list.file_snapshot().file_name(),
+            "wide.pick.clip.mp4"
+        );
+        assert!(!ctx.tag_list.sync_locked());
+    }
+
     /// The undo of a reorder moves the list even when the tag file refuses it (#755). The next undo
     /// that saves the order writes it, also when it changes only the lock.
     #[test]
@@ -2141,7 +2254,9 @@ mod tests {
         let snap = tag_list.file_snapshot();
         tag_list.reinitialize_from_snapshot(snap);
         let ids_mid: Vec<_> = tag_list.filtered_display_tag_ids().to_vec();
-        tag_list.restore_order_state(st).unwrap();
+        tag_list
+            .restore_order_state(&tag_list.order_state(), st)
+            .unwrap();
         let ids_after: Vec<_> = tag_list.filtered_display_tag_ids().to_vec();
         let n2 = (0..5).filter_map(|i| tag_list.checked_tag_id_at(i)).count();
         eprintln!(
@@ -2163,7 +2278,9 @@ mod tests {
         let state = tag_list.order_state();
         // A rebuild gives the unsaved tag a new id.
         tag_list.reinitialize_from_snapshot(snapshot);
-        tag_list.restore_order_state(state).unwrap();
+        tag_list
+            .restore_order_state(&tag_list.order_state(), state)
+            .unwrap();
         assert_eq!(tag_list.file_snapshot().tags(), ["Action", "Comedy", "Zed"]);
         assert_eq!(tag_list.filtered_display_tag_ids().len(), 3);
     }
