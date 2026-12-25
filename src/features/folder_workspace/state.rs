@@ -2435,6 +2435,20 @@ impl FolderWorkspace {
         Task::batch(tasks)
     }
 
+    /// The window or the folder closes now. The open clip could still be edited while that waited
+    /// for its video: its waiting save, taken before those edits, gets them too. A clip stepped to
+    /// since has no save waiting: it gets one.
+    fn queue_late_edits(&mut self) {
+        let Some((id, edits)) = self.file_workspace.get_snapshot() else {
+            return;
+        };
+        let mut waiting = self.pending_file_updates.iter_mut().rev();
+        match waiting.find(|(waits, _)| *waits == id) {
+            Some((_, taken_before)) => *taken_before = edits,
+            None => self.pending_file_updates.push((id, edits)),
+        }
+    }
+
     /// Called when media has unloaded. Runs whichever action was waiting on it — a batch, a
     /// deferred close, a deferred folder scan, or a plain file-switch save — then, for the plain
     /// case, opens the newly selected file.
@@ -2495,9 +2509,12 @@ impl FolderWorkspace {
         // Not while a job runs: Run clicked meanwhile puts the close off until it ends (#764).
         if self.closing && !self.batch.is_running() {
             self.pending_scan = None;
+            self.flush_ai_notes();
+            self.queue_late_edits();
             return self.apply_pending_file_updates();
         }
         if let Some(pair) = self.pending_scan.take() {
+            self.queue_late_edits();
             let saved = self.apply_pending_file_updates();
             return Task::batch([saved, self.scan_folder(pair)]);
         }
@@ -5991,6 +6008,58 @@ mod tests {
         unload(&mut workspace);
         unload(&mut workspace);
         assert_eq!(workspace.media_viewer().video_loads_started(), loads);
+    }
+
+    /// The clip can still be edited until its video has let go (seconds on a slow drive): what
+    /// changes after a close of the window is saved too, and so are the notes for the AI (#774).
+    #[test]
+    fn edits_made_while_a_close_waits_for_the_video_are_saved() {
+        use crate::features::batch::describe_ai::Message as AiMessage;
+        use iced::widget::text_editor::{Action, Edit};
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let first = file_id_at(&workspace, 0);
+        let _ = workspace.flush_open_file();
+        toggle_tag(&mut workspace, "pick");
+        let _ = workspace.update(Message::Batch(batch::Message::Action(
+            batch::ActionMessage::DescribeAi(AiMessage::NotesAction(Action::Edit(Edit::Insert(
+                'a',
+            )))),
+        )));
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, first), ["pick"]);
+        assert_eq!(FolderTagStore::get_ai_notes(test_dir.path()), "a");
+    }
+
+    /// The same for a clip stepped to while the window was closing (#774).
+    #[test]
+    fn edits_of_a_clip_stepped_to_while_a_close_waits_are_saved() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let second = file_id_at(&workspace, 1);
+        let _ = workspace.flush_open_file();
+        let _ = workspace.update(Message::Folder(folder::Message::NextFile));
+        flush_file_opened(&mut workspace);
+        toggle_tag(&mut workspace, "pick");
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, second), ["pick"]);
+    }
+
+    /// The same while another folder waits for the video before it opens (#774).
+    #[test]
+    fn edits_made_while_a_folder_waits_for_the_video_are_saved() {
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let first = file_id_at(&workspace, 0);
+        let other = std::env::temp_dir().join("frename-test-late-edit-other-folder");
+        let pair = frename_core::FolderAndFile::new(other, None::<PathBuf>);
+        let _ = workspace.update(Message::ScanFolder(pair));
+        toggle_tag(&mut workspace, "pick");
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, first), ["pick"]);
     }
 
     /// Run clicked while a close waits for the video puts the close off until the job ends
