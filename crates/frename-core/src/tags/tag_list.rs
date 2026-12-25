@@ -959,8 +959,9 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     }
 
     /// Put the tag orders and the lock back as [`Self::order_state`] saw them, saving the
-    /// grid's order when it changes or is not on disk yet. Tags that are not in the list any more are skipped, and tags
-    /// the state does not know stay where they are. When the save is refused nothing changes.
+    /// grid's order when it changes or is not on disk yet. Tags that are not in the list any more
+    /// are skipped, and tags the state does not know stay where they are. When the save of a changed
+    /// order is refused nothing changes.
     pub fn restore_order_state(
         &mut self,
         state: TagOrderState,
@@ -984,11 +985,18 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         };
         let (before, unsaved_before) = (self.display_tag_ids.clone(), self.display_order_unsaved);
         self.display_tag_ids.sync_order_from(&display);
-        if unsaved_before || ids(&self.display_tag_ids) != ids(&before) {
+        let changed = ids(&self.display_tag_ids) != ids(&before);
+        if changed {
             if let Err(e) = self.persist_display_order() {
                 self.display_tag_ids = before;
                 self.display_order_unsaved = unsaved_before;
                 return Err(e);
+            }
+        } else if unsaved_before {
+            // An order refused earlier, not this step's: refused again, it does not hold the step
+            // back (#761).
+            if let Err(e) = self.persist_display_order() {
+                log::error!("tag order still not saved: {e}");
             }
         }
         self.selected_tag_ids.sync_order_from(&selected);

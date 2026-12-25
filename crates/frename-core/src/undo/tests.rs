@@ -1405,6 +1405,43 @@ mod tests {
         assert!(!ctx.tag_list.sync_locked());
     }
 
+    /// #761: a drag the tag file refused leaves an order to save. The lock is not in the file, so its
+    /// undo and redo go through all the same, and the steps under them stay within reach. That order
+    /// is written once the file can be.
+    #[test]
+    fn the_lock_is_undone_after_a_drag_the_tag_file_refused() {
+        let folder = crate::test_support::fresh_dir("undo-lock-after-refused-drag");
+        let store = FolderTagStore::for_folder(&folder);
+        let mut tag_list = TagList::new(store.clone(), FileSnapshot::parse("pick.skip.clip.mp4"));
+        let mut history = History::new(50);
+        let skip = tag_list.tag_id_by_name("skip").expect("skip");
+        let scratch = folder.join(".frename.tmp");
+        std::fs::create_dir(&scratch).expect("no scratch file can be written");
+        assert!(!tag_list.reorder_tag_to_index(skip, 0), "refused");
+        let step = ReorderTagCommand::new(&tag_list, skip, 1, 0);
+        history.push(Box::new(step));
+        let before = tag_list.order_state();
+        tag_list.set_sync_locked(false);
+        let after = tag_list.order_state();
+        history.push(Box::new(SyncTagOrderCommand { before, after }));
+
+        let mut directory = empty_directory();
+        let mut ctx = UndoContext {
+            directory: &mut directory,
+            tag_list: &mut tag_list,
+        };
+        history.undo(&mut ctx).expect("the lock");
+        assert!(ctx.tag_list.sync_locked());
+        history.redo(&mut ctx).expect("the lock again");
+        assert!(!ctx.tag_list.sync_locked());
+        std::fs::remove_dir(&scratch).expect("the file is free again");
+        history.undo(&mut ctx).expect("the lock");
+        let first = store.get_stored_tags().expect("tags").remove(0);
+        assert_eq!(first.value(), "skip", "the late order is written");
+        history.undo(&mut ctx).expect("the drag");
+        assert_eq!(ctx.tag_list.checked_index_of(skip), Some(1));
+    }
+
     /// The undo of a reorder moves the list even when the tag file refuses it (#755). The next undo
     /// that saves the order writes it, also when it changes only the lock.
     #[test]
