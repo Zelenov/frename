@@ -2,6 +2,14 @@
 ## Fixed
 - When Sync up cannot save the tag order (the folder is read-only or its `.frename` file is in use), that order is no longer saved later on its own, with the next tag you star or save.
 
+# 0.337
+## Fixed
+- Closing frename while a batch job runs no longer loses the tags, comment and in/out points you just changed on the open clip.
+
+# 0.336
+## Fixed
+- Clips play again when you click Run in batch mode while frename is about to close: it stays open until the job ends, and the clips you stepped to had no video.
+
 # 0.335
 ## Fixed
 - `Ctrl+Z` of the tag order lock or of Sync down no longer gets stuck after you moved a tag in a folder that is read-only or whose `.frename` file is in use.

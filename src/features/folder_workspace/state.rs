@@ -2487,7 +2487,8 @@ impl FolderWorkspace {
         // plain branch below) or starting a scan would be wasted work on a window that is going
         // away, and racing a fresh GStreamer pipeline init against process shutdown besides.
         // The flag stays set: a second `Unloaded` (a double click on ✕) reopens nothing either.
-        if self.closing {
+        // Not while a job runs: Run clicked meanwhile puts the close off until it ends (#764).
+        if self.closing && !self.batch.is_running() {
             self.pending_scan = None;
             return self.apply_pending_file_updates();
         }
@@ -4291,6 +4292,11 @@ impl FolderWorkspace {
         self.batch.is_running()
     }
 
+    /// Whether a batch job runs, or has ended and its `BatchFinished` is still on the way.
+    pub fn batch_end_is_due(&self) -> bool {
+        self.batch.is_running() || self.batch_end_pending
+    }
+
     /// Currently selected file (from directory selection).
     pub fn current_file(&self) -> Option<&File> {
         self.directory.as_ref().and_then(|d| d.selected_file())
@@ -5951,6 +5957,33 @@ mod tests {
         unload(&mut workspace);
         unload(&mut workspace);
         assert_eq!(workspace.media_viewer().video_loads_started(), loads);
+    }
+
+    /// Run clicked while a close waits for the video puts the close off until the job ends
+    /// (`src/app/state.rs`). Until then the clips the editor steps to get their video (#764).
+    #[test]
+    fn a_job_that_puts_the_close_off_does_not_leave_the_player_blank() {
+        let test_dir = TestDirectory::new(4);
+        let mut workspace = batch_workspace(&test_dir);
+        for clip in [1, 2] {
+            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(clip)));
+            flush_file_opened(&mut workspace);
+        }
+        let _ = workspace.flush_open_file();
+        let _ = workspace.update(Message::Batch(batch::Message::Run));
+        assert!(workspace.is_batch_running(), "setup");
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        for clip in [3, 2] {
+            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(clip)));
+            flush_file_opened(&mut workspace);
+        }
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert!(
+            workspace.needs_media_unload(),
+            "the open clip has its video"
+        );
     }
 
     /// A folder opened while another one still waits for the clip's save keeps that save (#754):

@@ -1091,9 +1091,10 @@ impl FrenameApp {
                 if batch_finished && self.pending_close.is_some() {
                     return Task::batch([task, self.close_pending()]);
                 }
-                // A job still running closes the window when it ends (`close_pending`, which saves the
-                // open clip first), not at the first unload.
-                let closes_now = is_unloaded && !self.folder_workspace.is_batch_running();
+                // A job closes the window when its end is handled (`close_pending`, which saves the
+                // open clip first), not at an unload before that, also when its last file is done
+                // (#768).
+                let closes_now = is_unloaded && !self.folder_workspace.batch_end_is_due();
                 let Some(id) = closes_now.then(|| self.pending_close.take()).flatten() else {
                     return task;
                 };
@@ -1558,6 +1559,95 @@ mod tests {
         // Once unloaded, a close needs no waiting at all.
         let _ = app.update(Message::CloseRequested(main));
         assert_eq!(app.pending_close, None);
+    }
+
+    /// #768: closing frename while a batch job runs saves the edits of the open clip, also when the
+    /// video closes after the job's last file but before its end is handled: ✕ stops a job that
+    /// waited for the open clip's video, or the job's last file is done while another clip opens.
+    #[test]
+    fn closing_during_a_batch_job_saves_the_open_clip() {
+        use crate::features::{batch, folder, tag_panel};
+        use folder_workspace::Message as W;
+        use frename_core::{Directory, File, Initializable, LoggingAppStateStore};
+        for job_on_the_open_clip in [true, false] {
+            // A folder each: on Windows the first case's database may still be open.
+            let folder = frename_core::test_support::fresh_dir(&format!(
+                "close-during-job-{job_on_the_open_clip}"
+            ));
+            let paths = ["a.mp4", "b.mp4"].map(|name| folder.join(name));
+            let files = paths
+                .iter()
+                .map(|path| File::from_path(path, std::time::SystemTime::UNIX_EPOCH));
+            let store = LoggingAppStateStore::new(AppDatabase::with_path(folder.join("app.db")));
+            store.initialize().expect("a database");
+            let directory = Directory::with_files(&folder, files.collect(), store);
+            let ids: Vec<_> = directory.files_in_order().map(File::id).collect();
+
+            let (mut app, main, _) = app_with_loading_video();
+            let send = |app: &mut FrenameApp, message| {
+                let _ = app.update(Message::FolderWorkspace(message));
+            };
+            let open_selected = |app: &mut FrenameApp| {
+                let directory = app.folder_workspace.directory().expect("a folder");
+                let file = directory.selected_file().expect("selected").clone();
+                send(app, W::FileOpened(file));
+            };
+            let tag = |app: &mut FrenameApp| {
+                let tags = app.folder_workspace.file_workspace().tag_list();
+                let pick = tags.tag_id_by_name("pick").expect("a built-in tag");
+                send(app, W::TagPanel(tag_panel::Message::ToggleTag(pick)));
+            };
+
+            let target_file = Some(paths[0].clone());
+            send(
+                &mut app,
+                W::FolderLoaded {
+                    directory,
+                    target_file,
+                },
+            );
+            open_selected(&mut app);
+            if job_on_the_open_clip {
+                tag(&mut app);
+            }
+            let job = if job_on_the_open_clip {
+                &ids
+            } else {
+                &ids[..1]
+            };
+            send(&mut app, W::Batch(batch::Message::SetActive(true)));
+            send(&mut app, W::Batch(batch::Message::CheckAll(job.to_vec())));
+            send(&mut app, W::Batch(batch::Message::Run));
+            if !job_on_the_open_clip {
+                unload(&mut app);
+                send(&mut app, W::Batch(batch::Message::SetActive(false)));
+                send(&mut app, W::Folder(folder::Message::SelectFile(1)));
+                open_selected(&mut app);
+                tag(&mut app);
+            }
+            assert!(app.folder_workspace.is_batch_running(), "setup");
+
+            let _ = app.update(Message::CloseRequested(main));
+            send(&mut app, W::Batch(batch::Message::Cancel));
+            if !job_on_the_open_clip {
+                let result = Box::new(batch::ItemResult::new(batch::ItemStatus::Skipped, None));
+                let id = ids[0];
+                send(&mut app, W::BatchItemDone { id, result });
+            }
+            unload(&mut app);
+            send(&mut app, W::BatchFinished);
+            unload(&mut app);
+
+            assert_eq!(app.pending_close, None, "the window closes");
+            let directory = app.folder_workspace.directory().expect("a folder");
+            let tagged = if job_on_the_open_clip { ids[0] } else { ids[1] };
+            let file = directory.file_by_id(tagged).expect("the clip");
+            assert_eq!(
+                file.snapshot().tags(),
+                ["pick"],
+                "job on the open clip: {job_on_the_open_clip}"
+            );
+        }
     }
 
     fn ctrl_key(
