@@ -2491,6 +2491,13 @@ impl FolderWorkspace {
             return Task::batch([saved, self.scan_folder(pair)]);
         }
         if self.pending_file_updates.is_empty() {
+            // A batch item may have done the saves meanwhile: the open clip still needs its video.
+            // It has it (or is loading it) when this is a second `Unloaded`.
+            if self.file_workspace.file().is_some()
+                && !self.media_viewer.needs_unload_before_rename()
+            {
+                return self.open_selected_video();
+            }
             return Task::none();
         }
         // Save before opening media, not alongside it: when the selected file is the one being
@@ -5847,6 +5854,39 @@ mod tests {
             let mut tags = tags_of(&workspace, file_0_id);
             tags.sort();
             assert_eq!(tags, ["pick", "skip"], "{what}");
+        }
+    }
+
+    /// A batch item that starts on the clip just left, before the player's `Unloaded`, does the
+    /// saves that waited for it. The clip open now still gets its video (#760).
+    #[test]
+    fn a_batch_item_that_takes_the_waiting_saves_does_not_leave_the_player_blank() {
+        for steps in [1, 2] {
+            let test_dir = TestDirectory::new(4);
+            let mut workspace = batch_workspace(&test_dir);
+            let _ = workspace.update(Message::Batch(batch::Message::Run));
+            unload(&mut workspace);
+            assert!(workspace.file_workspace().file().is_none(), "setup: runs");
+            for clip in [1, 2] {
+                let _ = workspace.update(Message::Folder(folder::Message::SelectFile(clip)));
+                flush_file_opened(&mut workspace);
+            }
+            close_the_video(&mut workspace);
+            if steps == 2 {
+                let _ = workspace.update(Message::Folder(folder::Message::SelectFile(3)));
+                flush_file_opened(&mut workspace);
+            }
+            assert!(workspace.has_pending_rename(), "setup: a save waits");
+            let id = file_id_at(&workspace, 0);
+            let result = Box::new(ItemResult::new(ItemStatus::Skipped, None));
+            let _ = workspace.update(Message::BatchItemDone { id, result });
+            assert!(!workspace.has_pending_rename(), "setup: the job saved");
+            unload(&mut workspace);
+            assert!(workspace.needs_media_unload(), "steps: {steps}");
+            let loads = workspace.media_viewer().video_loads_started();
+            unload(&mut workspace);
+            let again = workspace.media_viewer().video_loads_started();
+            assert_eq!(again, loads, "an extra `Unloaded` opens nothing");
         }
     }
 

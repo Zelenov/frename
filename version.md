@@ -1,3 +1,7 @@
+# 0.333
+## Fixed
+- The player no longer stays blank when a batch job starts on the clip you just left.
+
 # 0.330
 ## Fixed
 - The tags, comment and in/out points of the clip you just left are no longer lost when you open another folder or close frename before the clip's video has closed. A video on a slow drive could take seconds to close.
