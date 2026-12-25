@@ -5993,6 +5993,44 @@ mod tests {
         assert_eq!(workspace.media_viewer().video_loads_started(), loads);
     }
 
+    /// The clip can still be edited until its video has let go (seconds on a slow drive): what
+    /// changes after a close of the window is saved too, on that clip and on one stepped to since.
+    #[test]
+    fn edits_made_while_a_close_waits_for_the_video_are_saved() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let [first, second] = [0, 1].map(|i| file_id_at(&workspace, i));
+        let _ = workspace.flush_open_file();
+        toggle_tag(&mut workspace, "pick");
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, first), ["pick"]);
+
+        workspace.media_viewer_mut().pretend_video_loading(true);
+        let _ = workspace.flush_open_file();
+        let _ = workspace.update(Message::Folder(folder::Message::NextFile));
+        flush_file_opened(&mut workspace);
+        toggle_tag(&mut workspace, "wide");
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, second), ["wide"], "the clip stepped to");
+    }
+
+    /// The same while another folder waits for the video before it opens.
+    #[test]
+    fn edits_made_while_a_folder_waits_for_the_video_are_saved() {
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = workspace_for_moves(&test_dir);
+        let first = file_id_at(&workspace, 0);
+        let other = std::env::temp_dir().join("frename-test-late-edit-other-folder");
+        let pair = frename_core::FolderAndFile::new(other, None::<PathBuf>);
+        let _ = workspace.update(Message::ScanFolder(pair));
+        toggle_tag(&mut workspace, "pick");
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(tags_of(&workspace, first), ["pick"]);
+    }
+
     /// Run clicked while a close waits for the video puts the close off until the job ends
     /// (`src/app/state.rs`). Until then the clips the editor steps to get their video (#764).
     #[test]
