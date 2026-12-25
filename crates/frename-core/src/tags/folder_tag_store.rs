@@ -64,6 +64,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -156,6 +158,9 @@ fn order_for_index(index: usize) -> i64 {
 pub struct FolderTagStore {
     /// Folder these tags belong to. `None` before any folder is open.
     folder: Option<PathBuf>,
+    /// The folder refused the tag file with the built-in tags (a write-protected card). Shared by
+    /// the clones: the tags are read on every redraw, and only the first read may try (#758).
+    refused_built_in: Arc<AtomicBool>,
 }
 
 impl FolderTagStore {
@@ -163,12 +168,16 @@ impl FolderTagStore {
     pub fn for_folder(folder: impl AsRef<Path>) -> Self {
         Self {
             folder: Some(folder.as_ref().to_path_buf()),
+            refused_built_in: Arc::default(),
         }
     }
 
     /// Store used before a folder is open: reads no tags and drops writes.
     pub fn empty() -> Self {
-        Self { folder: None }
+        Self {
+            folder: None,
+            refused_built_in: Arc::default(),
+        }
     }
 
     /// Folder these tags belong to, or `None` before a folder is open.
@@ -208,9 +217,9 @@ impl FolderTagStore {
     /// A folder without a tag file gets one written from the built-in set, so that opening a new
     /// folder leaves behind a file the user can edit rather than an empty panel. A folder that
     /// cannot take the file (a write-protected card, a read-only share) still shows the built-in
-    /// tags; the failed write is only logged (#623). No folder open means no tags. A file that
-    /// cannot be parsed is reported and left untouched — a typo in a hand-edited file must not
-    /// cost the user their tag list.
+    /// tags; the failed write is only logged (#623), and reads do not try it again (#758). No
+    /// folder open means no tags. A file that cannot be parsed is reported and left untouched — a
+    /// typo in a hand-edited file must not cost the user their tag list.
     fn read_entries(&self) -> Result<Vec<TagEntry>, Box<dyn std::error::Error + Send + Sync>> {
         let Some(path) = self.tag_file_path() else {
             return Ok(Vec::new());
@@ -218,12 +227,16 @@ impl FolderTagStore {
         let contents = match std::fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                let entries = Self::default_entries();
+                if self.refused_built_in.load(Ordering::Relaxed) {
+                    return Ok(entries);
+                }
                 log::info!(
                     "No tag file at {}; writing the built-in tags",
                     path.display()
                 );
-                let entries = Self::default_entries();
                 if let Err(e) = self.write_entries(&entries) {
+                    self.refused_built_in.store(true, Ordering::Relaxed);
                     log::warn!(
                         "could not write the built-in tags in {}: {e}",
                         path.display()
@@ -667,6 +680,29 @@ mod tests {
             .expect("the built-in tags, not an error");
         assert_eq!(tags.len(), DEFAULT_TAGS.len());
         assert!(!folder.exists(), "nothing written");
+    }
+
+    /// #758: the window reads the tag colors on every redraw, so a folder that refused the tag
+    /// file is not asked again on each of them. A tag saved there still writes it, and so does
+    /// opening the folder again. (A folder that is not there stands in for the card, as above.)
+    #[test]
+    fn the_built_in_tags_are_written_once_for_a_folder_that_refuses_them() {
+        let folder = std::env::temp_dir().join(format!("frename-tags-once-{}", Uuid::new_v4()));
+        let tag_file = folder.join(TAG_FILE_NAME);
+        let store = FolderTagStore::for_folder(&folder);
+        let tags = store.get_stored_tags().expect("the built-in tags");
+        std::fs::create_dir_all(&folder).expect("the folder can be written now");
+        let _remove = TempFolder(folder.clone());
+        store.clone().get_tag_color_mapping().expect("colors");
+        assert!(!tag_file.exists(), "not tried again on a read");
+
+        let mut saving = store.clone();
+        saving.save_tag(tags[0].clone(), 1).expect("save");
+        assert!(tag_file.exists(), "a save writes the file");
+        std::fs::remove_file(&tag_file).expect("remove");
+        let opened_again = FolderTagStore::for_folder(&folder);
+        opened_again.get_stored_tags().expect("tags");
+        assert!(tag_file.exists(), "the folder opened again tries again");
     }
 
     /// A unique scratch folder; each test gets its own so they can run in parallel.
