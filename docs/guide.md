@@ -240,7 +240,9 @@ saved (its video closing, usually a moment), `Ctrl+Z` and `Ctrl+Y` do nothing. I
 be done (the clip or one of its files, such as its subtitles, is open in another app or
 read-only, the folder's `.frename` file cannot be written, or the clip was renamed, moved or
 deleted outside frename), nothing changes and a note says why; the step stays first in line, so
-fix that (or put the file back) to undo past it. In batch mode only markers and rotation are undone. It does not cover batch actions; opening
+fix that (or put the file back) to undo past it. A moved tag is the exception: with the order
+locked it does move back when the `.frename` file cannot be written, and a note says that the
+folder's order is not kept. In batch mode only markers and rotation are undone. It does not cover batch actions; opening
 a folder or running a batch action clears the undo history.
 
 ---

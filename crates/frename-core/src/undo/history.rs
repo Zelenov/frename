@@ -157,6 +157,16 @@ where
             .is_some_and(|cmd| cmd.switches_file())
     }
 
+    /// Whether the step [`Self::undo`] would take moves a tag (see [`Undoable::moves_a_tag`]).
+    pub fn undo_moves_a_tag(&self) -> bool {
+        self.undo_stack.last().is_some_and(|cmd| cmd.moves_a_tag())
+    }
+
+    /// Whether the step [`Self::redo`] would take moves a tag.
+    pub fn redo_moves_a_tag(&self) -> bool {
+        self.redo_stack.last().is_some_and(|cmd| cmd.moves_a_tag())
+    }
+
     /// The file the step [`Self::undo`] would take leaves with edits that are not on disk (see
     /// [`Undoable::undo_leaves_unsaved`]).
     pub fn undo_leaves_unsaved(&self, directory: &Directory<SD>) -> Option<FileId> {

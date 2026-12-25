@@ -2,6 +2,14 @@
 ## Fixed
 - A folder's `.frename` file that cannot be read, for example after a typo in a hand edit, no longer fills the log while the folder is open.
 
+# 0.333
+## Fixed
+- The player no longer stays blank when a batch job starts on the clip you just left.
+
+# 0.332
+## Fixed
+- With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the new order is not kept, because the folder is read-only or its `.frename` file is in use.
+
 # 0.331
 ## Fixed
 - In a write-protected folder with no `.frename` file, such as a locked camera card, frename no longer tries to write that file over and over while the folder is open, which also filled the log.
