@@ -1,3 +1,7 @@
+# 0.334
+## Fixed
+- A folder's `.frename` file that cannot be read, for example after a typo in a hand edit, no longer fills the log while the folder is open.
+
 # 0.331
 ## Fixed
 - In a write-protected folder with no `.frename` file, such as a locked camera card, frename no longer tries to write that file over and over while the folder is open, which also filled the log.
