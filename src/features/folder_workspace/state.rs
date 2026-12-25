@@ -2486,7 +2486,8 @@ impl FolderWorkspace {
         // let the caller (CloseRequested's window::close) proceed. Reopening the video (the
         // plain branch below) or starting a scan would be wasted work on a window that is going
         // away, and racing a fresh GStreamer pipeline init against process shutdown besides.
-        if std::mem::take(&mut self.closing) {
+        // The flag stays set: a second `Unloaded` (a double click on ✕) reopens nothing either.
+        if self.closing {
             self.pending_scan = None;
             return self.apply_pending_file_updates();
         }
@@ -2495,6 +2496,17 @@ impl FolderWorkspace {
             return Task::batch([saved, self.scan_folder(pair)]);
         }
         if self.pending_file_updates.is_empty() {
+            // A batch item may have done the saves meanwhile: the open clip still needs its video.
+            // It has it (or is loading it) when this is a second `Unloaded`. A clip selected but
+            // not open yet can be the one the item is writing; opening it is up to its own step.
+            let open = self.file_workspace.file().map(File::id);
+            let selected = self.directory.as_ref().and_then(|d| d.selected_file());
+            if open.is_some()
+                && open == selected.map(File::id)
+                && !self.media_viewer.needs_unload_before_rename()
+            {
+                return self.open_selected_video();
+            }
             return Task::none();
         }
         // Save before opening media, not alongside it: when the selected file is the one being
@@ -3896,7 +3908,7 @@ impl FolderWorkspace {
         self.redo_now()
     }
 
-    /// Open the selected clip's video, after an unload that was for a redo (#602).
+    /// Open the selected clip's video, after an unload that left the player empty (#602, #760).
     fn open_selected_video(&mut self) -> Task<Message> {
         let Some(file) = self
             .directory
@@ -5869,6 +5881,76 @@ mod tests {
             tags.sort();
             assert_eq!(tags, ["pick", "skip"], "{what}");
         }
+    }
+
+    /// A batch item that starts on the clip just left, before the player's `Unloaded`, does the
+    /// saves that waited for it. The clip open now still gets its video (#760).
+    #[test]
+    fn a_batch_item_that_takes_the_waiting_saves_does_not_leave_the_player_blank() {
+        for steps in [1, 2] {
+            let test_dir = TestDirectory::new(4);
+            let mut workspace = batch_workspace(&test_dir);
+            let _ = workspace.update(Message::Batch(batch::Message::Run));
+            unload(&mut workspace);
+            assert!(workspace.file_workspace().file().is_none(), "setup: runs");
+            for clip in [1, 2] {
+                let _ = workspace.update(Message::Folder(folder::Message::SelectFile(clip)));
+                flush_file_opened(&mut workspace);
+            }
+            close_the_video(&mut workspace);
+            if steps == 2 {
+                let _ = workspace.update(Message::Folder(folder::Message::SelectFile(3)));
+                flush_file_opened(&mut workspace);
+            }
+            assert!(workspace.has_pending_rename(), "setup: a save waits");
+            let id = file_id_at(&workspace, 0);
+            let result = Box::new(ItemResult::new(ItemStatus::Skipped, None));
+            let _ = workspace.update(Message::BatchItemDone { id, result });
+            assert!(!workspace.has_pending_rename(), "setup: the job saved");
+            unload(&mut workspace);
+            assert!(workspace.needs_media_unload(), "steps: {steps}");
+            let loads = workspace.media_viewer().video_loads_started();
+            unload(&mut workspace);
+            let again = workspace.media_viewer().video_loads_started();
+            assert_eq!(again, loads, "an extra `Unloaded` opens nothing");
+        }
+    }
+
+    /// The same moment, but the clip just left was clicked again and is not open yet when the item
+    /// starts on it: the player must not open the file the item is writing (#760).
+    #[test]
+    fn the_player_does_not_open_a_clip_a_batch_item_is_writing() {
+        let test_dir = TestDirectory::new(3);
+        let mut workspace = batch_workspace(&test_dir);
+        let _ = workspace.update(Message::Batch(batch::Message::Run));
+        unload(&mut workspace);
+        for clip in [1, 2] {
+            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(clip)));
+            flush_file_opened(&mut workspace);
+        }
+        close_the_video(&mut workspace);
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(1)));
+        let id = file_id_at(&workspace, 0);
+        let result = Box::new(ItemResult::new(ItemStatus::Skipped, None));
+        let _ = workspace.update(Message::BatchItemDone { id, result });
+        assert_eq!(workspace.busy_clip(), Some(file_id_at(&workspace, 1)));
+        unload(&mut workspace);
+        assert!(!workspace.needs_media_unload(), "the item has the file");
+    }
+
+    /// Closing frename opens no video again, also when the player says twice that it has closed (a
+    /// double click on ✕): the process would live on until that video is open (#760).
+    #[test]
+    fn closing_twice_does_not_open_the_video_again() {
+        let test_dir = TestDirectory::new(2);
+        let (mut workspace, _) = workspace_with_a_waiting_save(&test_dir);
+        let loads = workspace.media_viewer().video_loads_started();
+        let _ = workspace.flush_open_file();
+        let _ = workspace.flush_open_file();
+        close_the_video(&mut workspace);
+        unload(&mut workspace);
+        unload(&mut workspace);
+        assert_eq!(workspace.media_viewer().video_loads_started(), loads);
     }
 
     /// A folder opened while another one still waits for the clip's save keeps that save (#754):
