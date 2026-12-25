@@ -1,6 +1,6 @@
 # 0.340
 ## Fixed
-- Tags, comments and in/out points you change right after you close frename or open another folder, while the clip's video is still closing, are no longer lost.
+- Tags, comments, markers and in/out points you change after you close frename or open another folder, while the clip's video is still closing, are now saved.
 
 # 0.339
 ## Fixed

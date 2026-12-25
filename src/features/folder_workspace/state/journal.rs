@@ -180,32 +180,21 @@ impl FolderWorkspace {
         }
     }
 
-    /// Whether the open clip has edits its file does not. A clip that could not be read when it
-    /// opened has nothing to compare with: it counts as edited, so no edit is taken for saved.
-    pub(super) fn open_clip_unsaved(&self) -> bool {
-        let Some((id, now)) = self.file_workspace.get_snapshot() else {
-            return false;
-        };
-        let same_as_file = self
-            .journal_baseline
-            .as_ref()
-            .is_some_and(|(of, baseline)| *of == id && baseline.same_state_as(&now));
-        !same_as_file || self.journal_force || self.unsaved_markers.contains_key(&id)
-    }
-
     /// What the line at the foot of the file name card says about the open clip: whether its
     /// edits are in its file, or only in the recovery journal. Asked on every frame, so it
     /// compares without touching the disk.
     pub fn save_status(&self) -> Option<SaveStatus> {
         let file = self.file_workspace.file()?;
         let id = file.id();
-        let (baseline_id, _) = self.journal_baseline.as_ref()?;
+        let (baseline_id, baseline) = self.journal_baseline.as_ref()?;
         if *baseline_id != id || self.busy_clip() == Some(id) {
             return None;
         }
         let path = self.open_clip_path()?;
         let snapshot = self.file_workspace.tag_list().file_snapshot();
-        let unsaved = self.open_clip_unsaved();
+        let unsaved = self.journal_force
+            || !baseline.same_state_as(&snapshot)
+            || self.unsaved_markers.contains_key(&id);
         // Size and modification time are not compared (that needs the disk): a clip changed on
         // disk keeps "in recovery" for at most a tick.
         let in_journal = self
