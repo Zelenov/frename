@@ -71,6 +71,8 @@ struct UndoKind {
     turns_a_video: bool,
     /// It only changed markers: nothing is saved or reopened.
     markers_only: bool,
+    /// It moved a tag: the folder's tag file may have refused the order.
+    moved_a_tag: bool,
 }
 
 /// What a running job holds back.
@@ -3834,6 +3836,7 @@ impl FolderWorkspace {
             return Task::none();
         }
         let turns_a_video = self.history.undo_turns_a_video();
+        let moved_a_tag = self.history.undo_moves_a_tag();
         let switches_file = self.history.undo_switches_file();
         let markers_only = self.history.undo_edits_open_video() && !turns_a_video;
         let leaves_unsaved = self
@@ -3865,6 +3868,7 @@ impl FolderWorkspace {
             UndoKind {
                 turns_a_video,
                 markers_only,
+                moved_a_tag,
             },
             switches_file.then(|| fl!("undo-back-on-clip")),
         )
@@ -3903,6 +3907,7 @@ impl FolderWorkspace {
 
     fn redo_now(&mut self) -> Task<Message> {
         let turns_a_video = self.history.redo_turns_a_video();
+        let moved_a_tag = self.history.redo_moves_a_tag();
         let switches_file = self.history.redo_switches_file();
         let markers_only = self.history.redo_edits_open_video() && !turns_a_video;
         if let Some((id, edits)) = self.file_workspace.get_snapshot() {
@@ -3923,6 +3928,7 @@ impl FolderWorkspace {
             UndoKind {
                 turns_a_video,
                 markers_only,
+                moved_a_tag,
             },
             switches_file.then(|| fl!("redo-on-clip")),
         )
@@ -3940,6 +3946,7 @@ impl FolderWorkspace {
         let UndoKind {
             turns_a_video,
             markers_only,
+            moved_a_tag,
         } = kind;
         self.file_workspace.sync_comment_editor();
         let comment_write = if result.is_ok() {
@@ -3958,6 +3965,10 @@ impl FolderWorkspace {
             // Markers live in the workspace already: a refresh would save the open clip, which
             // unloads the video to do so, and the player would reload (#304).
             Ok(()) if markers_only => Task::none(),
+            // The tag moved, as in a drag, but the folder's order was not saved: say so (#755).
+            Ok(()) if moved_a_tag && self.file_workspace.tag_list().order_refused() => {
+                Task::batch([self.refresh_after_undo_redo(), Self::tags_not_saved()])
+            }
             Ok(()) => self.refresh_after_undo_redo(),
             Err(e) => {
                 log::warn!("Undo/redo failed: {}", e);
@@ -13288,6 +13299,51 @@ mod tests {
             "the chip moved"
         );
         assert_eq!(task.units(), 1, "a note");
+    }
+
+    /// #755: undoing and redoing a move of a tag while the order is locked saves the folder's
+    /// order, as the drag did. A tag file that does not take it says so, and the step goes
+    /// through, so it does not block the ones under it. Going back to the order on disk is quiet.
+    #[test]
+    fn an_undone_reorder_the_tag_file_does_not_take_says_so() {
+        use crate::features::file_name_panel::Message as P;
+        let (test_dir, mut workspace) = open_folder(1);
+        let ids = workspace
+            .file_workspace()
+            .tag_list()
+            .filtered_display_tag_ids()[..2]
+            .to_vec();
+        for id in &ids {
+            let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(*id)));
+        }
+        let second = ids[1];
+        let tag_list = workspace.file_workspace.tag_list_mut();
+        tag_list.sync_selected_to_display().expect("saved");
+        tag_list.set_sync_locked(true);
+        let place = |w: &FolderWorkspace| w.file_workspace().tag_list().checked_index_of(second);
+        let drag = |w: &mut FolderWorkspace, initial_index| {
+            let _ = w.update(Message::FileNamePanel(P::DragStarted {
+                tag_id: second,
+                initial_index,
+            }));
+            w.update(Message::FileNamePanel(P::DragEnded)).units()
+        };
+        assert_eq!((drag(&mut workspace, 0), place(&workspace)), (0, Some(0)));
+
+        let folder = test_dir.target_file().parent().unwrap().to_path_buf();
+        let scratch = folder.join(".frename.tmp");
+        std::fs::create_dir(&scratch).expect("no scratch file can be written");
+        // The step's own work is one unit (the refresh); a note is a second one.
+        let step = |w: &mut FolderWorkspace, message| (w.update(message).units(), place(w));
+        assert_eq!(step(&mut workspace, Message::Undo), (2, Some(1)), "refused");
+        assert_eq!(step(&mut workspace, Message::Redo), (1, Some(0)), "on disk");
+        assert_eq!(step(&mut workspace, Message::Undo), (2, Some(1)), "refused");
+        let _ = workspace.update(Message::Undo);
+        let tag_list = workspace.file_workspace().tag_list();
+        assert!(
+            tag_list.get_tag(second).is_some_and(|t| !t.is_checked()),
+            "the step under it"
+        );
     }
 
     /// #633: the first words of a comment check the commented tag; when it is new and the tag

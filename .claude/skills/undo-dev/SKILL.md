@@ -173,6 +173,10 @@ pub struct ReorderTagCommand {
 **`undo`:** `ctx.tag_list.reorder_tag_to_index(self.moved_id, self.from_index)`
 **`redo`:** `ctx.tag_list.reorder_tag_to_index(self.moved_id, self.to_index)`
 
+With the order locked both save the grid's order. Unlike the other tag-list steps, a refused save does
+not fail the step: the tag moves in the list, as in a drag, and the app says so (`moves_a_tag`,
+`TagList::order_refused`, #755). A refusal would block the steps under it, a refused drag's own undo too.
+
 **Where to push (binary: `FolderWorkspace::handle_file_name_panel`, `DragEnded` branch):**
 ```rust
 if let (Some(did), Some(idx)) = (dragged_id, drop_index) {

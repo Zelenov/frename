@@ -18,6 +18,12 @@ pub trait Undoable<SD, ST>: Send {
         false
     }
 
+    /// Whether it moves a tag, as a drag does. It goes through when the tag file refuses the new
+    /// order, so the caller then asks [`crate::TagList::order_refused`] and says so (#755).
+    fn moves_a_tag(&self) -> bool {
+        false
+    }
+
     /// Whether redoing it renames a file on disk, which the player may hold open (on Windows,
     /// until its video is unloaded; #602).
     fn redo_renames_file(&self) -> bool {

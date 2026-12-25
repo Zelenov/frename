@@ -1,3 +1,7 @@
+# 0.332
+## Fixed
+- With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the new order is not kept, because the folder is read-only or its `.frename` file is in use.
+
 # 0.331
 ## Fixed
 - In a write-protected folder with no `.frename` file, such as a locked camera card, frename no longer tries to write that file over and over while the folder is open, which also filled the log.
