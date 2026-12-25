@@ -508,27 +508,13 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     /// `false` when that persisting failed (a read-only tag file, #633); the new order stands in
     /// the list.
     pub fn reorder_tag_to_index(&mut self, moved_id: TagId, index: usize) -> bool {
-        let moved = self.move_checked_tag(moved_id, index);
-        if let Err(e) = &moved {
-            log::error!("reorder locked: failed to persist display order: {}", e);
-        }
-        moved.is_ok()
-    }
-
-    /// Place `moved_id` at `index` among the checked tags, and with the lock on save the order.
-    /// The error is that save's: the tag has moved in the list all the same.
-    fn move_checked_tag(
-        &mut self,
-        moved_id: TagId,
-        index: usize,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let was_locked = self.sync_locked;
         let checked = self.checked_ids_in_selected_order();
         if !checked.contains(&moved_id) {
-            return Ok(());
+            return true;
         }
         if checked.iter().position(|&id| id == moved_id) == Some(index) {
-            return Ok(());
+            return true;
         }
         self.selected_tag_ids.remove(&moved_id);
         let checked_after: Vec<TagId> = checked.into_iter().filter(|id| *id != moved_id).collect();
@@ -544,34 +530,15 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         } else {
             self.selected_tag_ids.insert_before(moved_id, (), None);
         }
-        let saved = if was_locked {
-            self.sync_selected_to_display()
-        } else {
-            Ok(())
-        };
+        let mut saved = true;
+        if was_locked {
+            if let Err(e) = self.sync_selected_to_display() {
+                log::error!("reorder locked: failed to persist display order: {}", e);
+                saved = false;
+            }
+        }
         self.update_is_selected_match_display_order();
         saved
-    }
-
-    /// [`Self::reorder_tag_to_index`] for an undo or redo step: when the tag file refuses the new
-    /// order, nothing changes and the step fails. When the order was not on disk before the step
-    /// either (a drag the file refused, which said so), it does move, so the drag can be undone.
-    pub fn undo_reorder_to_index(
-        &mut self,
-        moved_id: TagId,
-        index: usize,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        let (display, selected) = (self.display_tag_ids.clone(), self.selected_tag_ids.clone());
-        let unsaved_before = self.display_order_unsaved;
-        let moved = self.move_checked_tag(moved_id, index);
-        if moved.is_ok() || unsaved_before {
-            return Ok(());
-        }
-        self.display_tag_ids = display;
-        self.selected_tag_ids = selected;
-        self.display_order_unsaved = false;
-        self.update_is_selected_match_display_order();
-        moved
     }
 
     /// Build a FileSnapshot from checked (selected) tags in [selected_tag_ids] order (file name panel order).
@@ -1133,6 +1100,12 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     /// Whether lock mode is active: reordering chips immediately syncs to display/DB.
     pub fn sync_locked(&self) -> bool {
         self.sync_locked
+    }
+
+    /// Whether moving a tag saves the grid's order (the lock is on) and the tag file refused the
+    /// last such save: the order in the list is not the one on disk.
+    pub fn order_refused(&self) -> bool {
+        self.sync_locked && self.display_order_unsaved
     }
 
     /// Set lock mode. Only takes effect when `is_selected_match_display_order` is true.

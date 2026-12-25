@@ -1,6 +1,6 @@
 # 0.330
 ## Fixed
-- With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the folder's `.frename` file cannot be written, and change nothing. Before, the tag moved back, but only until you opened the next clip.
+- With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the new order is not kept, because the folder is read-only or its `.frename` file is in use.
 
 # 0.329
 ## Fixed

@@ -1280,21 +1280,13 @@ mod tests {
             assert!(!before.same_as(&after), "setup: the order changes");
             Box::new(SyncTagOrderCommand { before, after })
         };
-        let reorder = |list: &mut List| -> Step {
-            let extra = list.tag_id_by_name("extra").expect("extra");
-            list.sync_selected_to_display().expect("sync up");
-            list.set_sync_locked(true);
-            assert!(list.reorder_tag_to_index(extra, 1), "setup: saved");
-            Box::new(ReorderTagCommand::new(list, extra, 0, 1))
-        };
         type Make<'a> = &'a dyn Fn(&mut List) -> Step;
-        let steps: [(&str, Make); 6] = [
+        let steps: [(&str, Make); 5] = [
             ("star", &star),
             ("save", &save),
             ("create", &create),
             ("delete", &delete),
             ("sync", &sync),
-            ("reorder", &reorder),
         ];
         for (name, make) in steps {
             for redo in [false, true] {
@@ -1413,70 +1405,8 @@ mod tests {
         assert!(!ctx.tag_list.sync_locked());
     }
 
-    /// #755: a drag the tag file refused stands in the list and said so. Its undo is not refused, so
-    /// the steps under it stay within reach. The undo of a drag that was saved is refused, also
-    /// after a refused one was undone, and goes through once the file can be written.
-    #[test]
-    fn a_refused_drag_is_undone_where_the_tag_file_cannot_be_written() {
-        let folder = crate::test_support::fresh_dir("undo-refused-drag");
-        let store = FolderTagStore::for_folder(&folder);
-        let in_file = |store: &FolderTagStore| -> Vec<String> {
-            let tags = store.get_stored_tags().expect("tags");
-            let names = tags.iter().map(|t| t.value().to_string());
-            names
-                .filter(|n| ["pick", "skip", "wide"].contains(&n.as_str()))
-                .collect()
-        };
-        let name = FileSnapshot::parse(&format!("{}.clip.mp4", in_file(&store).join(".")));
-        let mut tag_list = TagList::new(store.clone(), name);
-        tag_list.set_sync_locked(true);
-        let shown = |list: &TagList<FolderTagStore>| list.file_snapshot().tags().to_vec();
-        let mut orders = vec![shown(&tag_list)];
-        let mut history = History::new(50);
-        let skip = tag_list.tag_id_by_name("skip").expect("skip");
-        let drag = |list: &mut TagList<FolderTagStore>, history: &mut History<_, _>, to: usize| {
-            let from = list.checked_index_of(skip).expect("checked");
-            let saved = list.reorder_tag_to_index(skip, to);
-            let step = ReorderTagCommand::new(list, skip, from, to);
-            history.push(Box::new(step));
-            saved
-        };
-        assert!(drag(&mut tag_list, &mut history, 0), "setup: saved");
-        orders.push(shown(&tag_list));
-
-        let scratch = folder.join(".frename.tmp");
-        std::fs::create_dir(&scratch).expect("no scratch file can be written");
-        for to in [1, 2] {
-            assert!(!drag(&mut tag_list, &mut history, to), "refused");
-            orders.push(shown(&tag_list));
-        }
-        let [first, saved, refused, _] = &orders[..] else {
-            panic!("setup: {orders:?}");
-        };
-        let mut directory = empty_directory();
-        let mut ctx = UndoContext {
-            directory: &mut directory,
-            tag_list: &mut tag_list,
-        };
-        history.undo(&mut ctx).expect("a refused drag");
-        assert_eq!(&shown(ctx.tag_list), refused);
-        history.undo(&mut ctx).expect("a refused drag");
-        assert_eq!(&shown(ctx.tag_list), saved);
-        let result = history.undo(&mut ctx);
-        assert!(
-            matches!(result, Err(crate::undo::UndoError::TagsNotSaved(_))),
-            "the saved drag: {result:?}"
-        );
-        assert_eq!(&shown(ctx.tag_list), saved, "nothing changed");
-        assert_eq!(&in_file(&store), saved);
-
-        std::fs::remove_dir(&scratch).expect("the file is free again");
-        history.undo(&mut ctx).expect("the saved drag");
-        assert_eq!(&in_file(&store), first);
-    }
-
-    /// An order the tag file refused is written by the next undo that can save it, also when that
-    /// undo changes only the lock.
+    /// The undo of a reorder moves the list even when the tag file refuses it (#755). The next undo
+    /// that saves the order writes it, also when it changes only the lock.
     #[test]
     fn an_order_the_tag_file_refused_is_written_by_the_next_undo() {
         let folder = crate::test_support::fresh_dir("undo-order-late");
@@ -1486,26 +1416,35 @@ mod tests {
             let names = tags.iter().map(|t| t.value().to_string());
             names.filter(|n| n == "pick" || n == "skip").collect()
         };
+        assert_eq!(in_file(&store), ["pick", "skip"]);
         let mut tag_list = TagList::new(store.clone(), FileSnapshot::parse("pick.skip.clip.mp4"));
         let mut history = History::new(50);
-        let skip = tag_list.tag_id_by_name("skip").expect("skip");
-        let scratch = folder.join(".frename.tmp");
-        std::fs::create_dir(&scratch).expect("no scratch file can be written");
-        assert!(!tag_list.reorder_tag_to_index(skip, 0), "refused");
-        let before = tag_list.order_state();
         tag_list.set_sync_locked(false);
+        let before = tag_list.order_state();
+        tag_list.set_sync_locked(true);
         let after = tag_list.order_state();
         history.push(Box::new(SyncTagOrderCommand { before, after }));
-        assert_eq!(in_file(&store), ["pick", "skip"], "setup: not saved");
+        let skip = tag_list.tag_id_by_name("skip").expect("skip");
+        assert!(tag_list.reorder_tag_to_index(skip, 0));
+        let step = ReorderTagCommand::new(&tag_list, skip, 1, 0);
+        history.push(Box::new(step));
+        assert_eq!(in_file(&store), ["skip", "pick"], "setup: saved");
 
-        std::fs::remove_dir(&scratch).expect("the file is free again");
+        let file = folder.join(".frename");
+        let kept = std::fs::read(&file).expect("the tag file");
+        std::fs::remove_file(&file).expect("remove");
+        std::fs::create_dir(&file).expect("a folder cannot be written as a file");
         let mut directory = empty_directory();
         let mut ctx = UndoContext {
             directory: &mut directory,
             tag_list: &mut tag_list,
         };
+        history.undo(&mut ctx).expect("the list moves");
+        std::fs::remove_dir(&file).expect("remove");
+        std::fs::write(&file, kept).expect("the file is free again");
+
         history.undo(&mut ctx).expect("the lock");
-        assert_eq!(in_file(&store), ["skip", "pick"]);
+        assert_eq!(in_file(&store), ["pick", "skip"]);
     }
 
     #[test]
