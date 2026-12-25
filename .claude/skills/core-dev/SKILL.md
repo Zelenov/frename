@@ -116,7 +116,7 @@ Always call via `LoggingAppStateStore::initialize()`.
 ### `display_order_unsaved`
 A save of the grid's order was refused, so the file may have another one. The next
 `update_tag_orders()` that takes clears it. Undoing Sync down or the lock writes the order only when
-it changes or this is set, and fails only when a changed order is refused (#761).
+it changes or this is set, and goes through when that is refused (#761); undoing Sync up fails then.
 
 ---
 

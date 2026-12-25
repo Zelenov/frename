@@ -1,6 +1,6 @@
 # 0.335
 ## Fixed
-- `Ctrl+Z` of the tag order lock no longer gets stuck in a read-only folder after you moved a tag there.
+- `Ctrl+Z` of the tag order lock or of Sync down no longer gets stuck after you moved a tag in a folder that is read-only or whose `.frename` file is in use.
 
 # 0.332
 ## Fixed
