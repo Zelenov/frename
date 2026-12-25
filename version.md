@@ -1,3 +1,7 @@
+# 0.330
+## Fixed
+- In a write-protected folder with no `.frename` file, such as a locked camera card, frename no longer tries to write that file over and over while the folder is open, which also filled the log.
+
 # 0.329
 ## Fixed
 - With markers kept in the comment, `Ctrl+Z` back to a time when a clip's markers were still in its video no longer loses them.
