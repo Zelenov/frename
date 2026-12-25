@@ -1,3 +1,7 @@
+# 0.338
+## Fixed
+- When Sync up cannot save the tag order (the folder is read-only or its `.frename` file is in use), that order is no longer saved later on its own, with the next tag you star or save.
+
 # 0.337
 ## Fixed
 - Closing frename while a batch job runs no longer loses the tags, comment and in/out points you just changed on the open clip.

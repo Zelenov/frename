@@ -532,7 +532,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         }
         let mut saved = true;
         if was_locked {
-            if let Err(e) = self.sync_selected_to_display() {
+            if let Err(e) = self.save_selected_order() {
                 log::error!("reorder locked: failed to persist display order: {}", e);
                 saved = false;
             }
@@ -932,10 +932,23 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     // --- Sync helpers ---
 
     /// Sync Up: apply the order from `selected_tag_ids` (file name panel) onto
-    /// `display_tag_ids` (grid/DB), persist to the store, then rebuild the grid cache.
+    /// `display_tag_ids` (grid/DB), persist to the store, then rebuild the grid cache. A refused
+    /// save changes nothing: an order left here would be written by the next save (#769).
     pub fn sync_selected_to_display(
         &mut self,
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let (before, unsaved_before) = (self.display_tag_ids.clone(), self.display_order_unsaved);
+        let synced = self.save_selected_order();
+        if synced.is_err() {
+            self.display_tag_ids = before;
+            self.display_order_unsaved = unsaved_before;
+        }
+        synced
+    }
+
+    /// Give the grid the file name's order and save it. A refused order stands in the list, as a
+    /// locked drag needs it (#633).
+    fn save_selected_order(&mut self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         self.display_tag_ids.sync_order_from(&self.selected_tag_ids);
         self.persist_display_order()?;
         self.rebuild_filtered_display_tag_ids();

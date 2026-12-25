@@ -1518,6 +1518,27 @@ mod tests {
         assert!(!ctx.tag_list.sync_locked());
     }
 
+    /// #769: a refused Sync up changes nothing, so a tag starred later does not write its order.
+    #[test]
+    fn a_refused_sync_up_is_not_saved_by_a_later_star() {
+        let folder = crate::test_support::fresh_dir("refused-sync-up");
+        let store = FolderTagStore::for_folder(&folder);
+        let name = FileSnapshot::parse("skip.pick.clip.mp4");
+        let mut tag_list = TagList::new(store.clone(), name);
+        let before = tag_list.order_state();
+        let on_disk = tag_list.display_tag_names_ordered();
+        let scratch = folder.join(".frename.tmp");
+        std::fs::create_dir(&scratch).expect("no scratch file can be written");
+        assert!(tag_list.sync_selected_to_display().is_err(), "refused");
+        assert!(tag_list.order_state().same_as(&before), "nothing changed");
+
+        std::fs::remove_dir(&scratch).expect("the file is free again");
+        let wide = tag_list.tag_id_by_name("wide").expect("wide");
+        tag_list.star_tag(wide).expect("star");
+        let list = TagList::new(store, FileSnapshot::parse("clip.mp4"));
+        assert_eq!(list.display_tag_names_ordered(), on_disk);
+    }
+
     /// The undo of a reorder moves the list even when the tag file refuses it (#755). The next undo
     /// that saves the order writes it, also when it changes only the lock.
     #[test]
