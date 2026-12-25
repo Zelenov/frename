@@ -50,8 +50,9 @@ impl ReorderTagCommand {
         if ctx.tag_list.checked_index_of(self.moved_id).is_none() {
             return Err(UndoError::TagNotFound(self.moved_id));
         }
-        ctx.tag_list.reorder_tag_to_index(self.moved_id, index);
-        Ok(())
+        ctx.tag_list
+            .undo_reorder_to_index(self.moved_id, index)
+            .map_err(|e| UndoError::TagsNotSaved(e.to_string()))
     }
 }
 

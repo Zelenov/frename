@@ -1,3 +1,7 @@
+# 0.330
+## Fixed
+- With the tag order locked, `Ctrl+Z` and `Ctrl+Y` of a moved tag now say when the folder's `.frename` file cannot be written, and change nothing. Before, the tag moved back, but only until you opened the next clip.
+
 # 0.329
 ## Fixed
 - With markers kept in the comment, `Ctrl+Z` back to a time when a clip's markers were still in its video no longer loses them.

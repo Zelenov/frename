@@ -170,8 +170,12 @@ pub struct ReorderTagCommand {
 }
 ```
 
-**`undo`:** `ctx.tag_list.reorder_tag_to_index(self.moved_id, self.from_index)`
-**`redo`:** `ctx.tag_list.reorder_tag_to_index(self.moved_id, self.to_index)`
+**`undo`:** `ctx.tag_list.undo_reorder_to_index(self.moved_id, self.from_index)?`
+**`redo`:** `ctx.tag_list.undo_reorder_to_index(self.moved_id, self.to_index)?`
+
+With the order locked both save the grid's order. When the tag file refuses it, the step fails with
+`TagsNotSaved` and changes nothing, like the other tag-list steps. The undo of a drag that was refused
+itself goes through, or it would block the steps under it (#755).
 
 **Where to push (binary: `FolderWorkspace::handle_file_name_panel`, `DragEnded` branch):**
 ```rust
