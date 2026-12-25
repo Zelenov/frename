@@ -1,3 +1,7 @@
+# 0.334
+## Fixed
+- A folder's `.frename` file that cannot be read, for example after a typo in a hand edit, no longer fills the log while the folder is open.
+
 # 0.333
 ## Fixed
 - The player no longer stays blank when a batch job starts on the clip you just left.

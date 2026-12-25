@@ -65,7 +65,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -87,7 +87,7 @@ const FORMAT_VERSION: u32 = 3;
 
 /// Serializes read-modify-write of tag files: the tag list and the file list are written from
 /// different threads (the UI and the background comment loader), and each keeps the other's part.
-static TAG_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static TAG_FILE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Gap between the order keys derived from adjacent lines, leaving room to insert a tag
 /// between two neighbours without respreading every key.
@@ -161,6 +161,9 @@ pub struct FolderTagStore {
     /// The folder refused the tag file with the built-in tags (a write-protected card). Shared by
     /// the clones: the tags are read on every redraw, and only the first read may try (#758).
     refused_built_in: Arc<AtomicBool>,
+    /// Why the last read of the tag file failed, as logged; `None` after a read that worked.
+    /// Shared by the clones like `refused_built_in`, so a redraw does not log it again (#762).
+    read_problem: Arc<Mutex<Option<String>>>,
 }
 
 impl FolderTagStore {
@@ -169,6 +172,7 @@ impl FolderTagStore {
         Self {
             folder: Some(folder.as_ref().to_path_buf()),
             refused_built_in: Arc::default(),
+            read_problem: Arc::default(),
         }
     }
 
@@ -177,6 +181,7 @@ impl FolderTagStore {
         Self {
             folder: None,
             refused_built_in: Arc::default(),
+            read_problem: Arc::default(),
         }
     }
 
@@ -227,6 +232,7 @@ impl FolderTagStore {
         let contents = match std::fs::read_to_string(&path) {
             Ok(contents) => contents,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                *self.last_read_problem() = None;
                 let entries = Self::default_entries();
                 if self.refused_built_in.load(Ordering::Relaxed) {
                     return Ok(entries);
@@ -244,9 +250,10 @@ impl FolderTagStore {
                 }
                 return Ok(entries);
             }
-            Err(e) => return Err(with_path("read tag file", &path, e)),
+            Err(e) => return Err(self.read_failed("read tag file", &path, e)),
         };
-        let file = parse(&contents).map_err(|e| with_path("parse tag file", &path, e))?;
+        let file = parse(&contents).map_err(|e| self.read_failed("parse tag file", &path, e))?;
+        *self.last_read_problem() = None;
         if file.version > FORMAT_VERSION {
             log::warn!(
                 "Tag file {} is version {}, newer than the supported {FORMAT_VERSION}; reading it anyway",
@@ -255,6 +262,29 @@ impl FolderTagStore {
             );
         }
         Ok(file.tags)
+    }
+
+    /// The error of a failed read. Logged only when the read before it did not fail the same way:
+    /// the tags are read on every redraw.
+    fn read_failed(
+        &self,
+        action: &str,
+        path: &Path,
+        source: impl std::fmt::Display,
+    ) -> Box<dyn std::error::Error + Send + Sync> {
+        let message = failure(action, path, source);
+        let mut last = self.last_read_problem();
+        if last.as_ref() != Some(&message) {
+            log::error!("{message}");
+            *last = Some(message.clone());
+        }
+        Box::new(io::Error::other(message))
+    }
+
+    fn last_read_problem(&self) -> std::sync::MutexGuard<'_, Option<String>> {
+        self.read_problem
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// The file to start a read-modify-write from when there may be none yet: the built-in tags,
@@ -531,9 +561,13 @@ fn with_path(
     path: &Path,
     source: impl std::fmt::Display,
 ) -> Box<dyn std::error::Error + Send + Sync> {
-    let message = format!("failed to {action} {}: {source}", path.display());
+    let message = failure(action, path, source);
     log::error!("{message}");
     Box::new(io::Error::other(message))
+}
+
+fn failure(action: &str, path: &Path, source: impl std::fmt::Display) -> String {
+    format!("failed to {action} {}: {source}", path.display())
 }
 
 impl Default for FolderTagStore {
@@ -703,6 +737,45 @@ mod tests {
         let opened_again = FolderTagStore::for_folder(&folder);
         opened_again.get_stored_tags().expect("tags");
         assert!(tag_file.exists(), "the folder opened again tries again");
+    }
+
+    /// #762: the window reads the tag colors on every redraw, so a tag file that cannot be read is
+    /// logged when it breaks, not on each read. Another problem, or the same one after a read that
+    /// worked, is logged again.
+    #[test]
+    fn a_broken_tag_file_is_logged_once() {
+        use std::cell::Cell;
+        thread_local!(static LOGGED: Cell<usize> = const { Cell::new(0) });
+        struct Counter;
+        impl log::Log for Counter {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                if record.level() == log::Level::Error {
+                    LOGGED.set(LOGGED.get() + 1);
+                }
+            }
+            fn flush(&self) {}
+        }
+        log::set_logger(&Counter).expect("no other test sets a logger");
+        log::set_max_level(log::LevelFilter::Error);
+
+        let folder = TempFolder::new("broken-once");
+        let store = folder.store();
+        let read = |store: &FolderTagStore| {
+            let result = store.get_tag_color_mapping();
+            (result.is_ok(), LOGGED.replace(0))
+        };
+        folder.write_tag_file("version = ");
+        assert_eq!(read(&store), (false, 1));
+        assert_eq!(read(&store.clone()), (false, 0), "the same again");
+        folder.write_tag_file("tags = 1 2");
+        assert_eq!(read(&store), (false, 1), "another problem");
+        std::fs::remove_file(folder.0.join(TAG_FILE_NAME)).expect("remove");
+        assert_eq!(read(&store), (true, 0));
+        folder.write_tag_file("tags = 1 2");
+        assert_eq!(read(&store), (false, 1), "broken again");
     }
 
     /// A unique scratch folder; each test gets its own so they can run in parallel.
