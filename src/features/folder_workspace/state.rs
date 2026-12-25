@@ -1261,15 +1261,18 @@ impl FolderWorkspace {
         pending: Option<(FileId, FileSnapshot)>,
         pair: FolderAndFile,
     ) -> Task<Message> {
-        let Some((id, snap)) = pending else {
+        // An earlier save may still wait for the video: this one goes after it.
+        self.pending_file_updates.extend(pending);
+        if self.pending_file_updates.is_empty() {
             return self.scan_folder(pair);
-        };
+        }
         if self.media_viewer.needs_unload_before_rename() {
-            self.pending_file_updates.push((id, snap));
             self.pending_scan = Some(pair);
             Task::done(Message::MediaViewer(media_viewer::Message::Unload))
         } else {
-            let saved = self.apply_file_updated(id, snap);
+            // Nor may a folder asked for before this one open after it.
+            self.pending_scan = None;
+            let saved = self.apply_pending_file_updates();
             Task::batch([saved, self.scan_folder(pair)])
         }
     }
@@ -1616,6 +1619,11 @@ impl FolderWorkspace {
         if self.media_viewer.needs_unload_before_rename() {
             self.pending_file_updates.push((id, snap));
             Task::done(Message::MediaViewer(media_viewer::Message::Unload))
+        } else if !self.pending_file_updates.is_empty() {
+            // The video has closed and its `Unloaded` is on its way, which runs the saves in
+            // order and opens the clip. Sent now, this one could overtake an older one of its clip.
+            self.pending_file_updates.push((id, snap));
+            Task::none()
         } else {
             let media_task = if same_file {
                 Task::none()
@@ -4338,14 +4346,14 @@ impl FolderWorkspace {
         // `on_media_unloaded` runs — the window is closing.
         self.closing = true;
         self.flush_ai_notes();
-        let Some((id, snap)) = self.file_workspace.get_snapshot() else {
-            return Task::none();
-        };
+        self.pending_file_updates
+            .extend(self.file_workspace.get_snapshot());
         if self.media_viewer.needs_unload_before_rename() {
-            self.pending_file_updates.push((id, snap));
             Task::none()
         } else {
-            self.apply_file_updated(id, snap)
+            // The window closes at once, so a save that waited for the video is done here too: the
+            // `Unloaded` it waited for can still be on its way.
+            self.apply_pending_file_updates()
         }
     }
 
@@ -5769,6 +5777,117 @@ mod tests {
                 .is_some_and(|f| f.snapshot().has_tag("pick")),
             "file_0's tag, deferred before the close queued its own save, must not be dropped"
         );
+    }
+
+    /// file_0 open with "pick" checked, then file_1 open: file_0's save waits for its video.
+    fn workspace_with_a_waiting_save(test_dir: &TestDirectory) -> (FolderWorkspace, FileId) {
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let file_0_id = file_id_at(&workspace, 0);
+        toggle_tag(&mut workspace, "pick");
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(1)));
+        flush_file_opened(&mut workspace);
+        assert!(workspace.has_pending_rename(), "setup: the save is waiting");
+        (workspace, file_0_id)
+    }
+
+    fn toggle_tag(workspace: &mut FolderWorkspace, name: &str) {
+        let list = workspace.file_workspace().tag_list();
+        let id = list.tag_id_by_name(name).expect("a built-in tag");
+        let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(id)));
+    }
+
+    /// The video is closed; the player's `Unloaded` that says so is still on its way.
+    fn close_the_video(workspace: &mut FolderWorkspace) {
+        workspace.media_viewer_mut().pretend_video_loading(false);
+        assert!(
+            !workspace.needs_media_unload(),
+            "setup: the video is closed"
+        );
+    }
+
+    fn tags_of(workspace: &FolderWorkspace, id: FileId) -> Vec<String> {
+        let directory = workspace.directory().expect("a folder");
+        let file = directory.file_by_id(id).expect("the clip");
+        file.snapshot().tags().to_vec()
+    }
+
+    /// Closing frename just after a step to the next clip, when the video has closed but its
+    /// `Unloaded` is still on its way: the window closes at once, so the save that waited for the
+    /// video must be done by then (#754).
+    #[test]
+    fn a_close_right_after_the_video_let_go_saves_the_clip_just_left() {
+        let test_dir = TestDirectory::new(2);
+        let (mut workspace, file_0_id) = workspace_with_a_waiting_save(&test_dir);
+        close_the_video(&mut workspace);
+        let _ = workspace.flush_open_file();
+        assert!(!workspace.needs_media_unload(), "the window closes now");
+        assert_eq!(tags_of(&workspace, file_0_id), ["pick"]);
+    }
+
+    /// The same moment, but the clip was opened again and tagged: its newer save must not be
+    /// written over by the older one, whatever comes next (#754).
+    #[test]
+    fn a_save_does_not_overtake_an_older_one_of_the_clip() {
+        let close: fn(&mut FolderWorkspace) = |workspace| {
+            let _ = workspace.flush_open_file();
+        };
+        let next_clip: fn(&mut FolderWorkspace) = |workspace| {
+            let (id, snapshot) = workspace.file_workspace().get_snapshot().expect("open");
+            let waiting = workspace.pending_file_updates.len();
+            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(1)));
+            flush_file_opened(workspace);
+            // A save that does not wait is next in the app's queue, before `Unloaded`.
+            if workspace.pending_file_updates.len() == waiting {
+                let _ = workspace.update(Message::FileUpdated { id, snapshot });
+            }
+        };
+        for (what, step) in [("close", close), ("next clip", next_clip)] {
+            let test_dir = TestDirectory::new(2);
+            let (mut workspace, file_0_id) = workspace_with_a_waiting_save(&test_dir);
+            let _ = workspace.update(Message::Folder(folder::Message::SelectFile(0)));
+            flush_file_opened(&mut workspace);
+            toggle_tag(&mut workspace, "skip");
+            close_the_video(&mut workspace);
+            step(&mut workspace);
+            unload(&mut workspace);
+            let mut tags = tags_of(&workspace, file_0_id);
+            tags.sort();
+            assert_eq!(tags, ["pick", "skip"], "{what}");
+        }
+    }
+
+    /// A folder opened while another one still waits for the clip's save keeps that save (#754):
+    /// the scan forgets the old folder's clips, so it must come after it. The last folder wins.
+    #[test]
+    fn a_second_folder_opened_while_a_save_waits_keeps_the_save() {
+        for video_closed in [false, true] {
+            let test_dir = TestDirectory::new(2);
+            let (mut workspace, file_0_id) = workspace_with_a_waiting_save(&test_dir);
+            let saved = |workspace: &FolderWorkspace| tags_of(workspace, file_0_id) == ["pick"];
+            let (first, second) = (TestDirectory::new(1), TestDirectory::new(1));
+            for folder in [&first, &second] {
+                std::fs::write(folder.target_file(), []).expect("a clip on disk");
+            }
+            let _ = workspace.update(Message::OpenPath(first.target_file()));
+            assert!(!saved(&workspace), "setup: waits");
+            if video_closed {
+                close_the_video(&mut workspace);
+            }
+            let _ = workspace.update(Message::OpenPath(second.target_file()));
+            assert_eq!(saved(&workspace), video_closed, "waits for the video only");
+            unload(&mut workspace);
+            assert!(saved(&workspace), "video closed: {video_closed}");
+            assert_eq!(
+                workspace.scanning.as_deref(),
+                second.target_file().parent(),
+                "video closed: {video_closed}"
+            );
+        }
     }
 
     /// Ctrl+Z right after moving to another clip, while the clip just left still waits for its
