@@ -1,3 +1,7 @@
+# 0.336
+## Fixed
+- Clips play again when you click Run in batch mode while frename is about to close: it stays open until the job ends, and the clips you stepped to had no video.
+
 # 0.335
 ## Fixed
 - `Ctrl+Z` of the tag order lock or of Sync down no longer gets stuck after you moved a tag in a folder that is read-only or whose `.frename` file is in use.
