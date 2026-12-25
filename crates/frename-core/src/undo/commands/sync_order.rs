@@ -16,13 +16,13 @@ where
 {
     fn undo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
         ctx.tag_list
-            .restore_order_state(self.before.clone())
+            .restore_order_state(&self.after, self.before.clone())
             .map_err(|e| UndoError::TagsNotSaved(e.to_string()))
     }
 
     fn redo(&mut self, ctx: &mut UndoContext<'_, SD, ST>) -> Result<(), UndoError> {
         ctx.tag_list
-            .restore_order_state(self.after.clone())
+            .restore_order_state(&self.before, self.after.clone())
             .map_err(|e| UndoError::TagsNotSaved(e.to_string()))
     }
 }

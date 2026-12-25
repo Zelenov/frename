@@ -73,6 +73,8 @@ struct UndoKind {
     markers_only: bool,
     /// It moved a tag: the folder's tag file may have refused the order.
     moved_a_tag: bool,
+    /// The folder's tag order was refused before the step already, which said so then.
+    order_was_unsaved: bool,
 }
 
 /// What a running job holds back.
@@ -3855,6 +3857,7 @@ impl FolderWorkspace {
         }
         let turns_a_video = self.history.undo_turns_a_video();
         let moved_a_tag = self.history.undo_moves_a_tag();
+        let order_was_unsaved = self.file_workspace.tag_list().order_unsaved();
         let switches_file = self.history.undo_switches_file();
         let markers_only = self.history.undo_edits_open_video() && !turns_a_video;
         let leaves_unsaved = self
@@ -3887,6 +3890,7 @@ impl FolderWorkspace {
                 turns_a_video,
                 markers_only,
                 moved_a_tag,
+                order_was_unsaved,
             },
             switches_file.then(|| fl!("undo-back-on-clip")),
         )
@@ -3926,6 +3930,7 @@ impl FolderWorkspace {
     fn redo_now(&mut self) -> Task<Message> {
         let turns_a_video = self.history.redo_turns_a_video();
         let moved_a_tag = self.history.redo_moves_a_tag();
+        let order_was_unsaved = self.file_workspace.tag_list().order_unsaved();
         let switches_file = self.history.redo_switches_file();
         let markers_only = self.history.redo_edits_open_video() && !turns_a_video;
         if let Some((id, edits)) = self.file_workspace.get_snapshot() {
@@ -3947,6 +3952,7 @@ impl FolderWorkspace {
                 turns_a_video,
                 markers_only,
                 moved_a_tag,
+                order_was_unsaved,
             },
             switches_file.then(|| fl!("redo-on-clip")),
         )
@@ -3965,7 +3971,11 @@ impl FolderWorkspace {
             turns_a_video,
             markers_only,
             moved_a_tag,
+            order_was_unsaved,
         } = kind;
+        let tag_list = self.file_workspace.tag_list();
+        let order_refused = moved_a_tag && tag_list.order_refused()
+            || !order_was_unsaved && tag_list.order_unsaved();
         self.file_workspace.sync_comment_editor();
         let comment_write = if result.is_ok() {
             self.write_markers_to_comment_now()
@@ -3983,8 +3993,8 @@ impl FolderWorkspace {
             // Markers live in the workspace already: a refresh would save the open clip, which
             // unloads the video to do so, and the player would reload (#304).
             Ok(()) if markers_only => Task::none(),
-            // The tag moved, as in a drag, but the folder's order was not saved: say so (#755).
-            Ok(()) if moved_a_tag && self.file_workspace.tag_list().order_refused() => {
+            // The order changed in the list, but the tag file did not take it: say so (#755, #761).
+            Ok(()) if order_refused => {
                 Task::batch([self.refresh_after_undo_redo(), Self::tags_not_saved()])
             }
             Ok(()) => self.refresh_after_undo_redo(),
@@ -13493,6 +13503,51 @@ mod tests {
             tag_list.get_tag(second).is_some_and(|t| !t.is_checked()),
             "the step under it"
         );
+    }
+
+    /// #761: the clip opened again after a refused drag has the grid's order from the disk. The undo
+    /// of a click on the lock brings the order of the drag back, says that it is not saved, and does
+    /// not hold up the undo of the drag, which goes back to the order on disk.
+    #[test]
+    fn the_lock_is_undone_in_a_list_built_again_after_a_refused_drag() {
+        let (test_dir, mut workspace) = open_folder(1);
+        let folder = test_dir.target_file().parent().unwrap().to_path_buf();
+        let names = |w: &FolderWorkspace| -> Vec<String> {
+            let list = w.file_workspace().tag_list();
+            let ids = list.filtered_display_tag_ids().iter();
+            ids.filter_map(|id| list.get_tag(*id))
+                .map(|tag| tag.tag().to_string())
+                .collect()
+        };
+        let on_disk = names(&workspace);
+        for name in &on_disk[..2] {
+            toggle_tag(&mut workspace, name);
+        }
+        let tag_list = workspace.file_workspace.tag_list_mut();
+        let second = tag_list.tag_id_by_name(&on_disk[1]).expect("a tag");
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("no scratch file can be written");
+        assert!(tag_list.sync_locked());
+        assert!(!tag_list.reorder_tag_to_index(second, 0), "refused");
+        let drag = frename_core::ReorderTagCommand::new(tag_list, second, 1, 0);
+        let before = tag_list.order_state();
+        tag_list.set_sync_locked(false);
+        let after = tag_list.order_state();
+        let snapshot = tag_list.file_snapshot();
+        workspace.history.push(Box::new(drag));
+        let lock = frename_core::SyncTagOrderCommand { before, after };
+        workspace.history.push(Box::new(lock));
+        workspace
+            .file_workspace
+            .reinitialize_tags_from_snapshot(snapshot);
+        assert_eq!(names(&workspace), on_disk, "setup: built again");
+
+        let task = workspace.update(Message::Undo);
+        assert_eq!(task.units(), 2, "the refresh and a note");
+        assert!(workspace.file_workspace().tag_list().sync_locked());
+        let task = workspace.update(Message::Undo);
+        assert_eq!(task.units(), 1, "the order on disk: no note");
+        assert_eq!(names(&workspace), on_disk);
+        assert!(workspace.file_workspace().tag_list().sync_locked());
     }
 
     /// #633: the first words of a comment check the commented tag; when it is new and the tag
