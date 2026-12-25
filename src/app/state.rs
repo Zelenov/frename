@@ -1570,7 +1570,10 @@ mod tests {
         use folder_workspace::Message as W;
         use frename_core::{Directory, File, Initializable, LoggingAppStateStore};
         for job_on_the_open_clip in [true, false] {
-            let folder = frename_core::test_support::fresh_dir("close-during-job");
+            // A folder each: on Windows the first case's database may still be open.
+            let folder = frename_core::test_support::fresh_dir(&format!(
+                "close-during-job-{job_on_the_open_clip}"
+            ));
             let paths = ["a.mp4", "b.mp4"].map(|name| folder.join(name));
             let files = paths
                 .iter()
