@@ -77,7 +77,9 @@ impl FileTaggerBackend for InMemoryFileTagger {
     /// saved, and it reads back as a bare name (#520).
     fn save_reporting(&self, snapshot: &FileSnapshot, path: &Path) -> super::Saved {
         let on_disk = self.disk_path(path);
-        if !on_disk.exists() && self.seen_on_disk.lock().expect("lock").contains(&on_disk) {
+        // A test may have made the rename on disk itself: then the file is at `path`.
+        let there = on_disk.exists() || path.exists();
+        if !there && self.seen_on_disk.lock().expect("lock").contains(&on_disk) {
             self.storage.lock().expect("lock").remove(path);
             return super::Saved {
                 path: path.to_path_buf(),
