@@ -2749,16 +2749,16 @@ impl FolderWorkspace {
 
         // A clip that is gone reads back empty: its row keeps what the editor wanted, so going
         // back to it still shows the comment to copy out (the journal has no entry for a clip
-        // that vanished before the edit, #520), and so does the undo of the move (#778).
-        let snapshot_after_save = if report.gone {
-            saved_state
+        // that vanished before the edit, #520).
+        let row = if report.gone {
+            &saved_state
         } else {
-            snapshot_after_save
+            &snapshot_after_save
         };
         let _ = self
             .directory
             .as_mut()
-            .map(|dir| dir.rename_file(id, &new_path, &snapshot_after_save));
+            .map(|dir| dir.rename_file(id, &new_path, row));
 
         // Remember this as the folder's last viewed file (#98): every path here left a file that
         // was open, whether by switching to another one, closing frename, or switching folders.
@@ -2785,8 +2785,9 @@ impl FolderWorkspace {
         if let Some(WaitingMove { to, mark, .. }) = moved {
             // A refused save never reached the file: undoing back to it must restore what is
             // really on disk (snapshot_after_save), not the picked-but-unsaved tags, or Ctrl+Z
-            // would show them as if they had been saved.
-            let snapshot_before = if refused {
+            // would show them as if they had been saved. A clip that is gone has nothing on disk:
+            // it gives back the edits, to copy out (#778).
+            let snapshot_before = if refused && !report.gone {
                 let mut on_disk = snapshot_after_save.clone();
                 // The reparse does not read markers. The ones the video held may move into the
                 // comment later; the undo gives them back from here (#747).
@@ -9646,6 +9647,7 @@ mod tests {
             let test_dir = TestDirectory::new(2);
             let path = test_dir.target_file();
             std::fs::write(&path, []).expect("the clip");
+            // Read while it is there, as a scan does: the test backend calls only such a clip gone.
             let _ = frename_core::FileTagger::parse(&path, &frename_core::FolderInfo::default());
             let mut workspace = workspace_for_moves(&test_dir);
             let clip = file_id_at(&workspace, 0);
@@ -9665,6 +9667,26 @@ mod tests {
             assert_eq!(shown.comment(), "g", "{case}");
             assert_eq!(shown.tags(), left.tags(), "{case}");
         }
+    }
+
+    /// #778: with markers kept in the comment, the clip that is gone comes back with its markers.
+    #[test]
+    fn undo_back_to_a_clip_that_is_gone_keeps_markers_kept_in_the_comment() {
+        use crate::features::markers::Message as M;
+        let test_dir = TestDirectory::new(2);
+        let storage = frename_core::MarkerStorage::Comment;
+        let (mut workspace, _guard) = workspace_with_video_markers(&test_dir, 2, 0, storage);
+        let path = test_dir.target_file();
+        let _ = frename_core::FileTagger::parse(&path, &frename_core::FolderInfo::default());
+        pick_tag(&mut workspace);
+        send_marker(&mut workspace, M::Add, 1_000);
+        let left = marker_names(&workspace);
+        assert_eq!(left.len(), 1, "setup");
+        std::fs::remove_file(&path).expect("deleted outside frename");
+
+        step(&mut workspace, Message::Folder(folder::Message::NextFile));
+        step(&mut workspace, Message::Undo);
+        assert_eq!(marker_names(&workspace), left);
     }
 
     /// One step as the runtime runs it: the selected clip opens or is saved, the video lets go.

@@ -21,7 +21,7 @@ pub struct NavigateFileCommand {
     /// of the name, or the system refused it.
     pub path_after: PathBuf,
     /// The edits the clip was left with, given back by the undo (of a new step whose save was
-    /// refused: what is on disk). A redo takes them anew ([`Undoable::redo_leaves`]).
+    /// refused: what is on disk, or the edits when the clip was gone). A redo takes them anew ([`Undoable::redo_leaves`]).
     pub snapshot_before: FileSnapshot,
     pub snapshot_after: FileSnapshot,
 }

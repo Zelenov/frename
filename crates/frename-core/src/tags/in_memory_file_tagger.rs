@@ -25,8 +25,23 @@ pub struct InMemoryFileTagger {
     seen_on_disk: Mutex<HashSet<PathBuf>>,
 }
 
+impl InMemoryFileTagger {
+    /// The file was on disk when it was read and is not any more (#520). A test may have made an
+    /// in-memory rename on disk itself: then the file is at `path`.
+    fn is_gone(&self, path: &Path) -> bool {
+        let on_disk = self.disk_path(path);
+        !on_disk.exists()
+            && !path.exists()
+            && self.seen_on_disk.lock().expect("lock").contains(&on_disk)
+    }
+}
+
 impl FileTaggerBackend for InMemoryFileTagger {
     fn parse(&self, path: &Path, _folder_info: &FolderInfo) -> FileSnapshot {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if self.is_gone(path) {
+            return FileSnapshot::parse(name);
+        }
         let on_disk = self.disk_path(path);
         if on_disk.exists() {
             self.seen_on_disk.lock().expect("lock").insert(on_disk);
@@ -35,7 +50,6 @@ impl FileTaggerBackend for InMemoryFileTagger {
         if let Some(snap) = stored {
             return snap;
         }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         FileSnapshot::parse(name)
     }
 
@@ -76,11 +90,7 @@ impl FileTaggerBackend for InMemoryFileTagger {
     /// production reports it. A file that was on disk and is not any more is `gone`: nothing is
     /// saved, and it reads back as a bare name (#520).
     fn save_reporting(&self, snapshot: &FileSnapshot, path: &Path) -> super::Saved {
-        let on_disk = self.disk_path(path);
-        // A test may have made the rename on disk itself: then the file is at `path`.
-        let there = on_disk.exists() || path.exists();
-        if !there && self.seen_on_disk.lock().expect("lock").contains(&on_disk) {
-            self.storage.lock().expect("lock").remove(path);
+        if self.is_gone(path) {
             return super::Saved {
                 path: path.to_path_buf(),
                 points_in_comment: true,
@@ -101,6 +111,9 @@ impl FileTaggerBackend for InMemoryFileTagger {
     /// Read once and kept, so the ids given to markers that had none stay the same while the
     /// file itself is never written.
     fn load_markers(&self, path: &Path) -> Option<Vec<Marker>> {
+        if self.is_gone(path) {
+            return None;
+        }
         let on_disk = self.disk_path(path);
         let mut kept = self.markers.lock().expect("lock");
         if let Some(saved) = kept.get(&on_disk) {
@@ -208,6 +221,33 @@ mod tests {
         let renamed = tagger.save(&snapshot, &renamed);
         assert_eq!(tagger.disk_path(&renamed), original);
         assert_eq!(tagger.disk_path(original), original);
+    }
+
+    /// #778: only a file that was read from disk and is not there any more is gone, and what was
+    /// saved of it is back when it is.
+    #[test]
+    fn a_file_read_and_then_deleted_is_gone() {
+        let tagger = InMemoryFileTagger::default();
+        let folder = crate::test_support::fresh_dir("in-memory-gone");
+        let path = folder.join("clip.mp4");
+        let read = |path: &Path| tagger.parse(path, &FolderInfo::default());
+        let mut snapshot = read(&path);
+        assert!(!tagger.save_reporting(&snapshot, &path).gone, "never there");
+
+        std::fs::write(&path, []).expect("the clip");
+        let _ = read(&path);
+        snapshot.set_comment("note".to_string());
+        assert!(!tagger.save_reporting(&snapshot, &path).gone, "there");
+
+        let away = folder.join("away.mp4");
+        std::fs::rename(&path, &away).expect("moved away");
+        assert!(tagger.save_reporting(&snapshot, &path).gone, "moved away");
+        assert_eq!(read(&path).comment(), "", "nothing to read");
+        assert_eq!(tagger.load_markers(&path), None, "no markers either");
+
+        std::fs::rename(&away, &path).expect("moved back");
+        assert_eq!(read(&path).comment(), "note", "back again");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// #518: like the file, a save keeps a marker frename never knew (made elsewhere since it
