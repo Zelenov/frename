@@ -8,7 +8,7 @@ use frename_core::{FileTagger, MarkersError};
 use iced::Element;
 
 use super::super::page::{self, Change};
-use super::super::{ItemResult, ItemStatus};
+use super::super::ItemResult;
 use crate::ui::{form, layout};
 
 /// The log is always English, unlike the UI text `label()` returns.
@@ -166,6 +166,7 @@ fn why_not_changed(error: &MarkersError) -> String {
 mod tests {
     use std::collections::HashSet;
 
+    use super::super::super::ItemStatus;
     use super::*;
 
     /// #525: a clip whose markers cannot change says why in the user's language.
