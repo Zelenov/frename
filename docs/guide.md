@@ -28,8 +28,8 @@ only for frename.
 **Linux (64-bit Intel/AMD, Ubuntu 24.04, Linux Mint 22, Fedora 40, Debian 13 or newer):** download
 the `.AppImage` from the [latest release](https://github.com/Zelenov/frename/releases/latest), make
 it executable with `chmod +x frename-*.AppImage`, and run it. Video playback is built in, so you
-don't need to install anything else. If it says FUSE is missing, run it with
-`--appimage-extract-and-run`. frename keeps its settings in `~/.local/share/frename`.
+don't need to install anything else; only mts, m2ts, ts, mpg and flv clips do not play on Linux yet. If
+it says FUSE is missing, run it with `--appimage-extract-and-run`. frename keeps its settings in `~/.local/share/frename`.
 
 The interface is in 12 languages; [Settings](#settings) → Interface lists them.
 
@@ -347,7 +347,7 @@ button is off. mp4 and mov hold everything.
   **Show all** clears them; `Esc` or a click outside closes it) and shows how many are
   on. A file with subtitles shows the subtitles
   icon, and a file with markers a pin and their number.
-- The list shows only videos (mp4, mov, mkv, avi, webm, and other common formats), oldest first.
+- The list shows only videos (mp4, mov, mts, mkv, avi, webm, and other common formats), oldest first.
 
 ## Subtitles
 

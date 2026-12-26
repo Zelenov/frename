@@ -1,3 +1,8 @@
+# 0.343
+## Fixed
+- Clips from AVCHD cameras (`.MTS`) are listed.
+- On Windows, `.mts`, `.m2ts`, `.ts`, `.mpg` and `.flv` clips now play. On Linux they do not play yet.
+
 # 0.342
 ## Fixed
 - `Ctrl+Z` back to a clip that was renamed, moved or deleted outside frename shows the comment and tags you left it with, so you can still copy them. Before, it came back without them.

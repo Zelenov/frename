@@ -15,7 +15,7 @@ impl FileKind {
     pub fn from_extension(ext: &str) -> Self {
         match ext.to_ascii_lowercase().as_str() {
             "mp4" | "mkv" | "avi" | "mov" | "wmv" | "m4v" | "flv" | "webm" | "ts" | "m2ts"
-            | "mpg" | "mpeg" | "3gp" => Self::Video,
+            | "mts" | "mpg" | "mpeg" | "3gp" => Self::Video,
             _ => Self::Other,
         }
     }
@@ -53,6 +53,14 @@ mod tests {
     #[test]
     fn mkv_is_video() {
         assert_eq!(FileKind::from_extension("mkv"), FileKind::Video);
+    }
+
+    /// #780: AVCHD cameras name their clips `00000.MTS`; `.m2ts` is the same format.
+    #[test]
+    fn avchd_clips_are_video() {
+        for ext in ["MTS", "mts", "m2ts"] {
+            assert_eq!(FileKind::from_extension(ext), FileKind::Video, "{ext}");
+        }
     }
 
     #[test]
