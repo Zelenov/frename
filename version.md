@@ -1,3 +1,7 @@
+# 0.342
+## Fixed
+- `Ctrl+Z` back to a clip that was renamed, moved or deleted outside frename shows the comment and tags you left it with, so you can still copy them. Before, it came back without them.
+
 # 0.341
 ## Fixed
 - In/out points kept in the comment are no longer lost when the comment starts with a space or an empty line before the AI's text and that text has an `In/Out:` line.
