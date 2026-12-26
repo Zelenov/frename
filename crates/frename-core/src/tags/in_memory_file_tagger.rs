@@ -21,10 +21,16 @@ pub struct InMemoryFileTagger {
     markers: Mutex<HashMap<PathBuf, Vec<Marker>>>,
     /// Rotations "written" to each file, by where it is on disk.
     rotations: Mutex<HashMap<PathBuf, Rotation>>,
+    /// Files that were really on disk when read. Most tests name files that never were.
+    seen_on_disk: Mutex<HashSet<PathBuf>>,
 }
 
 impl FileTaggerBackend for InMemoryFileTagger {
     fn parse(&self, path: &Path, _folder_info: &FolderInfo) -> FileSnapshot {
+        let on_disk = self.disk_path(path);
+        if on_disk.exists() {
+            self.seen_on_disk.lock().expect("lock").insert(on_disk);
+        }
         let stored = self.storage.lock().expect("lock").get(path).cloned();
         if let Some(snap) = stored {
             return snap;
@@ -67,8 +73,19 @@ impl FileTaggerBackend for InMemoryFileTagger {
     }
 
     /// [`Self::save`], and whether a sidecar's name was too long for the new name (#526), as
-    /// production reports it.
+    /// production reports it. A file that was on disk and is not any more is `gone`: nothing is
+    /// saved, and it reads back as a bare name (#520).
     fn save_reporting(&self, snapshot: &FileSnapshot, path: &Path) -> super::Saved {
+        let on_disk = self.disk_path(path);
+        if !on_disk.exists() && self.seen_on_disk.lock().expect("lock").contains(&on_disk) {
+            self.storage.lock().expect("lock").remove(path);
+            return super::Saved {
+                path: path.to_path_buf(),
+                points_in_comment: true,
+                gone: true,
+                name_too_long: false,
+            };
+        }
         let wanted = path.with_file_name(snapshot.file_name_to_save());
         let name_too_long = super::file_tagger::sidecar_name_too_long(path, &wanted).is_some();
         super::Saved {

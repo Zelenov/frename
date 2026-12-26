@@ -2749,16 +2749,16 @@ impl FolderWorkspace {
 
         // A clip that is gone reads back empty: its row keeps what the editor wanted, so going
         // back to it still shows the comment to copy out (the journal has no entry for a clip
-        // that vanished before the edit, #520).
-        let row = if report.gone {
-            &saved_state
+        // that vanished before the edit, #520), and so does the undo of the move (#778).
+        let snapshot_after_save = if report.gone {
+            saved_state
         } else {
-            &snapshot_after_save
+            snapshot_after_save
         };
         let _ = self
             .directory
             .as_mut()
-            .map(|dir| dir.rename_file(id, &new_path, row));
+            .map(|dir| dir.rename_file(id, &new_path, &snapshot_after_save));
 
         // Remember this as the folder's last viewed file (#98): every path here left a file that
         // was open, whether by switching to another one, closing frename, or switching folders.
@@ -9635,6 +9635,36 @@ mod tests {
         });
         flush_file_opened(&mut workspace);
         workspace
+    }
+
+    /// #778: a clip renamed, moved or deleted outside frename while open cannot be saved. Going
+    /// back to it shows the edits it was left with, to copy out, with `Ctrl+Z` as with a click.
+    #[test]
+    fn going_back_to_a_clip_that_is_gone_shows_its_edits() {
+        let click = Message::Folder(folder::Message::SelectFile(0));
+        for back in [click, Message::Undo] {
+            let test_dir = TestDirectory::new(2);
+            let path = test_dir.target_file();
+            std::fs::write(&path, []).expect("the clip");
+            let _ = frename_core::FileTagger::parse(&path, &frename_core::FolderInfo::default());
+            let mut workspace = workspace_for_moves(&test_dir);
+            let clip = file_id_at(&workspace, 0);
+            pick_tag(&mut workspace);
+            use iced::widget::text_editor::{Action, Edit};
+            let _ = workspace.update(Message::CommentAction(Action::Edit(Edit::Insert('g'))));
+            let (_, left) = workspace.file_workspace().get_snapshot().expect("open");
+            std::fs::remove_file(test_dir.target_file()).expect("deleted outside frename");
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+
+            workspace.file_workspace.set_comment_focused(false);
+
+            let case = format!("{back:?}");
+            step(&mut workspace, back);
+            let (open, shown) = workspace.file_workspace().get_snapshot().expect("open");
+            assert_eq!(open, clip, "{case}: back on the clip");
+            assert_eq!(shown.comment(), "g", "{case}");
+            assert_eq!(shown.tags(), left.tags(), "{case}");
+        }
     }
 
     /// One step as the runtime runs it: the selected clip opens or is saved, the video lets go.
