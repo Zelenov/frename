@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use frename_core::{FileTagger, MarkersError};
+use frename_core::{CommentStorage, FileTagger, MarkersError};
 use iced::Element;
 
 use super::super::page::{self, Change};
@@ -127,7 +127,10 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
     };
     match outcome {
         Ok((outcome, merged)) => with_merged(
-            super::item_result(outcome, fl!("batch-not-saved-reason")),
+            super::item_result(
+                outcome,
+                why_not_saved(frename_core::metadata_storage().comment),
+            ),
             merged,
         ),
         // The format cannot hold markers, the file is damaged, or the write failed (it is
@@ -136,6 +139,15 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
             log::warn!("{LOG_LABEL}: {path:?} not changed: {error}");
             ItemResult::failed(why_not_changed(&error))
         }
+    }
+}
+
+/// Why the comment was not saved (#511). One kept in the video can also bring or take the
+/// commented tag, so the clip is renamed; one kept in a text file never does.
+fn why_not_saved(home: CommentStorage) -> String {
+    match home {
+        CommentStorage::InVideo => fl!("batch-not-saved-reason"),
+        CommentStorage::TextFile => fl!("batch-comment-not-written-reason"),
     }
 }
 
@@ -183,6 +195,19 @@ mod tests {
         assert_eq!(
             why_not_changed(&MarkersError::WriteFailed("Access is denied.".into())),
             fl!("batch-markers-in-use")
+        );
+    }
+
+    /// #511: with comments in text files the clip is not renamed, so its name is not blamed.
+    #[test]
+    fn the_reason_depends_on_where_comments_are_kept() {
+        assert_eq!(
+            why_not_saved(CommentStorage::InVideo),
+            fl!("batch-not-saved-reason")
+        );
+        assert_eq!(
+            why_not_saved(CommentStorage::TextFile),
+            fl!("batch-comment-not-written-reason")
         );
     }
 

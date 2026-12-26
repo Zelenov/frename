@@ -91,7 +91,7 @@ pub fn run(to: CommentStorage, path: &Path) -> ItemResult {
 /// Why a move into `to` did not take: it depends on the file the move writes (#511).
 fn why_not_moved(to: CommentStorage) -> String {
     match to {
-        CommentStorage::InVideo => fl!("batch-not-moved-reason"),
+        CommentStorage::InVideo => fl!("batch-comment-not-in-video-reason"),
         CommentStorage::TextFile => fl!("batch-comment-not-written-reason"),
     }
 }
@@ -105,7 +105,7 @@ mod tests {
     fn the_reason_depends_on_where_the_comments_go() {
         assert_eq!(
             why_not_moved(CommentStorage::InVideo),
-            fl!("batch-not-moved-reason")
+            fl!("batch-comment-not-in-video-reason")
         );
         assert_eq!(
             why_not_moved(CommentStorage::TextFile),
