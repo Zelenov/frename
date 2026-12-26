@@ -82,5 +82,34 @@ impl Options {
 
 /// Move the comment of the file at `path` into `to`.
 pub fn run(to: CommentStorage, path: &Path) -> ItemResult {
-    super::item_result(FileTagger::move_metadata(path, MetadataMove::Comments(to)))
+    super::item_result(
+        FileTagger::move_metadata(path, MetadataMove::Comments(to)),
+        why_not_moved(to),
+    )
+}
+
+/// Why a move into `to` did not take: it depends on the file the move writes (#511).
+fn why_not_moved(to: CommentStorage) -> String {
+    match to {
+        CommentStorage::InVideo => fl!("batch-comment-not-in-video-reason"),
+        CommentStorage::TextFile => fl!("batch-comment-not-written-reason"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #511: the reason is about the file the move writes.
+    #[test]
+    fn the_reason_depends_on_where_the_comments_go() {
+        assert_eq!(
+            why_not_moved(CommentStorage::InVideo),
+            fl!("batch-comment-not-in-video-reason")
+        );
+        assert_eq!(
+            why_not_moved(CommentStorage::TextFile),
+            fl!("batch-comment-not-written-reason")
+        );
+    }
 }

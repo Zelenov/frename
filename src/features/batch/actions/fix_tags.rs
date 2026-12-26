@@ -25,5 +25,8 @@ pub fn view<'a, M: 'a>() -> Element<'a, M> {
 
 /// Sort the tags of the file at `path` in the folder's order.
 pub fn run(path: &Path) -> ItemResult {
-    super::item_result(FileTagger::sort_tags_by_folder_order(path))
+    super::item_result(
+        FileTagger::sort_tags_by_folder_order(path),
+        fl!("batch-not-saved-reason"),
+    )
 }

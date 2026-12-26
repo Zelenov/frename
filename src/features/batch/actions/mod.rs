@@ -838,14 +838,16 @@ pub fn spend_line(model: Model, usage: AiUsage) -> String {
     )
 }
 
-/// The job's record of a file an action changed, failed on or left alone.
-fn item_result(outcome: MoveOutcome) -> ItemResult {
+/// The job's record of a file an action changed, failed on or left alone. `not_saved` is what
+/// the failed list says when the save did not take (#511).
+fn item_result(outcome: MoveOutcome, not_saved: String) -> ItemResult {
     match outcome {
         MoveOutcome::NothingToMove => ItemResult::new(ItemStatus::Skipped, None),
         MoveOutcome::Moved(new_path) => ItemResult::new(ItemStatus::Done, Some(reparsed(new_path))),
-        MoveOutcome::Failed(new_path) => {
-            ItemResult::new(ItemStatus::Failed, Some(reparsed(new_path)))
-        }
+        MoveOutcome::Failed(path) => ItemResult {
+            reason: Some(not_saved),
+            ..ItemResult::new(ItemStatus::Failed, Some(reparsed(path)))
+        },
         // Said in the failed list, as the open clip's save says it (#526, #533).
         MoveOutcome::NameTooLong(path) => ItemResult {
             reason: Some(fl!("batch-name-too-long-reason")),
@@ -867,12 +869,36 @@ mod tests {
     #[test]
     fn a_name_too_long_fails_with_its_reason() {
         let path = std::path::PathBuf::from("clip.mov");
-        let result = super::item_result(super::MoveOutcome::NameTooLong(path.clone()));
+        let result = super::item_result(
+            super::MoveOutcome::NameTooLong(path.clone()),
+            fl!("batch-not-saved-reason"),
+        );
         assert_eq!(result.status, super::ItemStatus::Failed);
         assert_eq!(result.reason, Some(fl!("batch-name-too-long-reason")));
         assert_eq!(result.update.map(|(p, _)| p), Some(path));
-        let failed = super::item_result(super::MoveOutcome::Failed("clip.mov".into()));
-        assert_eq!(failed.reason, None, "other refusals keep no reason");
+    }
+
+    /// #511: a clip that cannot be renamed because another file has the new name says so in the
+    /// failed list, and keeps its name.
+    #[test]
+    fn a_taken_name_fails_with_its_reason() {
+        use frename_core::{FileTagger, FolderInfo};
+
+        let dir = frename_core::test_support::fresh_dir("batch-name-taken");
+        let clip = dir.join("clip.mov");
+        std::fs::write(&clip, "clip").expect("clip");
+        std::fs::write(dir.join("pick.clip.mov"), "other").expect("other clip");
+        let mut snapshot = FileTagger::parse(&clip, &FolderInfo::default());
+        snapshot.set_comment("Good take".to_string());
+        FileTagger::save(&snapshot, &clip);
+        let result = super::item_result(
+            FileTagger::sync_commented_tag(&clip, "pick"),
+            fl!("batch-not-saved-reason"),
+        );
+        assert_eq!(result.status, super::ItemStatus::Failed);
+        assert_eq!(result.reason, Some(fl!("batch-not-saved-reason")));
+        assert_eq!(result.update.map(|(p, _)| p), Some(clip));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Prepare clips never redoes a described clip, whatever Describe with AI remembers: a run

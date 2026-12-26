@@ -57,5 +57,5 @@ pub fn run(path: &Path) -> ItemResult {
         Some(tag) => FileTagger::sync_commented_tag(path, &tag),
         None => MoveOutcome::NothingToMove,
     };
-    super::item_result(outcome)
+    super::item_result(outcome, fl!("batch-not-saved-reason"))
 }

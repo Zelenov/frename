@@ -42,5 +42,8 @@ pub fn view<'a>() -> Element<'a, ActionMessage> {
 
 /// Rename the file at `path` to the chosen tag spacing.
 pub fn run(path: &Path) -> ItemResult {
-    super::item_result(FileTagger::respace_tags(path))
+    super::item_result(
+        FileTagger::respace_tags(path),
+        fl!("batch-not-saved-reason"),
+    )
 }

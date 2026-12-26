@@ -1,3 +1,7 @@
+# 0.344
+## Fixed
+- When a batch action cannot rename a clip, save its comment or move its in/out points, "Files not done" now says why, for example that another file already has the new name. Before, "Why" was empty.
+
 # 0.343
 ## Fixed
 - Clips from AVCHD cameras (`.MTS`) are listed.

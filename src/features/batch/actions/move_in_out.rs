@@ -82,5 +82,35 @@ impl Options {
 
 /// Move the in/out points of the file at `path` into `to`.
 pub fn run(to: InOutStorage, path: &Path) -> ItemResult {
-    super::item_result(FileTagger::move_metadata(path, MetadataMove::InOut(to)))
+    super::item_result(
+        FileTagger::move_metadata(path, MetadataMove::InOut(to)),
+        why_not_moved(to),
+    )
+}
+
+/// Why a move into `to` did not take: it depends on the file the move writes (#511).
+fn why_not_moved(to: InOutStorage) -> String {
+    match to {
+        InOutStorage::InVideo => fl!("batch-points-not-in-video-reason"),
+        InOutStorage::Comment => fl!("batch-comment-not-written-reason"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #511: the reason is about the file the move writes, and a video may not hold
+    /// the points at all.
+    #[test]
+    fn the_reason_depends_on_where_the_points_go() {
+        assert_eq!(
+            why_not_moved(InOutStorage::InVideo),
+            fl!("batch-points-not-in-video-reason")
+        );
+        assert_eq!(
+            why_not_moved(InOutStorage::Comment),
+            fl!("batch-comment-not-written-reason")
+        );
+    }
 }
