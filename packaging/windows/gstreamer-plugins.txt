@@ -20,10 +20,13 @@ wasapi2
 wasapi
 directsound
 
-# Containers and parsers: MP4/MOV, MKV/WebM, AVI
+# Containers and parsers: MP4/MOV, MKV/WebM, AVI, AVCHD (MTS/M2TS) and TS, MPG, FLV
 isomp4
 matroska
 avi
+mpegtsdemux
+mpegpsdemux
+flv
 audioparsers
 videoparsersbad
 

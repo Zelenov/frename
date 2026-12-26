@@ -347,7 +347,7 @@ button is off. mp4 and mov hold everything.
   **Show all** clears them; `Esc` or a click outside closes it) and shows how many are
   on. A file with subtitles shows the subtitles
   icon, and a file with markers a pin and their number.
-- The list shows only videos (mp4, mov, mkv, avi, webm, and other common formats), oldest first.
+- The list shows only videos (mp4, mov, mts, mkv, avi, webm, and other common formats), oldest first.
 
 ## Subtitles
 

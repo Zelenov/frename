@@ -1,3 +1,8 @@
+# 0.342
+## Fixed
+- Clips from AVCHD cameras (`.MTS`) are listed.
+- On Windows, `.mts`, `.m2ts`, `.ts`, `.mpg` and `.flv` clips play. Before, the player stayed empty.
+
 # 0.341
 ## Fixed
 - In/out points kept in the comment are no longer lost when the comment starts with a space or an empty line before the AI's text and that text has an `In/Out:` line.
