@@ -551,8 +551,10 @@ batch-subtitles-unreadable = { $n ->
 } ({ $how_to })
 batch-subtitles-shared-name-reason = partage le nom de ses sous-titres avec une autre vidéo
 batch-name-too-long-reason = a gardé son nom : ses images enregistrées, sous-titres ou transcription auraient des noms trop longs
-batch-not-saved-reason = Non enregistré : un autre fichier porte déjà le nouveau nom, ou celui-ci est en lecture seule ou utilisé
+batch-not-saved-reason = Non enregistré : le nouveau nom est trop long ou un autre fichier le porte déjà, ou ce fichier est en lecture seule ou utilisé
 batch-not-moved-reason = Non déplacé : le fichier est en lecture seule ou utilisé (ouvert dans Premiere ?)
+batch-comment-not-written-reason = Non déplacé : le commentaire n’a pas pu être écrit (le nom de son .comment.txt est trop long, ou le fichier ou son dossier est en lecture seule ou utilisé)
+batch-points-not-in-video-reason = Non déplacé : la vidéo est en lecture seule ou utilisée, ou elle ne peut pas contenir ces points (définir un point de sortie après le point d’entrée)
 batch-subtitles-unsupported-reason = format audio non pris en charge
 batch-subtitles-progress-transcribing = transcription…
 batch-subtitles-progress-extracting = extraction de l’audio { $percent } %

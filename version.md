@@ -1,6 +1,6 @@
 # 0.344
 ## Fixed
-- Batch actions that rename clips or move comments, in/out points or markers now say in "Files not done" why a clip was not changed, for example because another file already has the new name. Before, "Why" stayed empty.
+- When a batch action cannot rename a clip or move its comment, in/out points or markers, "Files not done" now says why, for example that another file already has the new name. Before, "Why" was empty.
 
 # 0.343
 ## Fixed
