@@ -126,13 +126,10 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
         Direction::MarkersToComment => FileTagger::markers_to_comment_reporting(path),
     };
     match outcome {
-        Ok((outcome, merged)) => {
-            let mut result = super::item_result(outcome);
-            if merged > 0 && result.status == ItemStatus::Done {
-                result.reason = Some(fl!("batch-markers-merged", count = merged));
-            }
-            result
-        }
+        Ok((outcome, merged)) => with_merged(
+            super::item_result(outcome, fl!("batch-not-saved-reason")),
+            merged,
+        ),
         // The format cannot hold markers, the file is damaged, or the write failed (it is
         // read-only or open in Premiere): the comment is left as it was.
         Err(error) => {
@@ -140,6 +137,19 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
             ItemResult::failed(why_not_changed(&error))
         }
     }
+}
+
+/// Add how many duplicate markers were merged to what the report says about the file. A comment
+/// that was not saved keeps its reason: the markers did change (#511).
+fn with_merged(mut result: ItemResult, merged: usize) -> ItemResult {
+    if merged > 0 {
+        let merged = fl!("batch-markers-merged", count = merged);
+        result.reason = Some(match result.reason.take() {
+            Some(reason) => format!("{reason} ({merged})"),
+            None => merged,
+        });
+    }
+    result
 }
 
 /// Why the markers of a file were not changed, in the user's language (#525). A failed write
@@ -173,6 +183,25 @@ mod tests {
             why_not_changed(&MarkersError::WriteFailed("Access is denied.".into())),
             fl!("batch-markers-in-use")
         );
+    }
+
+    /// #511: a comment that was not saved after the markers were merged says both.
+    #[test]
+    fn a_failed_file_keeps_its_reason_next_to_the_merged_markers() {
+        let refused = || {
+            super::super::item_result(
+                frename_core::MoveOutcome::Failed("clip.mov".into()),
+                fl!("batch-not-saved-reason"),
+            )
+        };
+        let reason = fl!("batch-not-saved-reason");
+        let result = with_merged(refused(), 1);
+        assert_eq!(result.status, ItemStatus::Failed);
+        assert_eq!(
+            result.reason,
+            Some(format!("{reason} (1 duplicate marker merged)"))
+        );
+        assert_eq!(with_merged(refused(), 0).reason, Some(reason));
     }
 
     fn clip_with_duplicates(name: &str) -> std::path::PathBuf {

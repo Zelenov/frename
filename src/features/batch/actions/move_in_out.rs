@@ -82,5 +82,8 @@ impl Options {
 
 /// Move the in/out points of the file at `path` into `to`.
 pub fn run(to: InOutStorage, path: &Path) -> ItemResult {
-    super::item_result(FileTagger::move_metadata(path, MetadataMove::InOut(to)))
+    super::item_result(
+        FileTagger::move_metadata(path, MetadataMove::InOut(to)),
+        fl!("batch-not-moved-reason"),
+    )
 }

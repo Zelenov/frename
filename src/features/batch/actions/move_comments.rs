@@ -82,5 +82,8 @@ impl Options {
 
 /// Move the comment of the file at `path` into `to`.
 pub fn run(to: CommentStorage, path: &Path) -> ItemResult {
-    super::item_result(FileTagger::move_metadata(path, MetadataMove::Comments(to)))
+    super::item_result(
+        FileTagger::move_metadata(path, MetadataMove::Comments(to)),
+        fl!("batch-not-moved-reason"),
+    )
 }
