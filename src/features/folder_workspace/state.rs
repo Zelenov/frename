@@ -9653,10 +9653,10 @@ mod tests {
             use iced::widget::text_editor::{Action, Edit};
             let _ = workspace.update(Message::CommentAction(Action::Edit(Edit::Insert('g'))));
             let (_, left) = workspace.file_workspace().get_snapshot().expect("open");
-            std::fs::remove_file(test_dir.target_file()).expect("deleted outside frename");
-            step(&mut workspace, Message::Folder(folder::Message::NextFile));
-
+            std::fs::remove_file(&path).expect("deleted outside frename");
             workspace.file_workspace.set_comment_focused(false);
+            step(&mut workspace, Message::Folder(folder::Message::NextFile));
+            assert_eq!(path_of(&workspace, clip), path, "setup: not saved");
 
             let case = format!("{back:?}");
             step(&mut workspace, back);
