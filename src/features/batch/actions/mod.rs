@@ -862,6 +862,15 @@ fn item_result(outcome: MoveOutcome, not_saved: String) -> ItemResult {
     }
 }
 
+/// Why nothing was written into the video at `path`: it is damaged, or else `otherwise`.
+fn not_in_video(path: &Path, otherwise: String) -> String {
+    if FileTagger::is_damaged(path) {
+        fl!("batch-markers-damaged")
+    } else {
+        otherwise
+    }
+}
+
 /// The file at `path` as the list shows it after a change: parsed again, like after a save.
 fn reparsed(path: PathBuf) -> (PathBuf, FileSnapshot) {
     let snapshot = FileTagger::parse(&path, &FolderInfo::default());
@@ -904,6 +913,38 @@ mod tests {
         assert_eq!(result.status, super::ItemStatus::Failed);
         assert_eq!(result.reason, Some(fl!("batch-not-saved-reason")));
         assert_eq!(result.update.map(|(p, _)| p), Some(clip));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A video cut short by a copy that did not finish is damaged, not held by another program.
+    #[test]
+    fn a_video_cut_short_is_told_as_damaged() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/folder/file_example_MP4_480_1_5MG.mp4");
+        let in_use = || fl!("batch-markers-in-use");
+        assert_eq!(super::not_in_video(&source, in_use()), in_use());
+
+        let dir = frename_core::test_support::fresh_dir("batch-cut-short");
+        let clip = dir.join("clip.mp4");
+        let whole = std::fs::read(source).expect("test clip");
+        std::fs::write(&clip, &whole[..whole.len() / 2]).expect("clip");
+        let damaged = fl!("batch-markers-damaged");
+        for reason in [
+            super::not_in_video(&clip, in_use()),
+            move_comments::why_not_moved(CommentStorage::InVideo, &clip),
+            move_in_out::why_not_moved(InOutStorage::InVideo, &clip),
+            markers_comment::why_not_changed(
+                &frename_core::MarkersError::WriteFailed("bad file".into()),
+                &clip,
+            ),
+        ] {
+            assert_eq!(reason, damaged);
+        }
+        assert_eq!(
+            move_comments::why_not_moved(CommentStorage::TextFile, &clip),
+            fl!("batch-comment-not-written-reason"),
+            "the text file is what could not be written"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

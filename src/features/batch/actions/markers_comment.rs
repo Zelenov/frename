@@ -137,7 +137,7 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
         // read-only or open in Premiere): the comment is left as it was.
         Err(error) => {
             log::warn!("{LOG_LABEL}: {path:?} not changed: {error}");
-            ItemResult::failed(why_not_changed(&error))
+            ItemResult::failed(why_not_changed(&error, path))
         }
     }
 }
@@ -166,11 +166,11 @@ fn with_merged(mut result: ItemResult, merged: usize) -> ItemResult {
 
 /// Why the markers of a file were not changed, in the user's language (#525). A failed write
 /// says what is likely; the system's own text goes to the log.
-fn why_not_changed(error: &MarkersError) -> String {
+pub(super) fn why_not_changed(error: &MarkersError, path: &Path) -> String {
     match error {
         MarkersError::CannotHoldMarkers => fl!("batch-export-markers-cannot-hold"),
         MarkersError::Damaged => fl!("batch-markers-damaged"),
-        MarkersError::WriteFailed(_) => fl!("batch-markers-in-use"),
+        MarkersError::WriteFailed(_) => super::not_in_video(path, fl!("batch-markers-in-use")),
     }
 }
 
@@ -185,15 +185,18 @@ mod tests {
     #[test]
     fn why_not_changed_reads_from_the_translation_files() {
         assert_eq!(
-            why_not_changed(&MarkersError::CannotHoldMarkers),
+            why_not_changed(&MarkersError::CannotHoldMarkers, Path::new("clip.mov")),
             fl!("batch-export-markers-cannot-hold")
         );
         assert_eq!(
-            why_not_changed(&MarkersError::Damaged),
+            why_not_changed(&MarkersError::Damaged, Path::new("clip.mov")),
             fl!("batch-markers-damaged")
         );
         assert_eq!(
-            why_not_changed(&MarkersError::WriteFailed("Access is denied.".into())),
+            why_not_changed(
+                &MarkersError::WriteFailed("Access is denied.".into()),
+                Path::new("clip.mov")
+            ),
             fl!("batch-markers-in-use")
         );
     }

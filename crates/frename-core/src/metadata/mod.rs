@@ -496,6 +496,12 @@ pub(crate) fn cannot_hold_markers(path: &Path) -> MarkersError {
     }
 }
 
+/// Whether nothing can be written into the MOV/MP4 at `path` because it is damaged: its content
+/// is not a movie, or it was cut short.
+pub(crate) fn is_damaged(path: &Path) -> bool {
+    bmff::is_damaged(path) || bmff::is_cut_short(path)
+}
+
 /// Length of the clip in milliseconds, when the file's header tells it.
 pub(crate) fn clip_length_ms(path: &Path) -> Option<u64> {
     xmp::clip_length_ms(path)

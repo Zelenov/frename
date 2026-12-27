@@ -50,6 +50,27 @@ pub(super) fn is_damaged(path: &Path) -> bool {
     is_movie(path) && content_is_not_a_movie(path)
 }
 
+/// Whether the file is named MOV/MP4 but its last box runs past its end, or it has no movie
+/// header: a copy that did not finish. It can be read when the header is at its start, but the
+/// toolkit cannot write into it. A file that cannot be read is not cut short, just unavailable.
+pub(super) fn is_cut_short(path: &Path) -> bool {
+    let has_header = || -> io::Result<bool> {
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let (mut pos, mut found) = (0, false);
+        while let Some(b) = read_header(&mut file, pos, len)? {
+            found |= &b.kind == b"moov";
+            pos = b.end;
+        }
+        Ok(found)
+    };
+    is_movie(path)
+        && match has_header() {
+            Ok(found) => !found,
+            Err(e) => e.kind() == io::ErrorKind::InvalidData,
+        }
+}
+
 /// Whether the file does not start with a box a MOV/MP4 can start with, whatever its name.
 /// A file that cannot be opened is not damaged, just unavailable.
 pub(super) fn content_is_not_a_movie(path: &Path) -> bool {
@@ -201,5 +222,20 @@ mod tests {
         let dir = crate::test_support::fresh_dir("bmff-fine");
         assert!(!is_damaged(&temp_file(&dir, "zeros.txt", &[0; 4096])));
         assert!(!is_damaged(Path::new("C:/no/such/file.mp4")));
+    }
+
+    #[test]
+    fn half_a_movie_is_cut_short_and_a_whole_one_is_not() {
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
+        let whole = std::fs::read(&clip).expect("fixture");
+        let dir = crate::test_support::fresh_dir("bmff-cut-short");
+        // The header is at the end: the first cut falls into the picture data, the second between
+        // that and the header.
+        assert!(is_cut_short(&temp_file(&dir, "early.mov", &whole[..400])));
+        let half = &whole[..whole.len() / 2];
+        assert!(is_cut_short(&temp_file(&dir, "half.mov", half)));
+        assert!(!is_cut_short(&temp_file(&dir, "half.txt", half)));
+        assert!(!is_cut_short(&clip));
+        assert!(!is_cut_short(Path::new("C:/no/such/file.mp4")));
     }
 }

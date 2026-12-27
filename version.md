@@ -1,3 +1,7 @@
+# 0.347
+## Fixed
+- When a batch action cannot write into a video that was cut short by an unfinished copy, "Files not done" now says that the file is damaged. Before, it said that the file is read-only or in use.
+
 # 0.346
 ## Fixed
 - In the list of batch actions, the badge of a paid action ("Soniox + Anthropic", "No key") no longer covers the end of its name. It now stands under the name.
