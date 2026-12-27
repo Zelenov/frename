@@ -265,6 +265,12 @@ impl FileTagger {
         backend().is_gone(path)
     }
 
+    /// Whether nothing can be written into the video at `path` because it is damaged: it is not
+    /// a movie, or a copy that did not finish cut it short.
+    pub fn is_damaged(path: &Path) -> bool {
+        crate::metadata::is_damaged(&Self::disk_path(path))
+    }
+
     /// Where the file at `path` is on disk; see [`FileTaggerBackend::disk_path`].
     pub fn disk_path(path: &Path) -> PathBuf {
         backend().disk_path(path)

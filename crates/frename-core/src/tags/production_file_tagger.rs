@@ -572,6 +572,31 @@ mod tests {
         path
     }
 
+    /// A video cut short by a copy that did not finish can be read but not written, so its
+    /// comment stays in the text file.
+    #[test]
+    fn nothing_is_written_into_a_video_cut_short() {
+        let tagger = ProductionFileTagger;
+        let whole = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/folder/file_example_MP4_480_1_5MG.mp4");
+        let whole = std::fs::read(whole).expect("test clip");
+        let path = crate::test_support::fresh_dir("move-cut-short").join("goat.mp4");
+        std::fs::write(&path, &whole[..whole.len() / 2]).expect("clip");
+        crate::comment::save_comment(&path, "Good take");
+        let into_video = MetadataMove::Comments(CommentStorage::InVideo);
+
+        assert!(tagger.metadata_move_needed(&path, into_video));
+        let path = tagger.move_metadata(&path, into_video);
+
+        assert!(tagger.metadata_move_needed(&path, into_video), "not moved");
+        assert_eq!(crate::comment::load_comment(&path), "Good take");
+        assert_eq!(std::fs::read(&path).expect("clip").len(), whole.len() / 2);
+        assert_eq!(
+            tagger.save_markers(&path, &[Marker::new(1_000)], &HashSet::new()),
+            Err(crate::metadata::MarkersError::Damaged)
+        );
+    }
+
     #[test]
     fn comments_move_into_xmp_and_back_taking_their_in_out_line_along() {
         let tagger = ProductionFileTagger;

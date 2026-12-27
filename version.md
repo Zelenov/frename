@@ -1,3 +1,7 @@
+# 0.348
+## Fixed
+- For a video that was cut short by an unfinished copy, "Files not done" now says that the file is damaged. Before, the batch actions for comments, markers and in/out points said that it is read-only or in use, or that it cannot hold markers.
+
 # 0.347
 ## Fixed
 - On macOS and Linux, saving a comment no longer changes who may read and write its `.comment.txt` file. Before, a file shared with a team could become read-only for the others, and a private one could become readable by everyone. The same goes for exported markers, saved frames and the folder's `.frename` file.

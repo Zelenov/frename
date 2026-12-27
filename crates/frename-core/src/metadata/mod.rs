@@ -417,8 +417,8 @@ pub(crate) fn stored_comment(snapshot: &FileSnapshot, in_out_in_xmp: bool) -> St
 pub enum MarkersError {
     /// The format cannot hold XMP (the toolkit has no handler that writes into it).
     CannotHoldMarkers,
-    /// Named MOV/MP4, but the content is not a movie: a download or copy that did not finish
-    /// leaves such a file, often all zeros. It does not play either.
+    /// Named MOV/MP4, but the content is not a movie (often all zeros) or is cut short: a
+    /// download or copy that did not finish leaves such a file. One cut short can still play.
     Damaged,
     /// The write failed: the file is read-only, open in another app (Premiere holds clips it
     /// imported), or the disk is full. The text says what the system reported.
@@ -431,8 +431,7 @@ impl std::fmt::Display for MarkersError {
             Self::CannotHoldMarkers => write!(f, "this format cannot hold markers"),
             Self::Damaged => write!(
                 f,
-                "the file is damaged: its content is not a video (a download or copy that did \
-                 not finish?)"
+                "the file is damaged (a download or copy that did not finish?)"
             ),
             Self::WriteFailed(reason) => write!(f, "{reason}"),
         }
@@ -489,11 +488,18 @@ pub(crate) fn load_markers(path: &Path) -> Option<Vec<Marker>> {
 /// Why the file at `path` holds no markers when its XMP cannot be opened: damaged, or a
 /// format without XMP.
 pub(crate) fn cannot_hold_markers(path: &Path) -> MarkersError {
-    if bmff::is_damaged(path) {
+    if is_damaged(path) {
         MarkersError::Damaged
     } else {
         MarkersError::CannotHoldMarkers
     }
+}
+
+/// Whether the MOV/MP4 at `path` is damaged, so that nothing can be written into it: its content
+/// is not a movie, or it was cut short. An online-only file is not opened, which would download
+/// it.
+pub(crate) fn is_damaged(path: &Path) -> bool {
+    !xmp::is_cloud_placeholder(path) && (bmff::is_damaged(path) || bmff::is_cut_short(path))
 }
 
 /// Length of the clip in milliseconds, when the file's header tells it.

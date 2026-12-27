@@ -50,6 +50,32 @@ pub(super) fn is_damaged(path: &Path) -> bool {
     is_movie(path) && content_is_not_a_movie(path)
 }
 
+/// Whether the file is named MOV/MP4 but does not hold both a whole movie header and whole media
+/// data: a copy that did not finish. It can be read when the header is at its start, but the
+/// toolkit cannot write into it. What follows the two does not matter (a download's leftovers).
+/// A file that cannot be read is not cut short, just unavailable.
+pub(super) fn is_cut_short(path: &Path) -> bool {
+    let missing = || -> io::Result<bool> {
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let (mut pos, mut header, mut media) = (0, false, false);
+        while !(header && media) {
+            match read_header(&mut file, pos, len) {
+                Ok(Some(b)) => {
+                    header |= &b.kind == b"moov";
+                    media |= &b.kind == b"mdat";
+                    pos = b.end;
+                }
+                Ok(None) => return Ok(true),
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => return Ok(true),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(false)
+    };
+    is_movie(path) && missing().unwrap_or(false)
+}
+
 /// Whether the file does not start with a box a MOV/MP4 can start with, whatever its name.
 /// A file that cannot be opened is not damaged, just unavailable.
 pub(super) fn content_is_not_a_movie(path: &Path) -> bool {
@@ -201,5 +227,24 @@ mod tests {
         let dir = crate::test_support::fresh_dir("bmff-fine");
         assert!(!is_damaged(&temp_file(&dir, "zeros.txt", &[0; 4096])));
         assert!(!is_damaged(Path::new("C:/no/such/file.mp4")));
+    }
+
+    #[test]
+    fn half_a_movie_is_cut_short_and_a_whole_one_is_not() {
+        let clip = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
+        let whole = std::fs::read(&clip).expect("fixture");
+        let dir = crate::test_support::fresh_dir("bmff-cut-short");
+        // The header is at the end: the first cut falls into the picture data, the second between
+        // that and the header.
+        assert!(is_cut_short(&temp_file(&dir, "early.mov", &whole[..400])));
+        let half = &whole[..whole.len() / 2];
+        assert!(is_cut_short(&temp_file(&dir, "half.mov", half)));
+        assert!(!is_cut_short(&temp_file(&dir, "half.txt", half)));
+        assert!(!is_cut_short(&clip));
+        let mut leftovers = whole.clone();
+        leftovers.extend_from_slice(&1_000_000u32.to_be_bytes());
+        leftovers.extend_from_slice(b"junk");
+        assert!(!is_cut_short(&temp_file(&dir, "leftovers.mov", &leftovers)));
+        assert!(!is_cut_short(Path::new("C:/no/such/file.mp4")));
     }
 }

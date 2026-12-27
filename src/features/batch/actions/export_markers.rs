@@ -48,7 +48,10 @@ impl Eq for Run {}
 /// markers or whose text cannot be written fails with the reason.
 pub fn run(job: &Run, path: &Path) -> ItemResult {
     let Some(markers) = FileTagger::load_markers(path) else {
-        return ItemResult::failed(fl!("batch-export-markers-cannot-hold"));
+        return ItemResult::failed(super::damaged_or(
+            path,
+            fl!("batch-export-markers-cannot-hold"),
+        ));
     };
     if markers.is_empty() {
         return ItemResult::new(ItemStatus::Skipped, None);

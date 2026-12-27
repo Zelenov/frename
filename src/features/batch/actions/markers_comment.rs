@@ -127,10 +127,9 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
     };
     match outcome {
         Ok((outcome, merged)) => with_merged(
-            super::item_result(
-                outcome,
-                why_not_saved(frename_core::metadata_storage().comment),
-            ),
+            super::item_result(outcome, || {
+                why_not_saved(frename_core::metadata_storage().comment)
+            }),
             merged,
         ),
         // The format cannot hold markers, the file is damaged, or the write failed (it is
@@ -215,10 +214,9 @@ mod tests {
     #[test]
     fn a_failed_file_keeps_its_reason_next_to_the_merged_markers() {
         let refused = || {
-            super::super::item_result(
-                frename_core::MoveOutcome::Failed("clip.mov".into()),
-                fl!("batch-not-saved-reason"),
-            )
+            super::super::item_result(frename_core::MoveOutcome::Failed("clip.mov".into()), || {
+                fl!("batch-not-saved-reason")
+            })
         };
         let reason = fl!("batch-not-saved-reason");
         let result = with_merged(refused(), 1);

@@ -84,14 +84,14 @@ impl Options {
 pub fn run(to: InOutStorage, path: &Path) -> ItemResult {
     super::item_result(
         FileTagger::move_metadata(path, MetadataMove::InOut(to)),
-        why_not_moved(to),
+        || why_not_moved(to, path),
     )
 }
 
 /// Why a move into `to` did not take: it depends on the file the move writes (#511).
-fn why_not_moved(to: InOutStorage) -> String {
+pub(super) fn why_not_moved(to: InOutStorage, path: &Path) -> String {
     match to {
-        InOutStorage::InVideo => fl!("batch-points-not-in-video-reason"),
+        InOutStorage::InVideo => super::damaged_or(path, fl!("batch-points-not-in-video-reason")),
         InOutStorage::Comment => fl!("batch-comment-not-written-reason"),
     }
 }
@@ -105,11 +105,11 @@ mod tests {
     #[test]
     fn the_reason_depends_on_where_the_points_go() {
         assert_eq!(
-            why_not_moved(InOutStorage::InVideo),
+            why_not_moved(InOutStorage::InVideo, Path::new("clip.mov")),
             fl!("batch-points-not-in-video-reason")
         );
         assert_eq!(
-            why_not_moved(InOutStorage::Comment),
+            why_not_moved(InOutStorage::Comment, Path::new("clip.mov")),
             fl!("batch-comment-not-written-reason")
         );
     }
