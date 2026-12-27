@@ -141,6 +141,12 @@ fn service_badge<'a>(state: &BatchState, action: Action) -> Option<Element<'a, M
     })
 }
 
+/// Whether the badge of `action` reads "Soniox + Anthropic": only Prepare clips bills two services,
+/// and a missing key is said in two words instead.
+fn names_two_services(state: &BatchState, action: Action) -> bool {
+    action == Action::PrepareClips && matches!(state.actions().service(action), Some((_, false)))
+}
+
 /// What picking `action` sends; nothing while a job runs (it keeps its selection).
 fn select(state: &BatchState, action: Action) -> Option<Message> {
     (!state.is_running()).then_some(Message::SelectAction(action))
@@ -157,11 +163,19 @@ fn action_list(state: &BatchState) -> Element<'_, Message> {
             group = Some(action.group());
             list = list.push(group_caption(action.group(), spaced));
         }
+        // The names of two services take the room of the action's own name (#787): under it.
+        let badge = service_badge(state, action);
+        let (trailing, below) = if names_two_services(state, action) {
+            (None, badge)
+        } else {
+            (badge, None)
+        };
         list = list.push(layout::nav_item_with(
             action.icon(),
             action.label(),
             action == state.action(),
-            service_badge(state, action),
+            trailing,
+            below,
             select(state, action),
         ));
     }

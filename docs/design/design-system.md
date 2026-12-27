@@ -1823,7 +1823,8 @@ spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate su
   4.5 *Change*". With no service set up yet, the badge is `badge.warning` "No key", and the page
   shows the notice with *Set the key…*. The badge never lists several services, except Prepare
   clips, which bills two (Soniox for the subtitles, the model's company for the description) and
-  reads "Soniox + Anthropic": the one action whose cost has two bills. When the row is too narrow for both, the name is cut with
+  reads "Soniox + Anthropic": the one action whose cost has two bills. That badge stands under
+  the name, not at its right: next to it, no language's name has room (#787). When the row is too narrow for both, the name is cut with
   "…" before the badge goes, and the badge goes before the icon (§13.9).
 - **Why icons for all:** an icon is for recognition (BIR «Пиктограммы»): after a week the editor
   finds "Describe with AI" by its sparkles without reading. One action with an icon and eight
