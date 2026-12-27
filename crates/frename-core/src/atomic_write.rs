@@ -56,17 +56,17 @@ fn write_scratch(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Resul
 #[cfg(unix)]
 fn keep_permissions(path: &Path, file: &std::fs::File) {
     use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
-    let Ok(old) = std::fs::metadata(path) else {
+    let (Ok(old), Ok(new)) = (std::fs::metadata(path), file.metadata()) else {
         return;
     };
-    let mut mode = old.mode() & 0o7777;
-    if let Err(e) = fchown(file, None, Some(old.gid())) {
-        log::debug!("{}: group not kept: {e}", path.display());
-        mode = mode_for_another_group(mode);
-    }
-    // Not set again when it is right already: on some NAS drives that drops the access rules the
-    // file got from its folder.
-    if file.metadata().is_ok_and(|m| m.mode() & 0o7777 == mode) {
+    // Neither is set when it is right already: some network drives refuse it even then, and on
+    // some a set mode drops the access rules the file got from its folder.
+    let group_kept = new.gid() == old.gid()
+        || fchown(file, None, Some(old.gid()))
+            .inspect_err(|e| log::debug!("{}: group not kept: {e}", path.display()))
+            .is_ok();
+    let mode = mode_to_keep(old.mode() & 0o7777, group_kept);
+    if new.mode() & 0o7777 == mode {
         return;
     }
     if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
@@ -78,11 +78,15 @@ fn keep_permissions(path: &Path, file: &std::fs::File) {
 #[cfg(not(unix))]
 fn keep_permissions(_path: &Path, _file: &std::fs::File) {}
 
-/// `mode` for a file whose group could not be kept: the group it has now gets only what everyone
-/// has, not the rights of the old group.
+/// The mode of the new file for one of `mode`. When the group could not be kept, the group the
+/// file has instead gets only what everyone has, not the rights of the old group.
 #[cfg(unix)]
-fn mode_for_another_group(mode: u32) -> u32 {
-    (mode & !0o070) | ((mode & 0o007) << 3)
+fn mode_to_keep(mode: u32, group_kept: bool) -> u32 {
+    if group_kept {
+        mode
+    } else {
+        (mode & !0o070) | ((mode & 0o007) << 3)
+    }
 }
 
 /// `.frename-<hash of the file name>.tmp` next to the file. The length is fixed, so a file whose
@@ -251,9 +255,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn another_group_gets_only_what_everyone_has() {
-        assert_eq!(mode_for_another_group(0o660), 0o600);
-        assert_eq!(mode_for_another_group(0o664), 0o644);
-        assert_eq!(mode_for_another_group(0o666), 0o666);
+        assert_eq!(mode_to_keep(0o660, true), 0o660);
+        assert_eq!(mode_to_keep(0o660, false), 0o600);
+        assert_eq!(mode_to_keep(0o664, false), 0o644);
+        assert_eq!(mode_to_keep(0o666, false), 0o666);
     }
 
     /// A scratch file a crash left may be read-only, as the file it was to replace.
