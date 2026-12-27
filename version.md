@@ -1,6 +1,6 @@
 # 0.346
 ## Fixed
-- In the list of batch actions, "Soniox + Anthropic" no longer covers the name "Prepare clips".
+- In the list of batch actions, the badge of a paid action ("Soniox + Anthropic", "No key") no longer covers the end of its name. It now stands under the name.
 
 # 0.344
 ## Fixed

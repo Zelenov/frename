@@ -179,8 +179,8 @@ pub fn nav_slot<'a, M: 'a>(item: impl Into<Element<'a, M>>) -> Element<'a, M> {
     GapSlot::new(item, NAV_GAP).into()
 }
 
-/// [`nav_item`] with `trailing` at its right end (a badge), `below` under its label (a badge too
-/// wide to leave the label room), and without `on_press` disabled.
+/// [`nav_item`] with `trailing` at its right end, `below` under its label (a badge, which would
+/// leave the label too little room beside it), and without `on_press` disabled.
 pub fn nav_item_with<'a, M: Clone + 'a>(
     glyph: Icon,
     label: impl IntoFragment<'a>,
@@ -213,7 +213,10 @@ pub fn nav_item_with<'a, M: Clone + 'a>(
     let content = row![
         mark,
         icon(glyph, ICON_M, color),
-        column![label].push(below).width(Length::Fill)
+        column![label]
+            .push(below)
+            .spacing(SPACE_XXS)
+            .width(Length::Fill)
     ]
     .push(trailing)
     .spacing(SPACE_S)
