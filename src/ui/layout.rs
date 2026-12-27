@@ -157,7 +157,14 @@ pub fn nav_item<'a, M: Clone + 'a>(
     dot: bool,
     on_press: M,
 ) -> Element<'a, M> {
-    nav_item_with(glyph, label, selected, dot.then(update_dot), Some(on_press))
+    nav_item_with(
+        glyph,
+        label,
+        selected,
+        dot.then(update_dot),
+        None,
+        Some(on_press),
+    )
 }
 
 /// The gap between two items of a navigation list.
@@ -172,12 +179,14 @@ pub fn nav_slot<'a, M: 'a>(item: impl Into<Element<'a, M>>) -> Element<'a, M> {
     GapSlot::new(item, NAV_GAP).into()
 }
 
-/// [`nav_item`] with `trailing` at its right end (a badge), and without `on_press` disabled.
+/// [`nav_item`] with `trailing` at its right end, `below` under its label (a badge, which would
+/// leave the label too little room beside it), and without `on_press` disabled.
 pub fn nav_item_with<'a, M: Clone + 'a>(
     glyph: Icon,
     label: impl IntoFragment<'a>,
     selected: bool,
     trailing: Option<Element<'a, M>>,
+    below: Option<Element<'a, M>>,
     on_press: Option<M>,
 ) -> Element<'a, M> {
     let enabled = on_press.is_some();
@@ -204,7 +213,10 @@ pub fn nav_item_with<'a, M: Clone + 'a>(
     let content = row![
         mark,
         icon(glyph, ICON_M, color),
-        container(label).width(Length::Fill)
+        column![label]
+            .push(below)
+            .spacing(SPACE_XXS)
+            .width(Length::Fill)
     ]
     .push(trailing)
     .spacing(SPACE_S)

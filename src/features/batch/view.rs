@@ -157,10 +157,13 @@ fn action_list(state: &BatchState) -> Element<'_, Message> {
             group = Some(action.group());
             list = list.push(group_caption(action.group(), spaced));
         }
+        // The badge goes under the name: next to it, the longer words of a name had no room
+        // (#787).
         list = list.push(layout::nav_item_with(
             action.icon(),
             action.label(),
             action == state.action(),
+            None,
             service_badge(state, action),
             select(state, action),
         ));

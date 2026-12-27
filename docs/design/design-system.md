@@ -1813,8 +1813,9 @@ names and videos* (Rotate videos with `rotate-cw`, Tag commented, Fix tags by pr
 spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate subtitles, Prepare clips).
 
 - Rows as the Settings navigation (§14): 32 px, the selected one `state.selected` with the bar and
-  SemiBold; hover `state.hover`. Icons `text.secondary`, the selected row's `text.primary`; badges
-  right-aligned.
+  SemiBold; hover `state.hover`. Icons `text.secondary`, the selected row's `text.primary`. A
+  paid action's badge stands under its name, which makes the row two lines high: at its right, the
+  badge covered the longer words of the names (#787).
 - **Paid badge = who will bill for it.** The action's name says what it does and never names a
   company ("Describe with AI", "Generate subtitles"). The badge names the service that will be
   used, as chosen in Settings: "Anthropic" today; "OpenAI" when that is chosen once #17 or a later
@@ -1823,8 +1824,7 @@ spacing, Reset cache and reload), *Paid services* (Describe with AI, Generate su
   4.5 *Change*". With no service set up yet, the badge is `badge.warning` "No key", and the page
   shows the notice with *Set the key…*. The badge never lists several services, except Prepare
   clips, which bills two (Soniox for the subtitles, the model's company for the description) and
-  reads "Soniox + Anthropic": the one action whose cost has two bills. When the row is too narrow for both, the name is cut with
-  "…" before the badge goes, and the badge goes before the icon (§13.9).
+  reads "Soniox + Anthropic": the one action whose cost has two bills.
 - **Why icons for all:** an icon is for recognition (BIR «Пиктограммы»): after a week the editor
   finds "Describe with AI" by its sparkles without reading. One action with an icon and eight
   without (the mockup of §2) was inconsistent; the rule is all or none, and the list is long enough
