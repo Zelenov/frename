@@ -191,7 +191,7 @@ impl ProductionFileTagger {
         // text file would be left for a clip that is not there, and win over the comment of the
         // clip that comes in under that name later (#520). Nothing is written, and the caller
         // is told.
-        if matches!(path.try_exists(), Ok(false)) {
+        if self.is_gone(path) {
             log::error!(
                 "ProductionFileTagger: not saving {:?}: it is no longer there",
                 path

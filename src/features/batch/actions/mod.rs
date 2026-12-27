@@ -256,6 +256,12 @@ impl Operation {
     /// Do it to the file at `path`. Blocking: runs on a worker thread. Long operations check
     /// `cancel` and stop early, leaving the file not reached.
     pub fn run(&self, path: &Path, cancel: &AtomicBool, progress: &ItemProgress) -> ItemResult {
+        // Renamed, moved or deleted outside frename since the folder was read: each action would
+        // give a reason of its own that is not true, or count it as unchanged (#785).
+        if FileTagger::is_gone(path) {
+            log::warn!("{}: {path:?} is no longer there", self.action().log_id());
+            return ItemResult::failed(fl!("rotate-reason-missing"));
+        }
         match self {
             Self::MoveComments(to) => move_comments::run(*to, path),
             Self::MoveInOut(to) => move_in_out::run(*to, path),
@@ -898,6 +904,38 @@ mod tests {
         assert_eq!(result.status, super::ItemStatus::Failed);
         assert_eq!(result.reason, Some(fl!("batch-not-saved-reason")));
         assert_eq!(result.update.map(|(p, _)| p), Some(clip));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #785: whatever the action, a clip renamed outside frename fails because it is not there.
+    #[test]
+    fn a_clip_that_is_gone_fails_with_that_reason() {
+        use frename_core::{FileTagger, FolderInfo};
+
+        let dir = frename_core::test_support::fresh_dir("batch-clip-gone");
+        let clip = dir.join("clip.mov");
+        std::fs::write(&clip, "clip").expect("clip");
+        FileTagger::parse(&clip, &FolderInfo::default());
+        std::fs::rename(&clip, dir.join("renamed.mov")).expect("renamed outside frename");
+        for operation in [
+            Operation::FixTags,
+            Operation::RespaceTags,
+            Operation::MoveComments(CommentStorage::InVideo),
+            Operation::MoveInOut(InOutStorage::Comment),
+            Operation::MarkersComment(markers_comment::Direction::CommentToMarkers),
+            Operation::ExportMarkers(export_markers::Run::default()),
+            Operation::Rotate(rotate::Turn::Right),
+            Operation::ReloadFiles,
+        ] {
+            let result = operation.run(&clip, &AtomicBool::new(false), &ItemProgress::default());
+            assert_eq!(result.status, ItemStatus::Failed, "{operation:?}");
+            assert_eq!(
+                result.reason,
+                Some(fl!("rotate-reason-missing")),
+                "{operation:?}"
+            );
+            assert!(result.update.is_none(), "{operation:?}: the row stays");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

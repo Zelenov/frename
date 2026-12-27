@@ -52,6 +52,12 @@ pub trait FileTaggerBackend: Send + Sync {
         }
     }
 
+    /// Whether the clip is not at `path` any more: another program renamed, moved or deleted it.
+    /// A file that cannot be asked about (a network drive that is away) is not gone.
+    fn is_gone(&self, path: &Path) -> bool {
+        matches!(path.try_exists(), Ok(false))
+    }
+
     /// Returns true if `path` is a sidecar file (should be hidden from the file list):
     /// a comment, a screenshot, or the folder's tag file.
     ///

@@ -2,6 +2,10 @@
 ## Fixed
 - In the list of batch actions, the badge of a paid action ("Soniox + Anthropic", "No key") no longer covers the end of its name. It now stands under the name.
 
+# 0.345
+## Fixed
+- When a clip was renamed, moved or deleted outside frename, a batch action now says "the file is no longer there". Before, "Files not done" gave a wrong reason, or the clip counted as unchanged.
+
 # 0.344
 ## Fixed
 - When a batch action cannot rename a clip, save its comment or move its in/out points, "Files not done" now says why, for example that another file already has the new name. Before, "Why" was empty.
