@@ -6,6 +6,7 @@
 //! The scratch file is not flushed to disk before the rename: these writes happen on the
 //! interface thread, and a power cut is what the recovery journal ([`crate::recovery`]) covers.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Write `contents` to `path`, replacing what is there in one step. A read-only file is refused,
@@ -30,13 +31,62 @@ pub(crate) fn refuse_read_only(path: &Path) -> std::io::Result<()> {
 /// Write `contents` to `scratch`, then rename it over `path`. A failed rename removes the scratch
 /// file, so nothing is left next to the user's footage.
 pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result<()> {
-    if let Err(e) = std::fs::write(scratch, contents) {
+    if let Err(e) = write_scratch(path, scratch, contents) {
         let _ = std::fs::remove_file(scratch);
         return Err(e);
     }
     std::fs::rename(scratch, path).inspect_err(|_| {
         let _ = std::fs::remove_file(scratch);
     })
+}
+
+/// Write `contents` to a new `scratch` file that has the permissions of the file at `path`, when
+/// there is one. They are set while the file is empty, so a private text is never readable by
+/// others. One a crash left is removed first: it may have the permissions of a read-only file.
+fn write_scratch(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(scratch);
+    let mut file = std::fs::File::create(scratch)?;
+    keep_permissions(path, &file);
+    file.write_all(contents)
+}
+
+/// Give `file` the group and the mode of the file at `path`, as an in-place write keeps them. The
+/// system may refuse either (a group the user is not in, a card without permissions); the text
+/// is saved all the same.
+#[cfg(unix)]
+fn keep_permissions(path: &Path, file: &std::fs::File) {
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
+    let (Ok(old), Ok(new)) = (std::fs::metadata(path), file.metadata()) else {
+        return;
+    };
+    // Neither is set when it is right already: some network drives refuse it even then, and on
+    // some a set mode drops the access rules the file got from its folder.
+    let group_kept = new.gid() == old.gid()
+        || fchown(file, None, Some(old.gid()))
+            .inspect_err(|e| log::debug!("{}: group not kept: {e}", path.display()))
+            .is_ok();
+    let mode = mode_to_keep(old.mode() & 0o7777, group_kept);
+    if new.mode() & 0o7777 == mode {
+        return;
+    }
+    if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+        log::debug!("{}: permissions not kept: {e}", path.display());
+    }
+}
+
+/// Windows gives a new file the access rights of its folder.
+#[cfg(not(unix))]
+fn keep_permissions(_path: &Path, _file: &std::fs::File) {}
+
+/// The mode of the new file for one of `mode`. When the group could not be kept, the group the
+/// file has instead gets only what everyone has, not the rights of the old group.
+#[cfg(unix)]
+fn mode_to_keep(mode: u32, group_kept: bool) -> u32 {
+    if group_kept {
+        mode
+    } else {
+        (mode & !0o070) | ((mode & 0o007) << 3)
+    }
 }
 
 /// `.frename-<hash of the file name>.tmp` next to the file. The length is fixed, so a file whose
@@ -161,6 +211,70 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&file, permissions).expect("unlock");
+    }
+
+    /// The new file keeps who may read and write the old one: a comment a team shares stays
+    /// writable to the team, and a private one stays private.
+    #[cfg(unix)]
+    #[test]
+    fn the_permissions_of_the_file_are_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::fresh_dir("atomic-write-mode");
+        let file = dir.join("clip.mp4.comment.txt");
+        // No umask gives a new file both of these, so a lost mode always shows.
+        for mode in [0o600, 0o666] {
+            std::fs::write(&file, "old").expect("old");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).expect("mode");
+
+            write_atomically(&file, "new").expect("write");
+
+            let kept = std::fs::metadata(&file).expect("meta").permissions().mode();
+            assert_eq!(kept & 0o777, mode, "{mode:o}");
+        }
+    }
+
+    /// The group is kept too. Only root may give a file any group, so another user skips this.
+    #[cfg(unix)]
+    #[test]
+    fn the_group_of_the_file_is_kept() {
+        use std::os::unix::fs::{chown, MetadataExt};
+        let dir = crate::test_support::fresh_dir("atomic-write-group");
+        let file = dir.join("clip.mp4.comment.txt");
+        std::fs::write(&file, "old").expect("old");
+        let other = std::fs::metadata(&file).expect("meta").gid() + 1;
+        if chown(&file, None, Some(other)).is_err() {
+            eprintln!("skipped: this user cannot change the group of a file");
+            return;
+        }
+
+        write_atomically(&file, "new").expect("write");
+
+        assert_eq!(std::fs::metadata(&file).expect("meta").gid(), other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_group_gets_only_what_everyone_has() {
+        assert_eq!(mode_to_keep(0o660, true), 0o660);
+        assert_eq!(mode_to_keep(0o660, false), 0o600);
+        assert_eq!(mode_to_keep(0o664, false), 0o644);
+        assert_eq!(mode_to_keep(0o666, false), 0o666);
+    }
+
+    /// A scratch file a crash left may be read-only, as the file it was to replace.
+    #[test]
+    fn a_read_only_scratch_file_is_written_over() {
+        let dir = crate::test_support::fresh_dir("atomic-write-stale-read-only");
+        let file = dir.join(".frename");
+        let scratch = dir.join(".frename.tmp");
+        std::fs::write(&scratch, "half").expect("stale");
+        let mut permissions = std::fs::metadata(&scratch).expect("meta").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&scratch, permissions).expect("read-only");
+
+        replace_through(&file, &scratch, b"new").expect("write");
+
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "new");
     }
 
     /// The file is replaced by a new one, not rewritten in place: an in-place write truncates the

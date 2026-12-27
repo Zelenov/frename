@@ -1,3 +1,7 @@
+# 0.347
+## Fixed
+- On macOS and Linux, saving a comment no longer changes who may read and write its `.comment.txt` file. Before, a file shared with a team could become read-only for the others, and a private one could become readable by everyone. The same goes for exported markers, saved frames and the folder's `.frename` file.
+
 # 0.346
 ## Fixed
 - In the list of batch actions, the badge of a paid action ("Soniox + Anthropic", "No key") no longer covers the end of its name. It now stands under the name.
