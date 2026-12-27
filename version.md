@@ -1,6 +1,6 @@
 # 0.347
 ## Fixed
-- When a batch action cannot write into a video that was cut short by an unfinished copy, "Files not done" now says that the file is damaged. Before, it said that the file is read-only or in use.
+- For a video that was cut short by an unfinished copy, "Files not done" now says that the file is damaged. Before, the batch actions for comments, markers and in/out points said that it is read-only or in use, or that it cannot hold markers.
 
 # 0.346
 ## Fixed

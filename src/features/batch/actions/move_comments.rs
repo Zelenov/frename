@@ -92,7 +92,7 @@ pub fn run(to: CommentStorage, path: &Path) -> ItemResult {
 pub(super) fn why_not_moved(to: CommentStorage, path: &Path) -> String {
     match to {
         CommentStorage::InVideo => {
-            super::not_in_video(path, fl!("batch-comment-not-in-video-reason"))
+            super::damaged_or(path, fl!("batch-comment-not-in-video-reason"))
         }
         CommentStorage::TextFile => fl!("batch-comment-not-written-reason"),
     }

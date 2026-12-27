@@ -168,9 +168,11 @@ fn with_merged(mut result: ItemResult, merged: usize) -> ItemResult {
 /// says what is likely; the system's own text goes to the log.
 pub(super) fn why_not_changed(error: &MarkersError, path: &Path) -> String {
     match error {
-        MarkersError::CannotHoldMarkers => fl!("batch-export-markers-cannot-hold"),
+        MarkersError::CannotHoldMarkers => {
+            super::damaged_or(path, fl!("batch-export-markers-cannot-hold"))
+        }
         MarkersError::Damaged => fl!("batch-markers-damaged"),
-        MarkersError::WriteFailed(_) => super::not_in_video(path, fl!("batch-markers-in-use")),
+        MarkersError::WriteFailed(_) => super::damaged_or(path, fl!("batch-markers-in-use")),
     }
 }
 

@@ -91,7 +91,7 @@ pub fn run(to: InOutStorage, path: &Path) -> ItemResult {
 /// Why a move into `to` did not take: it depends on the file the move writes (#511).
 pub(super) fn why_not_moved(to: InOutStorage, path: &Path) -> String {
     match to {
-        InOutStorage::InVideo => super::not_in_video(path, fl!("batch-points-not-in-video-reason")),
+        InOutStorage::InVideo => super::damaged_or(path, fl!("batch-points-not-in-video-reason")),
         InOutStorage::Comment => fl!("batch-comment-not-written-reason"),
     }
 }

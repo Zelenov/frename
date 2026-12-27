@@ -862,8 +862,8 @@ fn item_result(outcome: MoveOutcome, not_saved: String) -> ItemResult {
     }
 }
 
-/// Why nothing was written into the video at `path`: it is damaged, or else `otherwise`.
-fn not_in_video(path: &Path, otherwise: String) -> String {
+/// Why an action could not use the video at `path`: it is damaged, or else `otherwise`.
+fn damaged_or(path: &Path, otherwise: String) -> String {
     if FileTagger::is_damaged(path) {
         fl!("batch-markers-damaged")
     } else {
@@ -922,7 +922,7 @@ mod tests {
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/folder/file_example_MP4_480_1_5MG.mp4");
         let in_use = || fl!("batch-markers-in-use");
-        assert_eq!(super::not_in_video(&source, in_use()), in_use());
+        assert_eq!(super::damaged_or(&source, in_use()), in_use());
 
         let dir = frename_core::test_support::fresh_dir("batch-cut-short");
         let clip = dir.join("clip.mp4");
@@ -930,13 +930,14 @@ mod tests {
         std::fs::write(&clip, &whole[..whole.len() / 2]).expect("clip");
         let damaged = fl!("batch-markers-damaged");
         for reason in [
-            super::not_in_video(&clip, in_use()),
+            super::damaged_or(&clip, in_use()),
             move_comments::why_not_moved(CommentStorage::InVideo, &clip),
             move_in_out::why_not_moved(InOutStorage::InVideo, &clip),
             markers_comment::why_not_changed(
                 &frename_core::MarkersError::WriteFailed("bad file".into()),
                 &clip,
             ),
+            markers_comment::why_not_changed(&frename_core::MarkersError::CannotHoldMarkers, &clip),
         ] {
             assert_eq!(reason, damaged);
         }
