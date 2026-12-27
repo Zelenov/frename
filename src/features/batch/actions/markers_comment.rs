@@ -127,17 +127,16 @@ pub fn run(direction: Direction, path: &Path) -> ItemResult {
     };
     match outcome {
         Ok((outcome, merged)) => with_merged(
-            super::item_result(
-                outcome,
-                why_not_saved(frename_core::metadata_storage().comment),
-            ),
+            super::item_result(outcome, || {
+                why_not_saved(frename_core::metadata_storage().comment)
+            }),
             merged,
         ),
         // The format cannot hold markers, the file is damaged, or the write failed (it is
         // read-only or open in Premiere): the comment is left as it was.
         Err(error) => {
             log::warn!("{LOG_LABEL}: {path:?} not changed: {error}");
-            ItemResult::failed(why_not_changed(&error, path))
+            ItemResult::failed(why_not_changed(&error))
         }
     }
 }
@@ -166,13 +165,11 @@ fn with_merged(mut result: ItemResult, merged: usize) -> ItemResult {
 
 /// Why the markers of a file were not changed, in the user's language (#525). A failed write
 /// says what is likely; the system's own text goes to the log.
-pub(super) fn why_not_changed(error: &MarkersError, path: &Path) -> String {
+fn why_not_changed(error: &MarkersError) -> String {
     match error {
-        MarkersError::CannotHoldMarkers => {
-            super::damaged_or(path, fl!("batch-export-markers-cannot-hold"))
-        }
+        MarkersError::CannotHoldMarkers => fl!("batch-export-markers-cannot-hold"),
         MarkersError::Damaged => fl!("batch-markers-damaged"),
-        MarkersError::WriteFailed(_) => super::damaged_or(path, fl!("batch-markers-in-use")),
+        MarkersError::WriteFailed(_) => fl!("batch-markers-in-use"),
     }
 }
 
@@ -187,18 +184,15 @@ mod tests {
     #[test]
     fn why_not_changed_reads_from_the_translation_files() {
         assert_eq!(
-            why_not_changed(&MarkersError::CannotHoldMarkers, Path::new("clip.mov")),
+            why_not_changed(&MarkersError::CannotHoldMarkers),
             fl!("batch-export-markers-cannot-hold")
         );
         assert_eq!(
-            why_not_changed(&MarkersError::Damaged, Path::new("clip.mov")),
+            why_not_changed(&MarkersError::Damaged),
             fl!("batch-markers-damaged")
         );
         assert_eq!(
-            why_not_changed(
-                &MarkersError::WriteFailed("Access is denied.".into()),
-                Path::new("clip.mov")
-            ),
+            why_not_changed(&MarkersError::WriteFailed("Access is denied.".into())),
             fl!("batch-markers-in-use")
         );
     }
@@ -220,10 +214,9 @@ mod tests {
     #[test]
     fn a_failed_file_keeps_its_reason_next_to_the_merged_markers() {
         let refused = || {
-            super::super::item_result(
-                frename_core::MoveOutcome::Failed("clip.mov".into()),
-                fl!("batch-not-saved-reason"),
-            )
+            super::super::item_result(frename_core::MoveOutcome::Failed("clip.mov".into()), || {
+                fl!("batch-not-saved-reason")
+            })
         };
         let reason = fl!("batch-not-saved-reason");
         let result = with_merged(refused(), 1);

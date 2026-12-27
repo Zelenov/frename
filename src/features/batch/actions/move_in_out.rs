@@ -84,7 +84,7 @@ impl Options {
 pub fn run(to: InOutStorage, path: &Path) -> ItemResult {
     super::item_result(
         FileTagger::move_metadata(path, MetadataMove::InOut(to)),
-        why_not_moved(to, path),
+        || why_not_moved(to, path),
     )
 }
 

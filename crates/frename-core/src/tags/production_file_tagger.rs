@@ -575,7 +575,7 @@ mod tests {
     /// A video cut short by a copy that did not finish can be read but not written, so its
     /// comment stays in the text file.
     #[test]
-    fn a_comment_does_not_move_into_a_video_cut_short() {
+    fn nothing_is_written_into_a_video_cut_short() {
         let tagger = ProductionFileTagger;
         let whole = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../tests/folder/file_example_MP4_480_1_5MG.mp4");
@@ -591,6 +591,10 @@ mod tests {
         assert!(tagger.metadata_move_needed(&path, into_video), "not moved");
         assert_eq!(crate::comment::load_comment(&path), "Good take");
         assert_eq!(std::fs::read(&path).expect("clip").len(), whole.len() / 2);
+        assert_eq!(
+            tagger.save_markers(&path, &[Marker::new(1_000)], &HashSet::new()),
+            Err(crate::metadata::MarkersError::Damaged)
+        );
     }
 
     #[test]

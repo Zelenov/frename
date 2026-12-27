@@ -84,7 +84,7 @@ impl Options {
 pub fn run(to: CommentStorage, path: &Path) -> ItemResult {
     super::item_result(
         FileTagger::move_metadata(path, MetadataMove::Comments(to)),
-        why_not_moved(to, path),
+        || why_not_moved(to, path),
     )
 }
 

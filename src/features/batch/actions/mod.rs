@@ -845,13 +845,14 @@ pub fn spend_line(model: Model, usage: AiUsage) -> String {
 }
 
 /// The job's record of a file an action changed, failed on or left alone. `not_saved` is what
-/// the failed list says when the save did not take (#511).
-fn item_result(outcome: MoveOutcome, not_saved: String) -> ItemResult {
+/// the failed list says when the save did not take (#511); it is asked only then, as finding the
+/// reason may read the file.
+fn item_result(outcome: MoveOutcome, not_saved: impl FnOnce() -> String) -> ItemResult {
     match outcome {
         MoveOutcome::NothingToMove => ItemResult::new(ItemStatus::Skipped, None),
         MoveOutcome::Moved(new_path) => ItemResult::new(ItemStatus::Done, Some(reparsed(new_path))),
         MoveOutcome::Failed(path) => ItemResult {
-            reason: Some(not_saved),
+            reason: Some(not_saved()),
             ..ItemResult::new(ItemStatus::Failed, Some(reparsed(path)))
         },
         // Said in the failed list, as the open clip's save says it (#526, #533).
@@ -884,10 +885,9 @@ mod tests {
     #[test]
     fn a_name_too_long_fails_with_its_reason() {
         let path = std::path::PathBuf::from("clip.mov");
-        let result = super::item_result(
-            super::MoveOutcome::NameTooLong(path.clone()),
-            fl!("batch-not-saved-reason"),
-        );
+        let result = super::item_result(super::MoveOutcome::NameTooLong(path.clone()), || {
+            fl!("batch-not-saved-reason")
+        });
         assert_eq!(result.status, super::ItemStatus::Failed);
         assert_eq!(result.reason, Some(fl!("batch-name-too-long-reason")));
         assert_eq!(result.update.map(|(p, _)| p), Some(path));
@@ -906,10 +906,9 @@ mod tests {
         let mut snapshot = FileTagger::parse(&clip, &FolderInfo::default());
         snapshot.set_comment("Good take".to_string());
         FileTagger::save(&snapshot, &clip);
-        let result = super::item_result(
-            FileTagger::sync_commented_tag(&clip, "pick"),
-            fl!("batch-not-saved-reason"),
-        );
+        let result = super::item_result(FileTagger::sync_commented_tag(&clip, "pick"), || {
+            fl!("batch-not-saved-reason")
+        });
         assert_eq!(result.status, super::ItemStatus::Failed);
         assert_eq!(result.reason, Some(fl!("batch-not-saved-reason")));
         assert_eq!(result.update.map(|(p, _)| p), Some(clip));
@@ -933,11 +932,6 @@ mod tests {
             super::damaged_or(&clip, in_use()),
             move_comments::why_not_moved(CommentStorage::InVideo, &clip),
             move_in_out::why_not_moved(InOutStorage::InVideo, &clip),
-            markers_comment::why_not_changed(
-                &frename_core::MarkersError::WriteFailed("bad file".into()),
-                &clip,
-            ),
-            markers_comment::why_not_changed(&frename_core::MarkersError::CannotHoldMarkers, &clip),
         ] {
             assert_eq!(reason, damaged);
         }
@@ -946,6 +940,11 @@ mod tests {
             fl!("batch-comment-not-written-reason"),
             "the text file is what could not be written"
         );
+
+        // A file that is no video at all: its markers cannot even be read.
+        std::fs::write(&clip, [0; 4096]).expect("zeros");
+        let result = export_markers::run(&export_markers::Run::default(), &clip);
+        assert_eq!(result.reason, Some(damaged));
         let _ = std::fs::remove_dir_all(dir);
     }
 
