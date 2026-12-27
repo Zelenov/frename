@@ -1,6 +1,6 @@
 # 0.347
 ## Fixed
-- On macOS and Linux, saving a comment no longer changes who may read and write its `.comment.txt` file. Before, a file shared with a team could become read-only for the others, and a private one readable by all. The same goes for exported markers, saved frames and the folder's `.frename`.
+- On macOS and Linux, saving a comment no longer changes who may read and write its `.comment.txt` file. Before, a file shared with a team could become read-only for the others, and a private one could become readable by everyone. The same goes for exported markers, saved frames and the folder's `.frename` file.
 
 # 0.346
 ## Fixed

@@ -46,10 +46,7 @@ pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> s
 fn write_scratch(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result<()> {
     let _ = std::fs::remove_file(scratch);
     let mut file = std::fs::File::create(scratch)?;
-    #[cfg(unix)]
     keep_permissions(path, &file);
-    #[cfg(not(unix))]
-    let _ = path; // Windows gives a new file the access rights of its folder.
     file.write_all(contents)
 }
 
@@ -58,16 +55,34 @@ fn write_scratch(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Resul
 /// is saved all the same.
 #[cfg(unix)]
 fn keep_permissions(path: &Path, file: &std::fs::File) {
-    use std::os::unix::fs::{fchown, MetadataExt};
+    use std::os::unix::fs::{fchown, MetadataExt, PermissionsExt};
     let Ok(old) = std::fs::metadata(path) else {
         return;
     };
+    let mut mode = old.mode() & 0o7777;
     if let Err(e) = fchown(file, None, Some(old.gid())) {
         log::debug!("{}: group not kept: {e}", path.display());
+        mode = mode_for_another_group(mode);
     }
-    if let Err(e) = file.set_permissions(old.permissions()) {
+    // Not set again when it is right already: on some NAS drives that drops the access rules the
+    // file got from its folder.
+    if file.metadata().is_ok_and(|m| m.mode() & 0o7777 == mode) {
+        return;
+    }
+    if let Err(e) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
         log::debug!("{}: permissions not kept: {e}", path.display());
     }
+}
+
+/// Windows gives a new file the access rights of its folder.
+#[cfg(not(unix))]
+fn keep_permissions(_path: &Path, _file: &std::fs::File) {}
+
+/// `mode` for a file whose group could not be kept: the group it has now gets only what everyone
+/// has, not the rights of the old group.
+#[cfg(unix)]
+fn mode_for_another_group(mode: u32) -> u32 {
+    (mode & !0o070) | ((mode & 0o007) << 3)
 }
 
 /// `.frename-<hash of the file name>.tmp` next to the file. The length is fixed, so a file whose
@@ -212,6 +227,49 @@ mod tests {
             let kept = std::fs::metadata(&file).expect("meta").permissions().mode();
             assert_eq!(kept & 0o777, mode, "{mode:o}");
         }
+    }
+
+    /// The group is kept too. Only root may give a file any group, so another user skips this.
+    #[cfg(unix)]
+    #[test]
+    fn the_group_of_the_file_is_kept() {
+        use std::os::unix::fs::{chown, MetadataExt};
+        let dir = crate::test_support::fresh_dir("atomic-write-group");
+        let file = dir.join("clip.mp4.comment.txt");
+        std::fs::write(&file, "old").expect("old");
+        let other = std::fs::metadata(&file).expect("meta").gid() + 1;
+        if chown(&file, None, Some(other)).is_err() {
+            eprintln!("skipped: this user cannot change the group of a file");
+            return;
+        }
+
+        write_atomically(&file, "new").expect("write");
+
+        assert_eq!(std::fs::metadata(&file).expect("meta").gid(), other);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn another_group_gets_only_what_everyone_has() {
+        assert_eq!(mode_for_another_group(0o660), 0o600);
+        assert_eq!(mode_for_another_group(0o664), 0o644);
+        assert_eq!(mode_for_another_group(0o666), 0o666);
+    }
+
+    /// A scratch file a crash left may be read-only, as the file it was to replace.
+    #[test]
+    fn a_read_only_scratch_file_is_written_over() {
+        let dir = crate::test_support::fresh_dir("atomic-write-stale-read-only");
+        let file = dir.join(".frename");
+        let scratch = dir.join(".frename.tmp");
+        std::fs::write(&scratch, "half").expect("stale");
+        let mut permissions = std::fs::metadata(&scratch).expect("meta").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&scratch, permissions).expect("read-only");
+
+        replace_through(&file, &scratch, b"new").expect("write");
+
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "new");
     }
 
     /// The file is replaced by a new one, not rewritten in place: an in-place write truncates the
