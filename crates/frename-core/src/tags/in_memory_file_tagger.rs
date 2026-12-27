@@ -25,7 +25,7 @@ pub struct InMemoryFileTagger {
     seen_on_disk: Mutex<HashSet<PathBuf>>,
 }
 
-impl InMemoryFileTagger {
+impl FileTaggerBackend for InMemoryFileTagger {
     /// The file was on disk when it was read and is not any more (#520). A test may have made an
     /// in-memory rename on disk itself: then the file is at `path`.
     fn is_gone(&self, path: &Path) -> bool {
@@ -34,9 +34,7 @@ impl InMemoryFileTagger {
             && !path.exists()
             && self.seen_on_disk.lock().expect("lock").contains(&on_disk)
     }
-}
 
-impl FileTaggerBackend for InMemoryFileTagger {
     fn parse(&self, path: &Path, _folder_info: &FolderInfo) -> FileSnapshot {
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if self.is_gone(path) {

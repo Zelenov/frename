@@ -260,6 +260,11 @@ impl FileTagger {
         backend().writes_files()
     }
 
+    /// Whether the clip is not at `path` any more; see [`FileTaggerBackend::is_gone`].
+    pub fn is_gone(path: &Path) -> bool {
+        backend().is_gone(path)
+    }
+
     /// Where the file at `path` is on disk; see [`FileTaggerBackend::disk_path`].
     pub fn disk_path(path: &Path) -> PathBuf {
         backend().disk_path(path)
