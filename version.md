@@ -1,4 +1,4 @@
-# 0.352
+# 0.351
 ## Fixed
 - Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` (a recording option in OBS and other recorders) unreadable for other programs when it has a timecode track or a copyright in its metadata.
 
