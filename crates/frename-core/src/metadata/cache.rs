@@ -17,7 +17,7 @@ pub fn modified_ms(time: SystemTime) -> u64 {
 
 /// The file list line for the file at `path`: its size and time now, and the XMP it holds.
 /// `None` when the file cannot be read, cannot hold XMP, or is a cloud placeholder: those are
-/// not cached, so they are read again once they can be.
+/// not read here (a placeholder may keep the line it had, see [`kept_line`]).
 fn line_for(path: &Path) -> Option<(CachedFile, xmp::XmpFields)> {
     let fields = xmp::probe(path)?;
     let metadata = std::fs::metadata(path).ok()?;
@@ -34,8 +34,8 @@ fn line_for(path: &Path) -> Option<(CachedFile, xmp::XmpFields)> {
 }
 
 /// The file list line for the online-only file at `path`, which cannot be read without
-/// downloading it: the line it had as `old_name`, while that still matches the file. frename did
-/// not write into the video, so what the line says is still true (#806).
+/// downloading it: the line it had as `old_name`, while that still matches the file (#806). A write
+/// into the video drops the line first ([`forget_online_only`]), so what it says is still true.
 fn kept_line(path: &Path, old_name: &str) -> Option<CachedFile> {
     if !xmp::is_cloud_placeholder(path) {
         return None;
@@ -50,10 +50,30 @@ fn kept_line(path: &Path, old_name: &str) -> Option<CachedFile> {
         .map(|line| CachedFile { name, ..line })
 }
 
+/// Drop the line of the online-only file at `path`, whose XMP is about to change. The write keeps
+/// the file's time, and often its size, so the old line would still match it.
+pub(super) fn forget_online_only(path: &Path) {
+    if !xmp::is_cloud_placeholder(path) {
+        return;
+    }
+    if let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
+        FolderTagStore::update_file_cache(folder, &[name.to_string()], Vec::new());
+    }
+}
+
 /// What the file list knows about the file at `path`, when it is online-only and its line still
 /// matches it.
-pub(super) fn line_of_online_only(path: &Path) -> Option<CachedFile> {
+pub(crate) fn line_of_online_only(path: &Path) -> Option<CachedFile> {
     kept_line(path, path.file_name()?.to_str()?)
+}
+
+/// The line for the file at `path`, listed as `old_name` so far: read from the file, or for an
+/// online-only one the line it had.
+fn new_line(path: &Path, old_name: &str) -> Option<CachedFile> {
+    match line_for(path) {
+        Some((line, _)) => Some(line),
+        None => kept_line(path, old_name),
+    }
 }
 
 /// After a save turned `old` into `new`: re-read `new`'s XMP and put its line in the file
@@ -68,9 +88,7 @@ pub(crate) fn refresh_after_save(old: &Path, new: &Path) {
     }
     let Some(folder) = new.parent() else { return };
     let old_name = old.file_name().and_then(|n| n.to_str());
-    let line = line_for(new)
-        .map(|(line, _)| line)
-        .or_else(|| kept_line(new, old_name?));
+    let line = new_line(new, old_name.unwrap_or_default());
     let remove: Vec<String> = old_name.map(str::to_string).into_iter().collect();
     FolderTagStore::update_file_cache(folder, &remove, line.into_iter().collect());
 }
@@ -85,9 +103,7 @@ pub(crate) fn reload_line(path: &Path) -> bool {
     let old = FolderTagStore::read_file_cache(folder)
         .into_iter()
         .find(|line| line.name == name);
-    let new = line_for(path)
-        .map(|(line, _)| line)
-        .or_else(|| line_of_online_only(path));
+    let new = new_line(path, name);
     if old == new {
         return false;
     }
@@ -145,7 +161,6 @@ pub(crate) fn resolve_batch(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CommentStorage, InOutStorage};
     use super::*;
 
     /// #800: the line an older frename wrote for a clip that now counts as unable to hold a
@@ -194,17 +209,6 @@ mod tests {
         (clip, line)
     }
 
-    /// The clip as a save reads it back.
-    fn read_back(clip: &Path) -> FileSnapshot {
-        let mut snapshot = FileSnapshot::parse("clip.mov");
-        let in_video = MetadataStorage {
-            comment: CommentStorage::InVideo,
-            in_out: InOutStorage::InVideo,
-        };
-        super::super::load(clip, false, &mut snapshot, in_video, XmpSource::Read);
-        snapshot
-    }
-
     /// #806: a save of an online-only clip keeps what the list knows about it, under its new
     /// name after a rename.
     #[test]
@@ -214,7 +218,10 @@ mod tests {
         xmp::make_online_only_on_this_thread(&clip);
 
         refresh_after_save(&clip, &clip);
-        assert_eq!(FolderTagStore::read_file_cache(folder), [line.clone()]);
+        assert_eq!(
+            FolderTagStore::read_file_cache(folder),
+            std::slice::from_ref(&line)
+        );
 
         let renamed = folder.join("beach.clip.mov");
         std::fs::rename(&clip, &renamed).expect("rename");
@@ -225,12 +232,6 @@ mod tests {
             FolderTagStore::read_file_cache(folder),
             [CachedFile { name, ..line }]
         );
-
-        // The row in the list is read again after a save, and shows the same.
-        let snapshot = read_back(&renamed);
-        assert_eq!(snapshot.marker_count(), 2);
-        assert_eq!(snapshot.comment(), "In the video");
-        assert_eq!(snapshot.segment().start, Some(1.0));
     }
 
     /// The online-only clip was changed elsewhere: the line is about the clip as it was.
@@ -244,6 +245,28 @@ mod tests {
 
         refresh_after_save(&clip, &clip);
 
+        assert!(FolderTagStore::read_file_cache(folder).is_empty());
+    }
+
+    /// A write into the video that leaves its size and time as they were: the line does not
+    /// survive it, or the old comment would come back.
+    #[test]
+    fn a_write_into_an_online_only_clip_drops_its_line() {
+        let (clip, line) = listed_clip("cache-online-only-written");
+        let folder = clip.parent().expect("dir");
+        // The first write makes the room for the XMP that the second one then fits into.
+        xmp::write(&clip, Some("old"), None).expect("first write");
+        let size = std::fs::metadata(&clip).expect("metadata").len();
+        FolderTagStore::update_file_cache(folder, &[], vec![CachedFile { size, ..line }]);
+        xmp::make_online_only_on_this_thread(&clip);
+
+        xmp::write(&clip, Some("old"), None).expect("nothing to write");
+        refresh_after_save(&clip, &clip);
+        assert_eq!(FolderTagStore::read_file_cache(folder).len(), 1);
+
+        xmp::write(&clip, Some("new"), None).expect("second write");
+        assert_eq!(std::fs::metadata(&clip).expect("metadata").len(), size);
+        refresh_after_save(&clip, &clip);
         assert!(FolderTagStore::read_file_cache(folder).is_empty());
     }
 }

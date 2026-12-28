@@ -1,6 +1,6 @@
 # 0.353
 ## Fixed
-- On Windows, a clip that is online-only in Dropbox or OneDrive keeps its marker count, comment and in/out points in the list when you tag it or change its comment. Before, they were gone from the list until the clip was downloaded.
+- On Windows, a clip that is online-only in Dropbox or OneDrive keeps its marker count in the list when you tag it, and "Reset cache and reload" no longer empties its comment and in/out points there. Before, they were gone until the clip was downloaded.
 
 # 0.351
 ## Fixed

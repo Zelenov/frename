@@ -15,6 +15,8 @@ mod markers_xmp;
 pub(crate) use markers_xmp::normalize_guid;
 pub(crate) mod rotation;
 mod xmp;
+#[cfg(test)]
+pub(crate) use xmp::make_online_only_on_this_thread;
 
 use std::borrow::Cow;
 use std::collections::HashSet;
@@ -23,7 +25,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::RwLock;
 
 use crate::markers::Marker;
-use crate::tags::{CachedFile, FileSnapshot};
+use crate::tags::FileSnapshot;
 
 pub(crate) use conversion::{clear_moved_xmp, Inspection};
 pub use conversion::{MetadataMove, MoveOutcome};
@@ -349,12 +351,15 @@ pub(crate) fn load(
     let comment_from_xmp = storage.comment == CommentStorage::InVideo && !text_has_comment;
     // Read whatever the storage: the marker count always comes from the video.
     let fields = match source {
-        // An online-only file is not opened: the file list knows what it holds.
-        XmpSource::Read => match cache::line_of_online_only(path) {
-            Some(line) => listed_fields(&line),
-            None => xmp::read(path),
+        XmpSource::Read => xmp::read(path),
+        XmpSource::Cached(cached) => xmp::XmpFields {
+            comment: cached.comment.trim().to_string(),
+            segment: Segment {
+                start: cached.start,
+                end: cached.end,
+            },
+            markers: cached.markers.unwrap_or_default(),
         },
-        XmpSource::Cached(line) => listed_fields(line),
         XmpSource::Deferred => {
             snapshot.set_comment_loading(true);
             return;
@@ -371,18 +376,6 @@ pub(crate) fn load(
     }
     if storage.in_out == InOutStorage::InVideo && !comment_has_in_out {
         snapshot.set_segment(fields.segment);
-    }
-}
-
-/// The XMP fields a line of the file list holds.
-fn listed_fields(line: &CachedFile) -> xmp::XmpFields {
-    xmp::XmpFields {
-        comment: line.comment.trim().to_string(),
-        segment: Segment {
-            start: line.start,
-            end: line.end,
-        },
-        markers: line.markers.unwrap_or_default(),
     }
 }
 
@@ -555,7 +548,7 @@ pub(crate) enum XmpSource<'a> {
     /// Open the file and read it.
     Read,
     /// The tag file's line for it, which still matches the file.
-    Cached(&'a CachedFile),
+    Cached(&'a crate::tags::CachedFile),
     /// Not now: mark the snapshot [`FileSnapshot::comment_loading`].
     Deferred,
 }

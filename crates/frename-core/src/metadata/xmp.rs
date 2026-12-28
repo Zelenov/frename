@@ -238,6 +238,7 @@ impl Update {
             return Err(XmpWriteError::Unsupported);
         }
         let times = FileTimes::read(path)?;
+        super::cache::forget_online_only(path);
         if self.own_box {
             self.file.close();
             // The box has its own padding; 0 would mean the toolkit's default.
@@ -466,7 +467,7 @@ thread_local! {
 
 /// Tests: on this thread, the file at `path` is a cloud-sync placeholder.
 #[cfg(test)]
-pub(super) fn make_online_only_on_this_thread(path: &Path) {
+pub(crate) fn make_online_only_on_this_thread(path: &Path) {
     ONLINE_ONLY.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
 }
 
