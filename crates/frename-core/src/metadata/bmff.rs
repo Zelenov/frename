@@ -80,18 +80,21 @@ pub(super) fn is_cut_short(path: &Path) -> bool {
 /// The toolkit keeps the XMP of a QuickTime file in the header, and moves the larger header to
 /// the end of the file. In a fragmented file (OBS records them) the header must come before the
 /// first fragment (`moof`): behind it, other programs cannot open the video any more (#795).
-/// What follows the first fragment does not matter, nor does the file's name.
+///
+/// XMP another program has put into such a header is not read either: frename could not change it.
+/// The answer is known at the first fragment, so the thousands after it are not read, and a file
+/// cut short later counts too. The file's name does not matter.
 pub(super) fn header_must_stay(path: &Path) -> bool {
     let before_a_fragment = || -> io::Result<bool> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
-        // Without a `ftyp` box the file is an old QuickTime movie.
-        let (mut pos, mut header, mut quicktime) = (0, false, true);
+        let (mut pos, mut header) = (0, false);
         while let Some(b) = read_header(&mut file, pos, len)? {
             match &b.kind {
-                b"ftyp" => quicktime = has_quicktime_brand(&mut file, &b)?,
+                // Without this box in front, the toolkit takes the file for an old QuickTime movie.
+                b"ftyp" if pos == 0 && !has_quicktime_brand(&mut file, &b)? => return Ok(false),
                 b"moov" => header = true,
-                b"moof" => return Ok(header && quicktime),
+                b"moof" => return Ok(header),
                 _ if pos == 0 && !FIRST_BOXES.contains(&&b.kind) => return Ok(false),
                 _ => {}
             }
@@ -297,6 +300,7 @@ mod tests {
         let mp4 = &boxed(b"ftyp", b"isom\0\0\0\0isommp41")[..];
         let (header, fragment) = (&boxed(b"moov", &[0; 8])[..], &boxed(b"moof", &[0; 8])[..]);
         let data = &boxed(b"mdat", &[0; 8])[..];
+        let other = &boxed(b"RIFF", &[0; 8])[..];
         for (name, boxes, must_stay) in [
             ("fragmented", vec![quicktime, header, fragment, data], true),
             ("data first", vec![quicktime, header, data, fragment], true),

@@ -331,6 +331,7 @@ Some formats, such as mkv, cannot hold comments, in/out points or markers inside
 frename keeps the comment, with the in/out line, in `.comment.txt` whatever Settings say, and the pin
 button is off. mp4 and mov hold everything, except a fragmented mov (a recording option in OBS):
 writing into one would make the video unreadable for other programs, so frename treats it like mkv.
+To have markers in Premiere, record as mp4 or as a normal mov.
 
 `.comment.txt` files and subtitles are renamed together with their video.
 
@@ -617,9 +618,9 @@ after the last option, and `Space` on a list goes forward and wraps; it does not
   folder, so both travel with the footage.
 - Markers, in and out points and comments are saved inside mp4 and mov files. A described clip
   also has its description in a `.describe.json` file of the same name next to it. Settings can
-  keep comments in a `.comment.txt` file next to the video instead. Formats such as mkv cannot hold
-  them, so for those frename keeps the comment and the in and out points in the text file, and
-  markers are not available.
+  keep comments in a `.comment.txt` file next to the video instead. Formats such as mkv, and a
+  fragmented mov, cannot hold them, so for those frename keeps the comment and the in and out points
+  in the text file, and markers are not available.
 - frename sends your footage nowhere unless you ask. Describe with AI sends frames and
   subtitles to Anthropic, OpenAI or Google, depending on the model you chose, and Generate
   subtitles sends the audio to Soniox, both with your own API key. Your notes for the AI go with
