@@ -25,7 +25,8 @@ const DEFAULT_LANGUAGE: &str = "x-default";
 /// Why XMP could not be written into the file.
 #[derive(Debug)]
 pub(super) enum XmpWriteError {
-    /// The format has no smart XMP handler (e.g. `.txt`, `.zip`): XMP cannot go in this file.
+    /// XMP cannot go in this file: the format has no smart XMP handler (e.g. `.txt`, `.zip`), or
+    /// the write would harm the video (see [`super::bmff::header_must_stay`]).
     Unsupported,
     Toolkit(XmpError),
     Io(std::io::Error),
@@ -78,10 +79,23 @@ pub(super) fn probe(path: &Path) -> Option<XmpFields> {
     }
     // MOV/MP4: read the packet straight from its box, which a folder scan needs to be fast.
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
-        let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
-        return Some(meta.map(|meta| fields_of(&meta)).unwrap_or_default());
+        return from_packet(path, packet, fields_of);
     }
     probe_with_toolkit(path)
+}
+
+/// What `read` finds in the XMP packet of the MOV/MP4 at `path`, or nothing when it has none.
+/// `None` when it has none and cannot get one.
+fn from_packet<T: Default>(
+    path: &Path,
+    packet: Option<String>,
+    read: impl FnOnce(&XmpMeta) -> T,
+) -> Option<T> {
+    if packet.is_none() && super::bmff::header_must_stay(path) {
+        return None;
+    }
+    let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
+    Some(meta.map(|meta| read(&meta)).unwrap_or_default())
 }
 
 /// [`probe`] through the XMP Toolkit's file handlers, for every format they know.
@@ -114,6 +128,7 @@ pub(super) fn write(
     comment: Option<&str>,
     segment: Option<Segment>,
 ) -> Result<bool, XmpWriteError> {
+    let header_must_stay = super::bmff::header_must_stay(path);
     let mut file = open(path, OpenFileOptions::default().for_update())?;
     let mut meta = match file.xmp() {
         Some(meta) => meta,
@@ -142,7 +157,7 @@ pub(super) fn write(
     if let Some(range) = range {
         set_in_out_range(&mut meta, range)?;
     }
-    if !file.can_put_xmp(&meta) {
+    if header_must_stay || !file.can_put_xmp(&meta) {
         file.close();
         return Err(XmpWriteError::Unsupported);
     }
@@ -168,8 +183,7 @@ pub(super) fn read_markers(path: &Path) -> Option<Vec<Marker>> {
         return None;
     }
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
-        let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
-        return Some(meta.map(|meta| markers_of(&meta)).unwrap_or_default());
+        return from_packet(path, packet, markers_of);
     }
     let mut file = open(path, OpenFileOptions::default().for_read()).ok()?;
     let markers = file.xmp().map(|meta| markers_of(&meta)).unwrap_or_default();
@@ -196,6 +210,7 @@ pub(super) fn write_markers(
     markers: &[Marker],
     known: &HashSet<String>,
 ) -> Result<(), XmpWriteError> {
+    let header_must_stay = super::bmff::header_must_stay(path);
     let mut file = open(path, OpenFileOptions::default().for_update())?;
     let mut meta = match file.xmp() {
         Some(meta) => meta,
@@ -205,7 +220,7 @@ pub(super) fn write_markers(
         file.close();
         return Ok(());
     }
-    if !file.can_put_xmp(&meta) {
+    if header_must_stay || !file.can_put_xmp(&meta) {
         file.close();
         return Err(XmpWriteError::Unsupported);
     }
@@ -613,6 +628,28 @@ mod tests {
         assert_eq!(fast, probe_with_toolkit(&file).expect("fields"));
         assert_eq!(fast.comment, "Козёл 🐐");
         assert_eq!(fast.segment, segment(Some(0.05), Some(0.15)));
+    }
+
+    /// #795: the toolkit would move the header of a fragmented QuickTime file behind its
+    /// fragments, where other programs do not find it. Nothing is written into such a file.
+    #[test]
+    fn nothing_is_written_into_a_fragmented_quicktime_file() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
+        let file = crate::test_support::fresh_dir("xmp-fragmented").join("clip.mov");
+        std::fs::copy(&fixture, &file).expect("copy fixture");
+        let points = segment(Some(0.1), Some(0.2));
+
+        for (comment, points) in [(Some("Good take"), None), (None, Some(points))] {
+            let result = write(&file, comment, points);
+            assert!(matches!(result, Err(XmpWriteError::Unsupported)));
+        }
+        let result = write_markers(&file, &[Marker::new(100)], &HashSet::new());
+        assert!(matches!(result, Err(XmpWriteError::Unsupported)));
+
+        let unchanged = std::fs::read(&file).expect("clip") == std::fs::read(&fixture).expect("it");
+        assert!(unchanged, "the video was written to");
+        assert_eq!(probe(&file), None);
+        assert_eq!(read_markers(&file), None);
     }
 
     #[test]

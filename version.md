@@ -1,3 +1,7 @@
+# 0.350
+## Fixed
+- A comment, a marker or an in/out point no longer damages a fragmented `.mov`, such as OBS can record. Before, other programs could not open the video after frename saved into it. frename now keeps the comment and the in/out points of such a clip in its `.comment.txt` file, and markers are not available for it, as with mkv.
+
 # 0.348
 ## Fixed
 - For a video that was cut short by an unfinished copy, "Files not done" now says that the file is damaged. Before, the batch actions for comments, markers and in/out points said that it is read-only or in use, or that it cannot hold markers.

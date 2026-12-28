@@ -673,6 +673,29 @@ mod tests {
         snapshot
     }
 
+    /// #795: a fragmented QuickTime file keeps its comment and in/out points next to it, as a
+    /// format that cannot hold XMP does.
+    #[test]
+    fn a_fragmented_quicktime_file_keeps_its_comment_in_the_text_file() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
+        let file = crate::test_support::fresh_dir("metadata-fragmented").join("clip.mov");
+        std::fs::copy(fixture, &file).expect("copy fixture");
+        let edited = snapshot("Good take", Some(0.1), Some(0.2));
+
+        let saved = save_to_xmp(&file, &edited, XMP_BOTH);
+        assert_eq!(saved, SavedToXmp::default());
+        let text = stored_comment(&edited, saved.in_out);
+        assert!(save_comment_text_file(&file, &text, saved.comment));
+
+        let read = loaded(&file, true, XMP_BOTH);
+        assert_eq!(read.comment(), "Good take");
+        assert_eq!(read.segment(), edited.segment());
+        assert_eq!(
+            save_markers(&file, &[Marker::new(100)], &HashSet::new()),
+            Err(MarkersError::CannotHoldMarkers)
+        );
+    }
+
     #[test]
     fn storage_names_round_trip() {
         for storage in [CommentStorage::InVideo, CommentStorage::TextFile] {
