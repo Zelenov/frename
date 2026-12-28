@@ -224,11 +224,11 @@ impl FileSnapshot {
         self.set_segment(other.segment());
         self.unread = other.unread;
     }
-    /// Whether the editor entered a comment or in/out points where the file's own could not be
-    /// read.
+    /// Whether a save has to write a comment or in/out points while the file's own could not be
+    /// read. Points count over an unread comment too: it may hold an old `In/Out:` line.
     pub(crate) fn entered_over_unread(&self) -> bool {
         (self.unread.comment && !self.comment_unknown())
-            || (self.unread.points && !self.points_unknown())
+            || (!self.unread.is_nothing() && !self.segment().is_empty())
     }
     /// Whether the comment is empty only because it could not be read.
     pub fn comment_unknown(&self) -> bool {

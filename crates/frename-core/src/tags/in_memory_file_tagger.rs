@@ -51,12 +51,12 @@ impl FileTaggerBackend for InMemoryFileTagger {
         FileSnapshot::parse(name)
     }
 
-    fn with_unread(&self, path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+    fn completed_from_video(&self, path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
         if !snapshot.entered_over_unread() {
             return None;
         }
         let held = self.storage.lock().expect("lock").get(path).cloned()?;
-        Some(crate::metadata::joined(
+        Some(crate::metadata::complete_with(
             snapshot,
             held.comment(),
             held.segment(),
@@ -64,6 +64,9 @@ impl FileTaggerBackend for InMemoryFileTagger {
     }
 
     fn save(&self, snapshot: &FileSnapshot, path: &Path) -> PathBuf {
+        // As production does.
+        let full = self.completed_from_video(path, snapshot);
+        let snapshot = full.as_ref().unwrap_or(snapshot);
         let new_file_name = snapshot.file_name_to_save();
         let new_path = path
             .parent()

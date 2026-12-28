@@ -2585,7 +2585,7 @@ impl FolderWorkspace {
         if open != id {
             return;
         }
-        if let Some(full) = frename_core::FileTagger::with_unread(path, &edits) {
+        if let Some(full) = frename_core::FileTagger::completed_from_video(path, &edits) {
             self.file_workspace.reinitialize_tags_from_snapshot(full);
             self.file_workspace.sync_comment_editor();
         }
@@ -2645,7 +2645,10 @@ impl FolderWorkspace {
         // and in the clip while it is open: from now on its comment and points are known, for
         // the checks below, the undo and the next save (#811).
         self.read_what_was_unread(id, &current_path);
-        if let Some(full) = frename_core::FileTagger::with_unread(&current_path, &snapshot) {
+        let completed =
+            |edits| frename_core::FileTagger::completed_from_video(&current_path, edits);
+        let saved_state = completed(&saved_state).unwrap_or_else(|| saved_state.clone());
+        if let Some(full) = completed(&snapshot) {
             snapshot = full;
         }
         let path_before = current_path.clone();
@@ -5510,6 +5513,7 @@ mod tests {
             .and_then(|dir| dir.file_by_id(id))
             .expect("row");
         assert_eq!(row.comment(), "In the video\n\nTyped");
+        assert!(!workspace.open_file_unsaved(id));
     }
 
     /// #811: with markers kept in the comment, a clip whose comment could not be read shows none.

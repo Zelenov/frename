@@ -1,6 +1,6 @@
 # 0.354
 ## Fixed
-- On Windows, tagging a clip that is online-only in Dropbox or OneDrive no longer deletes the comment and in/out points inside the video. This happened to clips frename had not read before, also in batch actions that rename clips. A comment you type on such a clip is now added below the one in the video.
+- On Windows, tagging or batch renaming a clip that is online-only in Dropbox or OneDrive, and that frename had not read before, no longer deletes the comment and in/out points inside the video. A comment you type on such a clip is added below the one in the video.
 
 # 0.353
 ## Fixed

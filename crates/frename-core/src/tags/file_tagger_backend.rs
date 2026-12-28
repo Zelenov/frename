@@ -91,8 +91,8 @@ pub trait FileTaggerBackend: Send + Sync {
         false
     }
 
-    /// See [`super::FileTagger::with_unread`]. Backends that read every file have nothing to add.
-    fn with_unread(&self, _path: &Path, _snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+    /// See [`super::FileTagger::completed_from_video`]. The default is for backends without unread files.
+    fn completed_from_video(&self, _path: &Path, _snapshot: &FileSnapshot) -> Option<FileSnapshot> {
         None
     }
 

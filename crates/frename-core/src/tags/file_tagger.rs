@@ -303,8 +303,8 @@ impl FileTagger {
     /// when it was parsed ([`FileSnapshot::unread`]), when the editor entered some meanwhile and a
     /// save has to write them. This downloads an online-only file. `None` when the snapshot stays
     /// as it is.
-    pub fn with_unread(path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
-        backend().with_unread(path, snapshot)
+    pub fn completed_from_video(path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        backend().completed_from_video(path, snapshot)
     }
 
     /// Move the file's comment or in/out points as `what` says, leaving the rest where it is.

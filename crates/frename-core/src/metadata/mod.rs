@@ -369,11 +369,14 @@ pub(crate) fn load(
         }
     };
     let not_read = online_only && fields == xmp::XmpFields::default();
+    let comment_in_video = storage.comment == CommentStorage::InVideo;
     snapshot.set_unread(Unread {
-        comment: not_read && comment_from_xmp,
+        // Also when a text file has a comment: it may be one typed while the video could not be
+        // opened, and the save that moves it into the video must not replace the comment there.
+        comment: not_read && comment_in_video,
         points: not_read
             && !comment_has_in_out
-            && (comment_from_xmp || storage.in_out == InOutStorage::InVideo),
+            && (comment_in_video || storage.in_out == InOutStorage::InVideo),
     });
     snapshot.set_marker_count(fields.markers);
     if comment_from_xmp {
@@ -580,19 +583,32 @@ pub(crate) struct SavedToXmp {
 /// comment or in/out points meanwhile: the save opens the video for them, so its own values are
 /// read now. `None` when nothing was entered (the save then leaves the video's values alone), or
 /// when the video still cannot be read.
-pub(crate) fn with_unread(path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+pub(crate) fn completed_from_video(
+    path: &Path,
+    snapshot: &FileSnapshot,
+    storage: MetadataStorage,
+) -> Option<FileSnapshot> {
     if !snapshot.entered_over_unread() {
         return None;
     }
     let held = xmp::probe_opening(path)?;
     let (comment, line) = in_out_line::split_in_out_line(&held.comment);
-    let points = if line.is_empty() { held.segment } else { line };
-    Some(joined(snapshot, &comment, points))
+    // As in [`load`]: the line wins, and the marker only counts when points are kept there.
+    let points = if line.is_empty() && storage.in_out == InOutStorage::InVideo {
+        held.segment
+    } else {
+        line
+    };
+    Some(complete_with(snapshot, &comment, points))
 }
 
 /// `snapshot`, whose unread values are `comment` and `points`: a comment entered meanwhile goes
 /// below `comment`, points entered meanwhile win.
-pub(crate) fn joined(snapshot: &FileSnapshot, comment: &str, points: Segment) -> FileSnapshot {
+pub(crate) fn complete_with(
+    snapshot: &FileSnapshot,
+    comment: &str,
+    points: Segment,
+) -> FileSnapshot {
     let mut full = snapshot.clone();
     full.set_unread(Unread::default());
     if snapshot.unread().comment {
@@ -604,8 +620,8 @@ pub(crate) fn joined(snapshot: &FileSnapshot, comment: &str, points: Segment) ->
     full
 }
 
-/// The editor's text in `held`, then the one in `entered` unless `held` ends with it already (an
-/// earlier save put it there), then the AI block of `entered`, or else the one of `held`.
+/// The editor's text in `held`, then the one in `entered` unless one of them has the other already
+/// (an earlier save put it there, or `entered` is a longer version of `held`), then the AI block of `entered`, or else the one of `held`.
 fn joined_comments(held: &str, entered: &str) -> String {
     use crate::ai::block::{ai_block, replace_block};
     let editors_text = |comment: &str| match ai_block(comment) {
@@ -613,7 +629,9 @@ fn joined_comments(held: &str, entered: &str) -> String {
         None => comment.trim().to_string(),
     };
     let (mut text, new) = (editors_text(held), editors_text(entered));
-    if text != new && !text.ends_with(&format!("\n\n{new}")) {
+    if new.starts_with(&text) {
+        text = new;
+    } else if !text.ends_with(&format!("\n\n{new}")) {
         text = format!("{text}\n\n{new}").trim().to_string();
     }
     match ai_block(entered).or_else(|| ai_block(held)) {
@@ -636,7 +654,7 @@ pub(crate) fn save_to_xmp(
     if snapshot.comment_loading() {
         return SavedToXmp::default();
     }
-    // Still unread after [`with_unread`]: the video keeps its comment, and what the editor typed
+    // Still unread after [`completed_from_video`]: the video keeps its comment, and what the editor typed
     // goes to the text file.
     let comment_to_xmp = storage.comment == CommentStorage::InVideo && !snapshot.unread().comment;
     let in_out_to_xmp = storage.in_out == InOutStorage::InVideo;

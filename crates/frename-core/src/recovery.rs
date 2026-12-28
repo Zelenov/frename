@@ -677,7 +677,7 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
         }
     }
     // The clip's own comment, when it could not be read before the crash (#811).
-    if let Some(full) = FileTagger::with_unread(path, &snapshot) {
+    if let Some(full) = FileTagger::completed_from_video(path, &snapshot) {
         snapshot = full;
     }
     let wanted = snapshot.clone();
