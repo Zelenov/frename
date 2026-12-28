@@ -651,7 +651,10 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
                 crate::MarkerStorage::Comment => {
                     let comment = crate::markers_into_comment(snapshot.comment(), &markers);
                     snapshot.set_comment(comment);
-                    clear_from_video = held.iter().filter_map(|m| m.guid.clone()).collect();
+                    // Markers that could not be read were never shown: they stay (#813).
+                    if !snapshot.unread().markers {
+                        clear_from_video = held.iter().filter_map(|m| m.guid.clone()).collect();
+                    }
                     markers_in_comment = markers;
                 }
                 crate::MarkerStorage::InVideo => {
@@ -1077,6 +1080,55 @@ mod tests {
         assert_eq!(back.comment, "Newer");
         remove_in(&journal, &path);
         assert!(!entry_file(&journal, &path).exists());
+    }
+
+    /// #813: edits made on a clip whose comment could not be read, applied after a crash: its
+    /// comment and the markers in its video stay, and the typed text is told as applied.
+    #[test]
+    fn edits_of_an_unread_clip_leave_its_comment_and_markers() {
+        use crate::metadata::{CommentStorage, InOutStorage, MetadataStorage};
+        let _storage = crate::use_storage_on_this_thread(
+            MetadataStorage {
+                comment: CommentStorage::InVideo,
+                in_out: InOutStorage::InVideo,
+            },
+            crate::MarkerStorage::Comment,
+        );
+        let dir = temp_dir("unread");
+        for (name, added) in [
+            ("none.mp4", Vec::new()),
+            ("one.mp4", vec![Marker::new(5_000)]),
+        ] {
+            let path = dir.join(name);
+            std::fs::write(&path, b"video").expect("clip");
+            let read = || FileTagger::parse(&path, &crate::FolderInfo::default());
+            let mut held = read();
+            held.set_comment("Note".to_string());
+            FileTagger::save(&held, &path);
+            let in_video = [Marker::new(100)];
+            FileTagger::save_markers(&path, &in_video, &Default::default()).expect("marker");
+            let mut edits = FileSnapshot::parse(name);
+            edits.set_unread(Unread {
+                comment: true,
+                points: true,
+                markers: true,
+            });
+            let lines = crate::markers_into_comment("Typed", &added);
+            edits.set_markers(Some(added));
+            edits.set_comment("Typed".to_string());
+            let journal = dir.join(format!("{name}-recovery"));
+            write_in(&journal, &Entry::new(&path, &edits).expect("entry")).expect("write");
+
+            let reports = restore_all_in(&journal);
+
+            assert!(
+                matches!(reports.as_slice(), [Restored::Applied { .. }]),
+                "{reports:?}"
+            );
+            assert_eq!(read().comment(), format!("Note\n\n{lines}"));
+            let after = FileTagger::load_markers(&path).expect("markers");
+            assert_eq!(after.len(), 1, "{name}: the video's own stays");
+        }
     }
 
     #[test]

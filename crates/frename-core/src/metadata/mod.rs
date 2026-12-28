@@ -377,6 +377,8 @@ pub(crate) fn load(
         points: not_read
             && !comment_has_in_out
             && (comment_in_video || storage.in_out == InOutStorage::InVideo),
+        // Read when the clip is opened.
+        markers: false,
     });
     snapshot.set_marker_count(fields.markers);
     if comment_from_xmp {
@@ -610,7 +612,11 @@ pub(crate) fn complete_with(
     points: Segment,
 ) -> FileSnapshot {
     let mut full = snapshot.clone();
-    full.set_unread(Unread::default());
+    full.set_unread(Unread {
+        comment: false,
+        points: false,
+        ..snapshot.unread()
+    });
     if snapshot.unread().comment {
         full.set_comment(joined_comments(comment, snapshot.comment()));
     }
@@ -621,7 +627,8 @@ pub(crate) fn complete_with(
 }
 
 /// The editor's text in `held`, then the one in `entered` unless one of them has the other already
-/// (an earlier save put it there, or `entered` is a longer version of `held`), then the AI block of `entered`, or else the one of `held`.
+/// (an earlier save put it there, or `entered` is `held` with more below it), then the AI block of
+/// `entered`, or else the one of `held`.
 fn joined_comments(held: &str, entered: &str) -> String {
     use crate::ai::block::{ai_block, replace_block};
     let editors_text = |comment: &str| match ai_block(comment) {
@@ -629,7 +636,8 @@ fn joined_comments(held: &str, entered: &str) -> String {
         None => comment.trim().to_string(),
     };
     let (mut text, new) = (editors_text(held), editors_text(entered));
-    if new.starts_with(&text) {
+    // Whole lines only: "Take 12" does not have "Take 1" already (#813).
+    if text.is_empty() || new == text || new.starts_with(&format!("{text}\n")) {
         text = new;
     } else if !text.ends_with(&format!("\n\n{new}")) {
         text = format!("{text}\n\n{new}").trim().to_string();
@@ -720,6 +728,28 @@ mod tests {
     use super::*;
     use crate::comment::comment_path;
     use std::path::PathBuf;
+
+    /// What an editor types on a clip whose own comment was not read never makes that one go.
+    #[test]
+    fn a_typed_comment_goes_below_the_one_in_the_video() {
+        for (held, entered, joined) in [
+            ("Note", "Typed", "Note\n\nTyped"),
+            ("", "Typed", "Typed"),
+            ("Note", "Note", "Note"),
+            ("Take 1", "Take 12 is better", "Take 1\n\nTake 12 is better"),
+            ("Note", "Note\nand more", "Note\nand more"),
+            ("Note\n\nTyped", "Typed", "Note\n\nTyped"),
+            ("Not good", "good", "Not good\n\ngood"),
+            ("Note\n\nAI: Old.", "Typed", "Note\n\nTyped\n\nAI: Old."),
+            ("Note\n\nAI: Old.", "AI: New.", "Note\n\nAI: New."),
+        ] {
+            assert_eq!(
+                joined_comments(held, entered),
+                joined,
+                "{held:?} + {entered:?}"
+            );
+        }
+    }
 
     /// #525: the damaged-file text reads as one sentence, without a run of spaces in it.
     #[test]

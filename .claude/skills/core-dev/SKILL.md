@@ -166,6 +166,10 @@ Built by `TagList::file_snapshot()`. Contains:
 
 `FileSnapshot::file_name()` = `tags.join(".") + "." + name + "." + ext`
 
+`unread()` says which values are empty only because an online-only clip was not read. A snapshot
+built anew from a name or from tags calls `take_comment_and_points(&old)`, or the next save writes
+the empty values over the ones in the video (#811).
+
 **Parsing** (loading a file): `FileTagger::parse(path)` splits the file name by `.`: last segment = extension, second-to-last = name, rest = tags.
 
 **Saving** (writing to disk): `snapshot.save_and_reparse(&path)` renames the file and re-parses to get the canonical snapshot; it returns a `Saved` (the path after, and whether the in/out points went into the comment) with it.

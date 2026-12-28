@@ -699,6 +699,7 @@ mod tests {
         unread.set_unread(crate::Unread {
             comment: true,
             points: true,
+            markers: false,
         });
         let path = Path::new(r"C:\frename-sync-test\Commented.unread.mp4");
         let path = FileTagger::save(&unread, path);
