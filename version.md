@@ -1,3 +1,7 @@
+# 0.351
+## Fixed
+- Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` (a recording option in OBS and other recorders) unreadable for other programs when it has a timecode track or a copyright in its metadata.
+
 # 0.350
 ## Fixed
 - Saving a comment, a marker or an in/out point no longer makes a fragmented `.mov` (a recording option in OBS) unreadable for other programs. The comment and the in/out points of such a clip now go to its `.comment.txt` file, and it cannot have markers, as with mkv.

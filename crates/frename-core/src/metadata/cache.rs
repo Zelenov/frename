@@ -37,13 +37,17 @@ fn line_for(path: &Path) -> Option<(CachedFile, xmp::XmpFields)> {
 /// list, dropping `old`'s line when the file was renamed. The save may have changed the XMP
 /// (and with it the file's size) or the name, and either would make the old line miss.
 pub(crate) fn refresh_after_save(old: &Path, new: &Path) {
+    if old == new {
+        // Also drops the line of a clip that has none now: an older frename may have listed one
+        // that cannot hold XMP, and that line still matches the file (#800).
+        reload_line(new);
+        return;
+    }
     let Some(folder) = new.parent() else { return };
     let old_name = old.file_name().and_then(|n| n.to_str()).map(str::to_string);
-    let remove: Vec<String> = old_name.filter(|_| old != new).into_iter().collect();
+    let remove: Vec<String> = old_name.into_iter().collect();
     let upsert: Vec<CachedFile> = line_for(new).map(|(line, _)| line).into_iter().collect();
-    if !remove.is_empty() || !upsert.is_empty() {
-        FolderTagStore::update_file_cache(folder, &remove, upsert);
-    }
+    FolderTagStore::update_file_cache(folder, &remove, upsert);
 }
 
 /// Drop the file list's line for the file at `path` and read one from the file again. Returns
@@ -110,4 +114,35 @@ pub(crate) fn resolve_batch(
         FolderTagStore::update_file_cache(&folder, &[], upsert);
     }
     resolved
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #800: the line an older frename wrote for a clip that now counts as unable to hold a
+    /// comment goes with the clip's next save.
+    #[test]
+    fn a_clip_that_cannot_hold_xmp_loses_its_old_line() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
+        let dir = crate::test_support::fresh_dir("cache-old-line");
+        let clip = dir.join("clip.mov");
+        std::fs::copy(fixture, &clip).expect("copy fixture");
+        let metadata = std::fs::metadata(&clip).expect("metadata");
+        let old = CachedFile {
+            name: "clip.mov".to_string(),
+            size: metadata.len(),
+            modified_ms: modified_ms(metadata.modified().expect("time")),
+            comment: "Existing".to_string(),
+            start: None,
+            end: None,
+            markers: Some(2),
+        };
+        FolderTagStore::update_file_cache(&dir, &[], vec![old]);
+        assert_eq!(FolderTagStore::read_file_cache(&dir).len(), 1);
+
+        refresh_after_save(&clip, &clip);
+
+        assert!(FolderTagStore::read_file_cache(&dir).is_empty());
+    }
 }
