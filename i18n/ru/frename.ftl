@@ -623,8 +623,8 @@ folder-rename-error-empty = Имя пустое
 folder-rename-error-bad-character = Нельзя: \ / : * ? " < > |
 folder-rename-error-trailing = Не может кончаться точкой или пробелом
 folder-rename-error-exists = Файл с таким именем уже есть
-folder-markers-not-saved = Маркеры не сохранены: файл доступен только для чтения или занят (закройте его в Premiere, затем откройте файл и снова закройте)
-drag-out-not-saved = Не перетащено: файл не сохранён (только чтение или открыт в Premiere)
+folder-markers-not-saved = Маркеры не сохранены: файл доступен только для чтения, занят или повреждён (закройте его в Premiere или дождитесь конца копирования, затем откройте файл и снова закройте)
+drag-out-not-saved = Не перетащено: файл не сохранён (только чтение, открыт в Premiere или повреждён)
 folder-opening = Открываем папку…
 folder-empty-title = В этой папке нет видео
 folder-empty-line = frename показывает MP4, MOV, MKV и другие видеофайлы.
@@ -937,7 +937,7 @@ recovery-kept = frename закрылся неожиданно. Несохран�
 recovery-unreadable = frename закрылся неожиданно, а файл восстановления не удалось прочитать. Он сохранён в { $folder }.
 recovery-why-gone = ролика нет или он переименован
 recovery-why-changed = ролик изменился после ваших правок
-recovery-why-not-written = файл с таким именем уже есть, либо ролик только для чтения или занят
+recovery-why-not-written = файл с таким именем уже есть, либо ролик только для чтения, занят или повреждён
 recovery-tags = { $count ->
     [one] { $count } тег
     [few] { $count } тега
@@ -961,6 +961,7 @@ folder-comment-not-saved = Комментарий к { $name } не сохран
 folder-comment-or-points-not-saved = Новый комментарий или точки входа и выхода для { $name } не сохранены: не удалось записать файл, где они хранятся (он или его папка только для чтения, или он открыт в другой программе). Исправьте это и повторите изменение.
 markers-deleted-notice = Маркер удалён
 markers-not-saved-notice = Маркеры не сохранены: файл только для чтения или занят
+markers-not-saved-damaged = Маркеры не сохранены: файл повреждён (загрузка или копирование не закончились?)
 markers-comment-not-saved-notice = Маркеры не сохранены: файл комментария только для чтения или занят
 markers-copy = Копировать
 markers-copy-tip = Скопировать маркеры текстом, по строке на маркер

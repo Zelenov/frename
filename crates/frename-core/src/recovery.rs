@@ -655,11 +655,8 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
                         .collect();
                     match FileTagger::save_markers(path, &markers, &known) {
                         Ok(()) => {}
-                        // The clip holds none (its format, a damaged file): the other edits
-                        // still go in, as when leaving the clip.
-                        Err(
-                            crate::MarkersError::CannotHoldMarkers | crate::MarkersError::Damaged,
-                        ) => {}
+                        // Nothing is lost: the other edits still go in, as when leaving the clip.
+                        Err(e) if !e.loses(&markers, &held) => {}
                         Err(e) => {
                             log::warn!("recovery: markers of {path:?} not written: {e}");
                             return None;

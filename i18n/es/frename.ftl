@@ -612,8 +612,8 @@ folder-rename-error-empty = El nombre está vacío
 folder-rename-error-bad-character = No permitido: \ / : * ? " < > |
 folder-rename-error-trailing = No puede terminar en punto ni en espacio
 folder-rename-error-exists = Ya existe un archivo con este nombre
-folder-markers-not-saved = Marcadores no guardados: el archivo es de solo lectura o está en uso (cerrarlo en Premiere y, después, abrir el archivo y volver a salir de él)
-drag-out-not-saved = No se arrastró: no se puede guardar el archivo (solo lectura, o abierto en Premiere)
+folder-markers-not-saved = Marcadores no guardados: el archivo es de solo lectura, está en uso o está dañado (cerrarlo en Premiere o esperar a que termine la copia y, después, abrir el archivo y volver a salir de él)
+drag-out-not-saved = No se arrastró: no se puede guardar el archivo (solo lectura, abierto en Premiere o dañado)
 folder-opening = Abriendo la carpeta…
 folder-empty-title = No hay vídeos en esta carpeta
 folder-empty-line = frename muestra archivos MP4, MOV, MKV y otros archivos de vídeo.
@@ -922,7 +922,7 @@ recovery-kept = frename se cerró inesperadamente. El trabajo sin guardar en { $
 recovery-unreadable = frename se cerró inesperadamente y no se pudo leer un archivo de recuperación. Se conserva en { $folder }.
 recovery-why-gone = el clip ya no está o se renombró
 recovery-why-changed = el clip cambió después de las ediciones
-recovery-why-not-written = ya existe un archivo con ese nombre, o el clip es de solo lectura o está en uso
+recovery-why-not-written = ya existe un archivo con ese nombre, o el clip es de solo lectura, está en uso o está dañado
 recovery-tags = { $count ->
     [one] { $count } tag
    *[other] { $count } tags
@@ -944,6 +944,7 @@ folder-comment-not-saved = El comentario de { $name } no se guardó: no se pudo 
 folder-comment-or-points-not-saved = El nuevo comentario o los puntos de entrada/salida de { $name } no se guardaron: no se pudo escribir el archivo que los contiene (el archivo o su carpeta es de solo lectura, o está abierto en otro programa). Corregirlo y volver a hacer el cambio.
 markers-deleted-notice = Marcador eliminado
 markers-not-saved-notice = Marcadores no guardados: el archivo es de solo lectura o está en uso
+markers-not-saved-damaged = Marcadores no guardados: el archivo está dañado (¿una descarga o copia que no terminó?)
 markers-comment-not-saved-notice = Marcadores no guardados: el archivo de comentario es de solo lectura o está en uso
 markers-copy = Copiar
 markers-copy-tip = Copiar los marcadores como texto, una línea por marcador

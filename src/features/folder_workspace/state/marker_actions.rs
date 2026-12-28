@@ -107,7 +107,11 @@ impl FolderWorkspace {
         if !self.clear_from_video.contains(&id) {
             return;
         }
-        let known = self.known_marker_guids.clone();
+        let known = self
+            .known_marker_guids
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
         match FileTagger::save_markers(path, &[], &known) {
             Ok(()) => {
                 self.clear_from_video.remove(&id);
@@ -565,8 +569,10 @@ impl FolderWorkspace {
     }
 
     /// The open file's markers were just read from it (another file was opened): remember their
-    /// GUIDs, and show the markers whose write failed last time instead, if any.
-    pub(super) fn markers_loaded(&mut self, id: FileId) {
+    /// GUIDs, and show the markers whose write failed last time, if any, with those that came into
+    /// the file since. `save_waits`: the clip shows the edits of a save that has not run yet. They
+    /// are newer than the ones kept from a failed write, so those are not used.
+    pub(super) fn markers_loaded(&mut self, id: FileId, save_waits: bool) {
         match self.file_workspace.markers_from_video() {
             Some(held) => {
                 self.markers_in_video.insert(id, held.to_vec());
@@ -575,17 +581,25 @@ impl FolderWorkspace {
                 self.markers_in_video.remove(&id);
             }
         }
-        let read = self.file_workspace.markers().unwrap_or_default();
-        self.known_marker_guids
-            .extend(read.iter().filter_map(|m| m.guid.clone()));
-        if self.file_workspace.markers().is_none() {
+        let Some(read) = self.file_workspace.markers().map(<[Marker]>::to_vec) else {
             return;
-        }
-        if let Some(unsaved) = self.unsaved_markers.get(&id).cloned() {
+        };
+        // Markers kept in the comment are still read from the video when the comment has none.
+        let from_video = frename_core::marker_storage() == frename_core::MarkerStorage::InVideo
+            || self.file_workspace.markers_from_video().is_some();
+        let known = self.known_marker_guids.entry(id).or_default();
+        if let Some(unsaved) = self.unsaved_markers.get_mut(&id).filter(|_| !save_waits) {
+            // Before those in the file count as known: one that came into it since the refused save
+            // is not one the user deleted, and the next save must not take it out. The lines of a
+            // comment have no lasting GUIDs that could tell.
+            if from_video {
+                *unsaved = frename_core::with_markers_added_elsewhere(unsaved, &read, known);
+            }
             self.file_workspace
                 .tag_list_mut()
-                .set_markers(Some(unsaved));
+                .set_markers(Some(unsaved.clone()));
         }
+        known.extend(read.into_iter().filter_map(|m| m.guid));
     }
 
     /// Write the markers of the file `id` at `path` into it. A failed write keeps them for the
@@ -596,7 +610,8 @@ impl FolderWorkspace {
         path: &Path,
         markers: &[Marker],
     ) -> Task<Message> {
-        let result = FileTagger::save_markers(path, markers, &self.known_marker_guids);
+        let known = self.known_marker_guids.entry(id).or_default();
+        let result = FileTagger::save_markers(path, markers, known);
         self.markers_written(id, path, markers, result)
     }
 
@@ -612,17 +627,29 @@ impl FolderWorkspace {
         match result {
             Ok(()) => {
                 self.known_marker_guids
+                    .entry(id)
+                    .or_default()
                     .extend(markers.iter().filter_map(|m| m.guid.clone()));
                 self.unsaved_markers.remove(&id);
                 Task::none()
             }
-            Err(MarkersError::CannotHoldMarkers | MarkersError::Damaged) => {
+            Err(MarkersError::CannotHoldMarkers) => {
                 self.unsaved_markers.remove(&id);
                 Task::none()
             }
-            Err(MarkersError::WriteFailed(reason)) => {
-                log::warn!("markers of {path:?} not saved, kept for the next save: {reason}");
-                self.keep_unsaved_markers(id, markers.to_vec(), &markers_not_saved())
+            Err(e) if !e.loses(markers, &FileTagger::load_markers(path).unwrap_or_default()) => {
+                self.unsaved_markers.remove(&id);
+                Task::none()
+            }
+            Err(e) => {
+                log::warn!("markers of {path:?} not saved, kept for the next save: {e}");
+                // A copy that still runs may be whole at the next save (#798).
+                let notice = if e == MarkersError::Damaged {
+                    fl!("markers-not-saved-damaged")
+                } else {
+                    markers_not_saved()
+                };
+                self.keep_unsaved_markers(id, markers.to_vec(), &notice)
             }
         }
     }

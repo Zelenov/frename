@@ -531,8 +531,8 @@ folder-rename-error-empty = 이름이 비어 있습니다
 folder-rename-error-bad-character = 사용할 수 없음: \ / : * ? " < > |
 folder-rename-error-trailing = 마침표나 공백으로 끝날 수 없습니다
 folder-rename-error-exists = 같은 이름의 파일이 있습니다
-folder-markers-not-saved = 마커를 저장하지 못했습니다: 파일이 읽기 전용이거나 사용 중입니다 (Premiere에서 닫은 뒤 파일을 열었다가 나가세요)
-drag-out-not-saved = 끌어내지 못했습니다: 파일을 저장할 수 없습니다 (읽기 전용이거나 Premiere에서 열려 있음)
+folder-markers-not-saved = 마커를 저장하지 못했습니다: 파일이 읽기 전용이거나 사용 중이거나 손상되었습니다 (Premiere에서 닫거나 복사가 끝난 뒤 파일을 열었다가 나가세요)
+drag-out-not-saved = 끌어내지 못했습니다: 파일을 저장할 수 없습니다 (읽기 전용이거나 Premiere에서 열려 있거나 손상됨)
 folder-opening = 폴더 여는 중…
 folder-empty-title = 이 폴더에 비디오가 없습니다
 folder-empty-line = frename은 MP4, MOV, MKV 등의 비디오 파일을 표시합니다.
@@ -821,7 +821,7 @@ recovery-kept = frename이 예기치 않게 종료되었습니다. { $clip }의 
 recovery-unreadable = frename이 예기치 않게 종료되었고 복구 파일을 읽을 수 없습니다. 파일은 { $folder }에 보관되어 있습니다.
 recovery-why-gone = 클립이 없어졌거나 이름이 바뀌었습니다
 recovery-why-changed = 편집한 뒤 클립이 변경되었습니다
-recovery-why-not-written = 같은 이름의 파일이 있거나, 클립이 읽기 전용이거나 사용 중입니다
+recovery-why-not-written = 같은 이름의 파일이 있거나, 클립이 읽기 전용이거나 사용 중이거나 손상되었습니다
 recovery-tags = { $count ->
    *[other] 태그 { $count }개
 }
@@ -841,6 +841,7 @@ folder-comment-not-saved = { $name }의 코멘트가 저장되지 않았습니�
 folder-comment-or-points-not-saved = { $name }의 새 코멘트나 인/아웃 포인트가 저장되지 않았습니다: 이를 저장하는 파일을 쓸 수 없습니다(파일이나 폴더가 읽기 전용이거나, 다른 프로그램에서 열려 있습니다). 이를 해결한 뒤 다시 변경하세요.
 markers-deleted-notice = 마커를 삭제했습니다
 markers-not-saved-notice = 마커를 저장하지 못했습니다: 파일이 읽기 전용이거나 사용 중입니다
+markers-not-saved-damaged = 마커를 저장하지 못했습니다: 파일이 손상되었습니다(다운로드나 복사가 끝나지 않았나요?)
 markers-comment-not-saved-notice = 마커를 저장하지 못했습니다: 코멘트 파일이 읽기 전용이거나 사용 중입니다
 markers-copy = 복사
 markers-copy-tip = 마커를 한 줄에 하나씩 텍스트로 복사

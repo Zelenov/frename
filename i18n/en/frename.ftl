@@ -561,8 +561,8 @@ folder-rename-error-empty = Name is empty
 folder-rename-error-bad-character = Not allowed: \ / : * ? " < > |
 folder-rename-error-trailing = Cannot end with a dot or space
 folder-rename-error-exists = A file with this name exists
-folder-markers-not-saved = Markers not saved: the file is read-only or in use (close it in Premiere, then open the file and leave it again)
-drag-out-not-saved = Not dragged: can't save the file (read-only, or open in Premiere)
+folder-markers-not-saved = Markers not saved: the file is read-only, in use or damaged (close it in Premiere or let its copy finish, then open the file and leave it again)
+drag-out-not-saved = Not dragged: can't save the file (read-only, open in Premiere or damaged)
 folder-opening = Opening the folder…
 folder-empty-title = No videos in this folder
 folder-empty-line = frename shows MP4, MOV, MKV and other video files.
@@ -865,7 +865,7 @@ recovery-kept = frename closed unexpectedly. Your unsaved work on { $clip } ({ $
 recovery-unreadable = frename closed unexpectedly, and a recovery file could not be read. It is kept in { $folder }.
 recovery-why-gone = the clip is gone or was renamed
 recovery-why-changed = the clip changed after your edits
-recovery-why-not-written = a file with that name exists, or the clip is read-only or in use
+recovery-why-not-written = a file with that name exists, or the clip is read-only, in use or damaged
 recovery-tags = { $count ->
     [one] { $count } tag
    *[other] { $count } tags
@@ -887,6 +887,7 @@ folder-comment-not-saved = The comment on { $name } was not saved: its .comment.
 folder-comment-or-points-not-saved = The new comment or in/out points of { $name } were not saved: the file that holds them could not be written (it or its folder is read-only, or it is open in another program). Fix that, then make the change again.
 markers-deleted-notice = Marker deleted
 markers-not-saved-notice = Markers not saved: the file is read-only or in use
+markers-not-saved-damaged = Markers not saved: the file is damaged (a download or copy that did not finish?)
 markers-comment-not-saved-notice = Markers not saved: the comment file is read-only or in use
 markers-copy = Copy
 markers-copy-tip = Copy the markers as text, one line each

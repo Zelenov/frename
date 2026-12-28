@@ -615,8 +615,8 @@ folder-rename-error-empty = Naziv je prazan
 folder-rename-error-bad-character = Nije dozvoljeno: \ / : * ? " < > |
 folder-rename-error-trailing = Ne sme da se završava tačkom ili razmakom
 folder-rename-error-exists = Datoteka sa ovim nazivom već postoji
-folder-markers-not-saved = Markeri nisu sačuvani: datoteka je samo za čitanje ili je u upotrebi (zatvorite je u programu Premiere, pa otvorite datoteku i napustite je ponovo)
-drag-out-not-saved = Nije prevučeno: datoteka ne može da se sačuva (samo za čitanje ili otvorena u programu Premiere)
+folder-markers-not-saved = Markeri nisu sačuvani: datoteka je samo za čitanje, u upotrebi je ili je oštećena (zatvorite je u programu Premiere ili sačekajte da se kopiranje završi, pa otvorite datoteku i napustite je ponovo)
+drag-out-not-saved = Nije prevučeno: datoteka ne može da se sačuva (samo za čitanje, otvorena u programu Premiere ili oštećena)
 folder-opening = Otvaranje fascikle…
 folder-empty-title = U ovoj fascikli nema snimaka
 folder-empty-line = frename prikazuje MP4, MOV, MKV i druge video datoteke.
@@ -926,7 +926,7 @@ recovery-kept = frename se neočekivano zatvorio. Vaš nesačuvani rad na: { $cl
 recovery-unreadable = frename se neočekivano zatvorio, a datoteka za oporavak nije mogla da se pročita. Čuva se u: { $folder }.
 recovery-why-gone = klipa više nema ili je preimenovan
 recovery-why-changed = klip je izmenjen nakon vaših izmena
-recovery-why-not-written = datoteka sa tim nazivom već postoji, ili je klip samo za čitanje ili u upotrebi
+recovery-why-not-written = datoteka sa tim nazivom već postoji, ili je klip samo za čitanje, u upotrebi ili oštećen
 recovery-tags = { $count ->
     [one] { $count } teg
     [few] { $count } tega
@@ -950,6 +950,7 @@ folder-comment-not-saved = Komentar za { $name } nije sačuvan: njegova datoteka
 folder-comment-or-points-not-saved = Novi komentar ili ulazne i izlazne tačke za { $name } nisu sačuvani: datoteka u kojoj stoje nije mogla da se upiše (ona ili njena fascikla je samo za čitanje, ili je otvorena u drugom programu). Ispravite to, pa ponovo napravite izmenu.
 markers-deleted-notice = Marker je obrisan
 markers-not-saved-notice = Markeri nisu sačuvani: datoteka je samo za čitanje ili je u upotrebi
+markers-not-saved-damaged = Markeri nisu sačuvani: datoteka je oštećena (preuzimanje ili kopiranje koje se nije završilo?)
 markers-comment-not-saved-notice = Markeri nisu sačuvani: datoteka komentara je samo za čitanje ili je u upotrebi
 markers-copy = Kopiraj
 markers-copy-tip = Kopiraj markere kao tekst, po jedan red

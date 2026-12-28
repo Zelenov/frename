@@ -615,8 +615,8 @@ folder-rename-error-empty = Il nome è vuoto
 folder-rename-error-bad-character = Non consentito: \ / : * ? " < > |
 folder-rename-error-trailing = Non può terminare con un punto o uno spazio
 folder-rename-error-exists = Esiste già un file con questo nome
-folder-markers-not-saved = Marcatori non salvati: il file è di sola lettura o in uso (chiuderlo in Premiere, poi aprire il file e uscirne di nuovo)
-drag-out-not-saved = Non trascinato: impossibile salvare il file (sola lettura, o aperto in Premiere)
+folder-markers-not-saved = Marcatori non salvati: il file è di sola lettura, in uso o danneggiato (chiuderlo in Premiere o attendere la fine della copia, poi aprire il file e uscirne di nuovo)
+drag-out-not-saved = Non trascinato: impossibile salvare il file (sola lettura, aperto in Premiere o danneggiato)
 folder-opening = Apertura della cartella…
 folder-empty-title = Nessun video in questa cartella
 folder-empty-line = frename mostra file MP4, MOV, MKV e altri file video.
@@ -925,7 +925,7 @@ recovery-kept = frename si è chiuso inaspettatamente. Il lavoro non salvato su 
 recovery-unreadable = frename si è chiuso inaspettatamente e non è stato possibile leggere un file di ripristino. È conservato in { $folder }.
 recovery-why-gone = la clip non c'è più o è stata rinominata
 recovery-why-changed = la clip è cambiata dopo le modifiche
-recovery-why-not-written = esiste già un file con quel nome, oppure la clip è di sola lettura o in uso
+recovery-why-not-written = esiste già un file con quel nome, oppure la clip è di sola lettura, in uso o danneggiata
 recovery-tags = { $count ->
     [one] { $count } tag
    *[other] { $count } tag
@@ -947,6 +947,7 @@ folder-comment-not-saved = Il commento di { $name } non è stato salvato: non è
 folder-comment-or-points-not-saved = Il nuovo commento o i punti di attacco/stacco di { $name } non sono stati salvati: non è stato possibile scrivere il file che li contiene (il file o la sua cartella è di sola lettura, o è aperto in un altro programma). Risolvere il problema, poi ripetere la modifica.
 markers-deleted-notice = Marcatore eliminato
 markers-not-saved-notice = Marcatori non salvati: il file è di sola lettura o in uso
+markers-not-saved-damaged = Marcatori non salvati: il file è danneggiato (un download o una copia non finiti?)
 markers-comment-not-saved-notice = Marcatori non salvati: il file del commento è di sola lettura o in uso
 markers-copy = Copiare
 markers-copy-tip = Copiare i marcatori come testo, una riga per marcatore
