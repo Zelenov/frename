@@ -20,6 +20,7 @@ use super::markers_xmp::{apply_markers, markers_of};
 use crate::markers::Marker;
 
 const DESCRIPTION: &str = "description";
+const RIGHTS: &str = "rights";
 const DEFAULT_LANGUAGE: &str = "x-default";
 
 /// Why XMP could not be written into the file.
@@ -79,10 +80,29 @@ pub(super) fn probe(path: &Path) -> Option<XmpFields> {
     }
     // MOV/MP4: read the packet straight from its box, which a folder scan needs to be fast.
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
-        let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
-        return Some(meta.map(|meta| fields_of(&meta)).unwrap_or_default());
+        return from_packet(path, packet, fields_of);
     }
     probe_with_toolkit(path)
+}
+
+/// What `read` finds in the XMP packet of the MOV/MP4 at `path`, or nothing when it has none.
+/// `None` when the XMP cannot be changed.
+fn from_packet<T: Default>(
+    path: &Path,
+    packet: Option<String>,
+    read: impl FnOnce(&XmpMeta) -> T,
+) -> Option<T> {
+    let Some(meta) = packet.and_then(|packet| packet.parse::<XmpMeta>().ok()) else {
+        return Some(T::default());
+    };
+    (!write_moves_header(path, &meta)).then(|| read(&meta))
+}
+
+/// Whether writing `meta` into the file would move its movie header behind its fragments, so that
+/// other programs cannot open the video (#800). The toolkit copies the copyright of an mp4 into
+/// the header, which may not fit there any more.
+fn write_moves_header(path: &Path, meta: &XmpMeta) -> bool {
+    meta.contains_property(xmp_ns::DC, RIGHTS) && super::bmff::is_fragmented(path)
 }
 
 /// [`probe`] through the XMP Toolkit's file handlers, for every format they know.
@@ -143,7 +163,7 @@ pub(super) fn write(
     if let Some(range) = range {
         set_in_out_range(&mut meta, range)?;
     }
-    if !file.can_put_xmp(&meta) {
+    if write_moves_header(path, &meta) || !file.can_put_xmp(&meta) {
         file.close();
         return Err(XmpWriteError::Unsupported);
     }
@@ -169,8 +189,7 @@ pub(super) fn read_markers(path: &Path) -> Option<Vec<Marker>> {
         return None;
     }
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
-        let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
-        return Some(meta.map(|meta| markers_of(&meta)).unwrap_or_default());
+        return from_packet(path, packet, markers_of);
     }
     let mut file = open(path, OpenFileOptions::default().for_read()).ok()?;
     let markers = file.xmp().map(|meta| markers_of(&meta)).unwrap_or_default();
@@ -206,7 +225,7 @@ pub(super) fn write_markers(
         file.close();
         return Ok(());
     }
-    if !file.can_put_xmp(&meta) {
+    if write_moves_header(path, &meta) || !file.can_put_xmp(&meta) {
         file.close();
         return Err(XmpWriteError::Unsupported);
     }
@@ -650,6 +669,44 @@ mod tests {
             assert!(std::fs::read(&file).expect("clip") == bytes, "{name}");
             assert_eq!(probe(&file), None, "{name}");
             assert_eq!(read_markers(&file), None, "{name}");
+        }
+    }
+
+    /// #800: a copyright in the XMP of a fragmented mp4 would make its header grow and move.
+    #[test]
+    fn nothing_is_written_into_a_fragmented_mp4_with_a_copyright() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
+        let mut video = std::fs::read(fixture).expect("fixture");
+        for brand in [8, 16] {
+            video[brand..brand + 4].copy_from_slice(b"mp42");
+        }
+        let dir = crate::test_support::fresh_dir("xmp-fragmented-mp4");
+        for (name, property, writable) in [
+            ("copyright.mp4", RIGHTS, false),
+            ("title.mp4", "title", true),
+        ] {
+            let mut meta = XmpMeta::new().expect("meta");
+            meta.set_localized_text(xmp_ns::DC, property, None, DEFAULT_LANGUAGE, "A. Name")
+                .expect("text");
+            let packet = meta.to_string();
+            let payload = [&super::super::bmff::XMP_UUID[..], packet.as_bytes()].concat();
+            let size = u32::try_from(payload.len() + 8).expect("a small box");
+            let xmp_box = [&size.to_be_bytes()[..], b"uuid", &payload].concat();
+            let file = dir.join(name);
+            std::fs::write(&file, [&video[..], &xmp_box].concat()).expect("clip");
+
+            assert_eq!(probe(&file).is_some(), writable, "{name}");
+            assert_eq!(read_markers(&file).is_some(), writable, "{name}");
+            assert_eq!(write(&file, Some("Good take"), None).is_ok(), writable);
+            let markers = write_markers(&file, &[Marker::new(100)], &HashSet::new());
+            assert_eq!(markers.is_ok(), writable, "{name}");
+
+            let after = std::fs::read(&file).expect("clip");
+            assert_eq!(
+                &after[..video.len()],
+                &video[..],
+                "{name}: the video changed"
+            );
         }
     }
 

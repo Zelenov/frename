@@ -13,7 +13,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// UUID of the top-level box holding XMP in ISO media files (XMP Specification, part 3).
-const XMP_UUID: [u8; 16] = [
+pub(super) const XMP_UUID: [u8; 16] = [
     0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
 ];
 
@@ -82,20 +82,34 @@ pub(super) fn is_cut_short(path: &Path) -> bool {
 /// first fragment (`moof`): behind it, other programs cannot open the video any more (#795).
 ///
 /// XMP another program has put into such a header is not read either: frename could not change it.
-/// The answer is known at the first fragment, so the thousands after it are not read, and a file
-/// cut short later counts too. The file's name does not matter.
+/// The file's name does not matter.
 pub(super) fn header_must_stay(path: &Path) -> bool {
+    fragmented_behind_header(path, true)
+}
+
+/// Whether the file, of any brand, is fragmented with its header in front. In an mp4 the XMP has
+/// a box of its own, but a copyright in it goes into the header too (#800).
+pub(super) fn is_fragmented(path: &Path) -> bool {
+    fragmented_behind_header(path, false)
+}
+
+/// Whether a movie header stands before the first fragment. The answer is known there, so the
+/// thousands of fragments after it are not read, and a file cut short later counts too.
+/// `quicktime_only`: a file of another brand is not looked at further.
+fn fragmented_behind_header(path: &Path, quicktime_only: bool) -> bool {
     let before_a_fragment = || -> io::Result<bool> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         let (mut pos, mut header) = (0, false);
         while let Some(b) = read_header(&mut file, pos, len)? {
             match &b.kind {
-                // Without this box in front, the toolkit takes the file for an old QuickTime movie.
-                b"ftyp" if pos == 0 && !has_quicktime_brand(&mut file, &b)? => return Ok(false),
+                // A brand of its own. A file without this box in front counts as QuickTime: the
+                // toolkit takes it for an old movie, whatever its first box is.
+                b"ftyp" if pos == 0 && quicktime_only && !has_quicktime_brand(&mut file, &b)? => {
+                    return Ok(false)
+                }
                 b"moov" => header = true,
                 b"moof" => return Ok(header),
-                _ if pos == 0 && !FIRST_BOXES.contains(&&b.kind) => return Ok(false),
                 _ => {}
             }
             pos = b.end;
@@ -300,7 +314,7 @@ mod tests {
         let mp4 = &boxed(b"ftyp", b"isom\0\0\0\0isommp41")[..];
         let (header, fragment) = (&boxed(b"moov", &[0; 8])[..], &boxed(b"moof", &[0; 8])[..]);
         let data = &boxed(b"mdat", &[0; 8])[..];
-        let other = &boxed(b"RIFF", &[0; 8])[..];
+        let other = &boxed(b"junk", &[0; 8])[..];
         for (name, boxes, must_stay) in [
             ("fragmented", vec![quicktime, header, fragment, data], true),
             ("data first", vec![quicktime, header, data, fragment], true),
@@ -310,11 +324,13 @@ mod tests {
             ("mp4", vec![mp4, header, fragment, data], false),
             ("whole", vec![quicktime, header, data], false),
             ("moved", vec![quicktime, fragment, data, header], false),
-            ("other", vec![other, header, fragment], false),
+            ("other box first", vec![other, header, fragment], true),
             ("late brand", vec![data, mp4, header, fragment], true),
         ] {
             let file = temp_file(&dir, &format!("{name}.mov"), &boxes.concat());
             assert_eq!(header_must_stay(&file), must_stay, "{name}");
+            let fragmented = must_stay || name == "mp4";
+            assert_eq!(is_fragmented(&file), fragmented, "{name}");
         }
         assert!(!header_must_stay(Path::new("C:/no/such/file.mov")));
     }
