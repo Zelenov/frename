@@ -627,16 +627,6 @@ pub fn saved_what_was_wanted(
         && !comment_or_points_not_saved(wanted, saved, points_in_comment)
 }
 
-/// Whether `error` means that edits of `markers` did not get into a video that holds `held`. Not
-/// when its format has no markers, or when it is damaged and nobody touched the ones in it.
-fn loses_markers(error: &crate::MarkersError, markers: &[Marker], held: &[Marker]) -> bool {
-    match error {
-        crate::MarkersError::CannotHoldMarkers => false,
-        crate::MarkersError::Damaged => !crate::same_markers_but_ids(markers, held),
-        crate::MarkersError::WriteFailed(_) => true,
-    }
-}
-
 /// Save the entry's state to its clip, the way leaving the clip would (keep the marker handling
 /// in step with `FolderWorkspace::apply_file_updated`, the live save): markers first (while the
 /// file still has its name), then the name, tags and comment. `Some(path)` of the clip after,
@@ -666,7 +656,7 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
                     match FileTagger::save_markers(path, &markers, &known) {
                         Ok(()) => {}
                         // Nothing is lost: the other edits still go in, as when leaving the clip.
-                        Err(e) if !loses_markers(&e, &markers, &held) => {}
+                        Err(e) if !e.loses(&markers, &held) => {}
                         Err(e) => {
                             log::warn!("recovery: markers of {path:?} not written: {e}");
                             return None;
@@ -1097,23 +1087,6 @@ mod tests {
             2
         );
         assert!(restore_all_in(&journal).is_empty(), "nothing left to read");
-    }
-
-    /// #798: markers a damaged clip cannot take are not told as restored, their entry is kept. The
-    /// ones in the clip already are no reason to keep it, whatever id a read gave them.
-    #[test]
-    fn markers_a_damaged_clip_cannot_take_are_not_restored() {
-        use crate::MarkersError::{CannotHoldMarkers, Damaged, WriteFailed};
-        let marker = Marker::new(5_000);
-        let mut read_again = marker.clone();
-        read_again.id = None;
-        let (added, held) = (&[marker][..], &[read_again][..]);
-
-        assert!(loses_markers(&Damaged, added, &[]));
-        assert!(loses_markers(&Damaged, &[], held), "a deleted one");
-        assert!(!loses_markers(&Damaged, added, held));
-        assert!(!loses_markers(&CannotHoldMarkers, added, &[]));
-        assert!(loses_markers(&WriteFailed("in use".into()), added, &[]));
     }
 
     #[test]

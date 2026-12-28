@@ -425,6 +425,19 @@ pub enum MarkersError {
     WriteFailed(String),
 }
 
+impl MarkersError {
+    /// Whether this error means that edits of `markers` did not get into a video that holds
+    /// `held`. Not when its format has no markers, or when it is damaged and nobody touched the
+    /// ones in it.
+    pub fn loses(&self, markers: &[Marker], held: &[Marker]) -> bool {
+        match self {
+            Self::CannotHoldMarkers => false,
+            Self::Damaged => !crate::markers::same_markers_but_ids(markers, held),
+            Self::WriteFailed(_) => true,
+        }
+    }
+}
+
 impl std::fmt::Display for MarkersError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -694,6 +707,23 @@ mod tests {
             save_markers(&file, &[Marker::new(100)], &HashSet::new()),
             Err(MarkersError::CannotHoldMarkers)
         );
+    }
+
+    /// #798: markers a damaged clip cannot take are lost, the ones in it already are not, whatever
+    /// short id a read gave them.
+    #[test]
+    fn a_damaged_clip_loses_only_edited_markers() {
+        use MarkersError::{CannotHoldMarkers, Damaged, WriteFailed};
+        let marker = Marker::new(5_000);
+        let mut read_again = marker.clone();
+        read_again.id = None;
+        let (added, held) = (&[marker][..], &[read_again][..]);
+
+        assert!(Damaged.loses(added, &[]));
+        assert!(Damaged.loses(&[], held), "a deleted one");
+        assert!(!Damaged.loses(added, held));
+        assert!(!CannotHoldMarkers.loses(added, &[]));
+        assert!(WriteFailed("in use".into()).loses(added, &[]));
     }
 
     #[test]

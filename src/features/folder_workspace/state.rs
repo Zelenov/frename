@@ -10990,6 +10990,44 @@ mod tests {
         assert_eq!(notices(&markers), (0, None), "the file holds them");
     }
 
+    /// #798: a clip opened while it was copied shows none of its own markers yet. Once the copy is
+    /// whole, they are shown with the one that was kept, and its save takes none of them out.
+    #[test]
+    fn a_kept_marker_does_not_take_out_the_ones_a_finished_copy_brings() {
+        use crate::features::markers::Message as M;
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = marker_workspace(&test_dir, 2);
+        let id = file_id_at(&workspace, 0);
+        let path = test_dir.target_file();
+        let starts = |markers: &[frename_core::Marker]| -> Vec<u64> {
+            markers.iter().map(|m| m.start_ms).collect()
+        };
+        send_marker(&mut workspace, M::Add, 1_000);
+        let added = workspace.file_workspace().markers().expect("markers");
+        let added = added.to_vec();
+        let _ =
+            workspace.markers_written(id, &path, &added, Err(frename_core::MarkersError::Damaged));
+        // Left without a save that could work: the test backend knows no damaged file.
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(1)));
+        flush_file_opened(&mut workspace);
+        workspace.pending_file_updates.clear();
+        workspace.unsaved_markers.insert(id, added);
+        let own = [frename_core::Marker::new(5_000)];
+        let held = frename_core::FileTagger::load_markers(&path).unwrap_or_default();
+        let held = held.iter().filter_map(|m| m.guid.clone()).collect();
+        frename_core::FileTagger::save_markers(&path, &own, &held).expect("the copy is whole");
+
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(0)));
+        flush_file_opened(&mut workspace);
+        let shown = workspace.file_workspace().markers().expect("markers");
+        assert_eq!(starts(shown), [1_000, 5_000]);
+
+        save_open_clip(&mut workspace);
+        let saved = frename_core::FileTagger::load_markers(&path).expect("markers");
+        assert_eq!(starts(&saved), [1_000, 5_000]);
+        assert!(!workspace.unsaved_markers().contains_key(&id));
+    }
+
     /// With the comment in a text file, the batch move after an edit has nothing left to do.
     #[test]
     fn the_batch_move_after_a_marker_edit_is_a_no_op() {

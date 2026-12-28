@@ -575,16 +575,18 @@ impl FolderWorkspace {
                 self.markers_in_video.remove(&id);
             }
         }
-        let read = self.file_workspace.markers().unwrap_or_default();
+        let Some(read) = self.file_workspace.markers().map(<[Marker]>::to_vec) else {
+            return;
+        };
+        // Before those in the file count as known: one that came into it since the refused save
+        // is not one the user deleted, and the next save must not take it out.
+        let shown = self.unsaved_markers.get(&id).map(|unsaved| {
+            frename_core::with_markers_added_elsewhere(unsaved, &read, &self.known_marker_guids)
+        });
         self.known_marker_guids
             .extend(read.iter().filter_map(|m| m.guid.clone()));
-        if self.file_workspace.markers().is_none() {
-            return;
-        }
-        if let Some(unsaved) = self.unsaved_markers.get(&id).cloned() {
-            self.file_workspace
-                .tag_list_mut()
-                .set_markers(Some(unsaved));
+        if let Some(shown) = shown {
+            self.file_workspace.tag_list_mut().set_markers(Some(shown));
         }
     }
 
@@ -616,27 +618,19 @@ impl FolderWorkspace {
                 self.unsaved_markers.remove(&id);
                 Task::none()
             }
-            Err(MarkersError::CannotHoldMarkers) => {
+            Err(e) if !e.loses(markers, &FileTagger::load_markers(path).unwrap_or_default()) => {
                 self.unsaved_markers.remove(&id);
                 Task::none()
             }
-            // The file has these already: nobody touched them, and none is lost.
-            Err(MarkersError::Damaged)
-                if FileTagger::load_markers(path)
-                    .is_some_and(|held| frename_core::same_markers_but_ids(&held, markers)) =>
-            {
-                self.unsaved_markers.remove(&id);
-                Task::none()
-            }
-            // A copy that still runs may be whole at the next save (#798).
-            Err(MarkersError::Damaged) => {
-                log::warn!("markers of {path:?} not saved, kept for the next save: damaged");
-                let notice = fl!("markers-not-saved-damaged");
+            Err(e) => {
+                log::warn!("markers of {path:?} not saved, kept for the next save: {e}");
+                // A copy that still runs may be whole at the next save (#798).
+                let notice = if e == MarkersError::Damaged {
+                    fl!("markers-not-saved-damaged")
+                } else {
+                    markers_not_saved()
+                };
                 self.keep_unsaved_markers(id, markers.to_vec(), &notice)
-            }
-            Err(MarkersError::WriteFailed(reason)) => {
-                log::warn!("markers of {path:?} not saved, kept for the next save: {reason}");
-                self.keep_unsaved_markers(id, markers.to_vec(), &markers_not_saved())
             }
         }
     }

@@ -142,9 +142,30 @@ fn ends_with_words(text: &str, tail: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with(char::is_whitespace))
 }
 
+/// The markers `kept` for a clip after a refused save, with those that came into its file since
+/// (`in_file`, as read now): added by another program, or part of a copy that has gone on. One
+/// whose GUID is in `known` was shown before, so when `kept` lacks it, the user deleted it.
+pub fn with_markers_added_elsewhere(
+    kept: &[Marker],
+    in_file: &[Marker],
+    known: &HashSet<String>,
+) -> Vec<Marker> {
+    let guid = |m: &Marker| m.guid.as_deref().map(crate::metadata::normalize_guid);
+    let mut seen: HashSet<String> = known
+        .iter()
+        .map(|g| crate::metadata::normalize_guid(g))
+        .collect();
+    seen.extend(kept.iter().filter_map(guid));
+    let new = |m: &&Marker| guid(m).is_some_and(|g| !seen.contains(&g));
+    let mut markers = kept.to_vec();
+    markers.extend(in_file.iter().filter(new).cloned());
+    sort_markers(&mut markers);
+    markers
+}
+
 /// Whether `a` and `b` are the same markers, their short ids aside: a marker that has none in its
 /// file gets a new one at every read, until the file can be written.
-pub fn same_markers_but_ids(a: &[Marker], b: &[Marker]) -> bool {
+pub(crate) fn same_markers_but_ids(a: &[Marker], b: &[Marker]) -> bool {
     let without_ids = |markers: &[Marker]| -> Vec<Marker> {
         let markers = markers.iter().cloned();
         markers.map(|m| Marker { id: None, ..m }).collect()
@@ -1039,6 +1060,25 @@ fn merge_text(a: &str, b: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #798: a marker that came into the file after a refused save is shown with the kept ones; one
+    /// the user deleted is not.
+    #[test]
+    fn markers_added_elsewhere_join_the_kept_ones() {
+        let (kept, added, deleted) = (Marker::new(5_000), Marker::new(1_000), Marker::new(9_000));
+        let known: HashSet<String> = deleted.guid.iter().cloned().collect();
+        let mut added_as_premiere_writes = added.clone();
+        added_as_premiere_writes.guid = added.guid.map(|g| format!("xmp:id:{g}"));
+        let in_file = [
+            added_as_premiere_writes.clone(),
+            kept.clone(),
+            deleted.clone(),
+        ];
+
+        let shown = with_markers_added_elsewhere(std::slice::from_ref(&kept), &in_file, &known);
+
+        assert_eq!(shown, [added_as_premiere_writes, kept]);
+    }
 
     fn span_marker(
         start_ms: u64,

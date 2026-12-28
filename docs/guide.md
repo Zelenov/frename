@@ -223,9 +223,10 @@ marker's name.
 
 Your unsaved work on the open clip (tags, comment, in/out points, markers) is also kept in a small
 recovery file, a second after each change. If frename or the computer stops without closing it,
-the next start applies that work, opens that clip and says so. If the clip changed meanwhile, it
-is left alone: the message names the folder (`recovery/kept`, next to the settings) with a
-readable copy of your work to retype from. Undo history is not restored.
+the next start applies that work, opens that clip and says so. If the clip changed meanwhile, or
+cannot be written (read-only, in use or damaged), it is left alone: the message names the folder
+(`recovery/kept`, next to the settings) with a readable copy of your work to retype from. Undo
+history is not restored.
 
 ## Undo
 
@@ -279,8 +280,9 @@ The progress bar shows what you have noted about a clip:
   clip, and Premiere Pro shows them on the clip with their name, length and color after
   you import it (re-import a clip it already has: Premiere reads the markers once). Markers
   Premiere wrote are shown too and kept. If a clip is open in Premiere, or is still being copied,
-  its markers may not save: the file gets a red ✕ in the list, and frename tries again when you next
-  leave it.
+  its markers may not save: the file gets a red warning sign in the list, and frename tries again
+  when you next leave it. Do that before you close frename: after a restart, such markers are only in
+  a readable copy (see [Recovery after a crash](#recovery-after-a-crash)).
   While the playhead is on a marker, its name becomes the pin's head; click it to rename the
   marker. Settings → Saving → Markers and ranges can keep them in the comment instead, one line each
   (`0:41–0:47 — Lion`): in frename they still work as markers. With comments in text files
