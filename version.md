@@ -1,3 +1,7 @@
+# 0.355
+## Fixed
+- On Windows, a comment you type on an online-only clip no longer replaces the one in the video when it starts with the same words. Unsaved edits brought back after a crash no longer remove the markers of such a clip.
+
 # 0.354
 ## Fixed
 - On Windows, tagging or batch renaming a clip that is online-only in Dropbox or OneDrive, and that frename had not read before, no longer deletes the comment and in/out points inside the video. A comment you type on such a clip is added below the one in the video.
