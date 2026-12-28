@@ -9,11 +9,11 @@
 //! ISO media files in a top-level `uuid` box with the XMP UUID.
 
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 /// UUID of the top-level box holding XMP in ISO media files (XMP Specification, part 3).
-pub(super) const XMP_UUID: [u8; 16] = [
+const XMP_UUID: [u8; 16] = [
     0xBE, 0x7A, 0xCF, 0xCB, 0x97, 0xA9, 0x42, 0xE8, 0x9C, 0x71, 0x99, 0x94, 0x91, 0xE3, 0xAF, 0xAC,
 ];
 
@@ -76,47 +76,43 @@ pub(super) fn is_cut_short(path: &Path) -> bool {
     is_movie(path) && missing().unwrap_or(false)
 }
 
-/// Whether the movie header (`moov`) has to stay where it is, so that XMP cannot go into the file.
-/// The toolkit keeps the XMP of a QuickTime file in the header, and moves the larger header to
-/// the end of the file. In a fragmented file (OBS records them) the header must come before the
-/// first fragment (`moof`): behind it, other programs cannot open the video any more (#795).
+/// A fragmented file (OBS records them) whose movie header (`moov`) stands before the first
+/// fragment (`moof`), by where its XMP goes. The header must stay there: behind the fragments,
+/// other programs cannot open the video any more (#795). The toolkit moves it there when it grows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fragmented {
+    /// Into the header: nothing can be written.
+    QuickTime,
+    /// Into a box of its own. The toolkit copies some of the XMP into the header all the same (a
+    /// start timecode, a copyright), so frename writes that box itself ([`write_xmp_box`], #800).
+    Other,
+}
+
+/// Whether the file is fragmented, with its header in front. One whose header is behind the
+/// fragments already cannot get worse.
 ///
-/// XMP another program has put into such a header is not read either: frename could not change it.
-/// The file's name does not matter.
-pub(super) fn header_must_stay(path: &Path) -> bool {
-    fragmented_behind_header(path, true)
-}
-
-/// Whether the file, of any brand, is fragmented with its header in front. In an mp4 the XMP has
-/// a box of its own, but a copyright in it goes into the header too (#800).
-pub(super) fn is_fragmented(path: &Path) -> bool {
-    fragmented_behind_header(path, false)
-}
-
-/// Whether a movie header stands before the first fragment. The answer is known there, so the
-/// thousands of fragments after it are not read, and a file cut short later counts too.
-/// `quicktime_only`: a file of another brand is not looked at further.
-fn fragmented_behind_header(path: &Path, quicktime_only: bool) -> bool {
-    let before_a_fragment = || -> io::Result<bool> {
+/// The answer is known at the first fragment, so the thousands after it are not read, and a file
+/// cut short later counts too. The file's name does not matter.
+pub(super) fn fragmented(path: &Path) -> Option<Fragmented> {
+    let before_a_fragment = || -> io::Result<Option<Fragmented>> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
-        let (mut pos, mut header) = (0, false);
+        // Without a brand in front, the toolkit takes the file for an old QuickTime movie.
+        let (mut pos, mut header, mut kind) = (0, false, Fragmented::QuickTime);
         while let Some(b) = read_header(&mut file, pos, len)? {
             match &b.kind {
-                // A brand of its own. A file without this box in front counts as QuickTime: the
-                // toolkit takes it for an old movie, whatever its first box is.
-                b"ftyp" if pos == 0 && quicktime_only && !has_quicktime_brand(&mut file, &b)? => {
-                    return Ok(false)
+                b"ftyp" if pos == 0 && !has_quicktime_brand(&mut file, &b)? => {
+                    kind = Fragmented::Other
                 }
                 b"moov" => header = true,
-                b"moof" => return Ok(header),
+                b"moof" => return Ok(header.then_some(kind)),
                 _ => {}
             }
             pos = b.end;
         }
-        Ok(false)
+        Ok(None)
     };
-    before_a_fragment().unwrap_or(false)
+    before_a_fragment().unwrap_or(None)
 }
 
 /// Whether `ftyp` names QuickTime as the file's brand or as one it is compatible with. The
@@ -172,6 +168,52 @@ fn scan(path: &Path) -> io::Result<Option<Option<String>>> {
         in_uuid.or(in_udta)
     };
     Ok(Some(packet))
+}
+
+/// Write `packet` as the XMP of an ISO media file: into its XMP box when it fits there, else into a
+/// new box at the end of the file, and the old one becomes free space. No other box changes. The new
+/// box is whole before the old one goes, so a crash in between leaves the old XMP or both; a reader
+/// takes the last. An `InvalidData` error means that the boxes do not fill the file, so that nothing
+/// can be added after them (a copy that did not finish); nothing is written then.
+pub(super) fn write_xmp_box(path: &Path, packet: &[u8]) -> io::Result<()> {
+    let mut file = File::options().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    let (mut pos, mut old) = (0, None);
+    while let Some(b) = read_header(&mut file, pos, len)? {
+        // Size 0: the box goes to the end of the file, wherever that is.
+        if read_bytes(&mut file, pos, 4)? == [0; 4] {
+            return Err(invalid());
+        }
+        if &b.kind == b"uuid" && b.len() >= 16 && read_bytes(&mut file, b.payload, 16)? == XMP_UUID
+        {
+            old = Some((pos, b.payload + 16, b.end));
+        }
+        pos = b.end;
+    }
+    if pos != len {
+        return Err(invalid());
+    }
+    let new_len = packet.len() as u64;
+    if let Some((_, start, end)) = old.filter(|(_, start, end)| end - start >= new_len) {
+        // Padded with spaces, as XMP packets are.
+        let mut padded = packet.to_vec();
+        padded.resize((end - start) as usize, b' ');
+        file.seek(SeekFrom::Start(start))?;
+        return file.write_all(&padded);
+    }
+    let size = u32::try_from(new_len + 24).map_err(|_| invalid())?;
+    let new_box = [&size.to_be_bytes()[..], b"uuid", &XMP_UUID, packet].concat();
+    file.seek(SeekFrom::Start(len))?;
+    if let Err(e) = file.write_all(&new_box) {
+        // A full disk: no half a box stays behind.
+        let _ = file.set_len(len);
+        return Err(e);
+    }
+    if let Some((start, _, _)) = old {
+        file.seek(SeekFrom::Start(start + 4))?;
+        file.write_all(b"free")?;
+    }
+    Ok(())
 }
 
 /// `moov/udta/XMP_`, if present.
@@ -305,33 +347,92 @@ mod tests {
         [&size.to_be_bytes()[..], kind, payload].concat()
     }
 
-    /// #795: only a QuickTime header that stands before a fragment must stay there.
+    /// #795: a header that stands before a fragment must stay there.
     #[test]
-    fn the_header_must_stay_before_the_fragments_of_a_quicktime_file() {
-        let dir = crate::test_support::fresh_dir("bmff-header-must-stay");
+    fn a_file_with_its_header_before_a_fragment_is_fragmented() {
+        let dir = crate::test_support::fresh_dir("bmff-fragmented");
         let quicktime = &boxed(b"ftyp", b"qt  \0\0\0\0qt  ")[..];
         let also_quicktime = &boxed(b"ftyp", b"isom\0\0\0\0mp42qt  ")[..];
         let mp4 = &boxed(b"ftyp", b"isom\0\0\0\0isommp41")[..];
         let (header, fragment) = (&boxed(b"moov", &[0; 8])[..], &boxed(b"moof", &[0; 8])[..]);
         let data = &boxed(b"mdat", &[0; 8])[..];
         let other = &boxed(b"junk", &[0; 8])[..];
-        for (name, boxes, must_stay) in [
-            ("fragmented", vec![quicktime, header, fragment, data], true),
-            ("data first", vec![quicktime, header, data, fragment], true),
-            ("two brands", vec![also_quicktime, header, fragment], true),
-            ("no brand", vec![header, fragment, data], true),
-            ("cut", vec![quicktime, header, fragment, &data[..12]], true),
-            ("mp4", vec![mp4, header, fragment, data], false),
-            ("whole", vec![quicktime, header, data], false),
-            ("moved", vec![quicktime, fragment, data, header], false),
-            ("other box first", vec![other, header, fragment], true),
-            ("late brand", vec![data, mp4, header, fragment], true),
+        let in_header = Some(Fragmented::QuickTime);
+        for (name, boxes, kind) in [
+            (
+                "fragmented",
+                vec![quicktime, header, fragment, data],
+                in_header,
+            ),
+            (
+                "data first",
+                vec![quicktime, header, data, fragment],
+                in_header,
+            ),
+            (
+                "two brands",
+                vec![also_quicktime, header, fragment],
+                in_header,
+            ),
+            ("no brand", vec![header, fragment, data], in_header),
+            (
+                "cut",
+                vec![quicktime, header, fragment, &data[..12]],
+                in_header,
+            ),
+            (
+                "mp4",
+                vec![mp4, header, fragment, data],
+                Some(Fragmented::Other),
+            ),
+            ("whole", vec![quicktime, header, data], None),
+            ("moved", vec![quicktime, fragment, data, header], None),
+            ("other box first", vec![other, header, fragment], in_header),
+            ("late brand", vec![data, mp4, header, fragment], in_header),
         ] {
             let file = temp_file(&dir, &format!("{name}.mov"), &boxes.concat());
-            assert_eq!(header_must_stay(&file), must_stay, "{name}");
-            let fragmented = must_stay || name == "mp4";
-            assert_eq!(is_fragmented(&file), fragmented, "{name}");
+            assert_eq!(fragmented(&file), kind, "{name}");
         }
-        assert!(!header_must_stay(Path::new("C:/no/such/file.mov")));
+        assert_eq!(fragmented(Path::new("C:/no/such/file.mov")), None);
+    }
+
+    /// #800: only the XMP box changes, and a file whose boxes do not fill it is left alone.
+    #[test]
+    fn an_xmp_box_is_added_filled_again_or_replaced() {
+        let dir = crate::test_support::fresh_dir("bmff-write-xmp");
+        let video = [boxed(b"ftyp", b"isom\0\0\0\0"), boxed(b"moov", &[0; 8])].concat();
+        let file = temp_file(&dir, "clip.mp4", &video);
+        let kinds = |file: &Path| -> Vec<[u8; 4]> {
+            let mut open = File::open(file).expect("open");
+            let len = open.metadata().expect("metadata").len();
+            let (mut pos, mut kinds) = (0, Vec::new());
+            while let Some(b) = read_header(&mut open, pos, len).expect("whole boxes") {
+                kinds.push(b.kind);
+                pos = b.end;
+            }
+            kinds
+        };
+        for (packet, expected) in [
+            ("<a long packet/>", &[*b"ftyp", *b"moov", *b"uuid"][..]),
+            ("<short/>", &[*b"ftyp", *b"moov", *b"uuid"]),
+            (
+                "<a much longer packet/>",
+                &[*b"ftyp", *b"moov", *b"free", *b"uuid"],
+            ),
+        ] {
+            write_xmp_box(&file, packet.as_bytes()).expect("written");
+            assert_eq!(kinds(&file), expected, "{packet}");
+            assert_eq!(find_xmp_packet(&file), Some(Some(packet.to_string())));
+            assert!(std::fs::read(&file).expect("clip").starts_with(&video));
+        }
+
+        let to_the_end = [&video[..], &[0; 4], b"mdat", &[1; 9]].concat();
+        let cut = [&video[..], &boxed(b"mdat", &[1; 9])[..12]].concat();
+        for bytes in [to_the_end, cut] {
+            let file = temp_file(&dir, "other.mp4", &bytes);
+            let error = write_xmp_box(&file, b"<x/>").expect_err("refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(std::fs::read(&file).expect("clip"), bytes);
+        }
     }
 }

@@ -37,19 +37,17 @@ fn line_for(path: &Path) -> Option<(CachedFile, xmp::XmpFields)> {
 /// list, dropping `old`'s line when the file was renamed. The save may have changed the XMP
 /// (and with it the file's size) or the name, and either would make the old line miss.
 pub(crate) fn refresh_after_save(old: &Path, new: &Path) {
-    let Some(folder) = new.parent() else { return };
-    let old_name = old.file_name().and_then(|n| n.to_str()).map(str::to_string);
-    let remove: Vec<String> = old_name.filter(|_| old != new).into_iter().collect();
-    let upsert: Vec<CachedFile> = line_for(new).map(|(line, _)| line).into_iter().collect();
-    if upsert.is_empty() && remove.is_empty() {
-        // Nothing to list, but an older frename may have listed it: that line still matches the
-        // file and would show the old comment (#800).
+    if old == new {
+        // Also drops the line of a clip that has none now: an older frename may have listed one
+        // that cannot hold XMP, and that line still matches the file (#800).
         reload_line(new);
         return;
     }
-    if !remove.is_empty() || !upsert.is_empty() {
-        FolderTagStore::update_file_cache(folder, &remove, upsert);
-    }
+    let Some(folder) = new.parent() else { return };
+    let old_name = old.file_name().and_then(|n| n.to_str()).map(str::to_string);
+    let remove: Vec<String> = old_name.into_iter().collect();
+    let upsert: Vec<CachedFile> = line_for(new).map(|(line, _)| line).into_iter().collect();
+    FolderTagStore::update_file_cache(folder, &remove, upsert);
 }
 
 /// Drop the file list's line for the file at `path` and read one from the file again. Returns

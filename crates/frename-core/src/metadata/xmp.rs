@@ -16,18 +16,18 @@ use std::time::SystemTime;
 
 use xmp_toolkit::{xmp_ns, OpenFileOptions, XmpError, XmpFile, XmpMeta, XmpValue};
 
+use super::bmff::{self, Fragmented};
 use super::markers_xmp::{apply_markers, markers_of};
 use crate::markers::Marker;
 
 const DESCRIPTION: &str = "description";
-const RIGHTS: &str = "rights";
 const DEFAULT_LANGUAGE: &str = "x-default";
 
 /// Why XMP could not be written into the file.
 #[derive(Debug)]
 pub(super) enum XmpWriteError {
     /// XMP cannot go in this file: the format has no smart XMP handler (e.g. `.txt`, `.zip`), or
-    /// the write would harm the video (see [`super::bmff::header_must_stay`]).
+    /// the write would harm the video (see [`Fragmented::QuickTime`]).
     Unsupported,
     Toolkit(XmpError),
     Io(std::io::Error),
@@ -75,34 +75,15 @@ pub(super) fn read(path: &Path) -> XmpFields {
 /// Like [`read`], but `None` when the file cannot hold XMP or is a cloud placeholder,
 /// so a caller can tell "no XMP here" from "XMP cannot go here".
 pub(super) fn probe(path: &Path) -> Option<XmpFields> {
-    if is_cloud_placeholder(path) || super::bmff::header_must_stay(path) {
+    if is_cloud_placeholder(path) || in_a_fixed_header(path) {
         return None;
     }
     // MOV/MP4: read the packet straight from its box, which a folder scan needs to be fast.
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
-        return from_packet(path, packet, fields_of);
+        let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
+        return Some(meta.map(|meta| fields_of(&meta)).unwrap_or_default());
     }
     probe_with_toolkit(path)
-}
-
-/// What `read` finds in the XMP packet of the MOV/MP4 at `path`, or nothing when it has none.
-/// `None` when the XMP cannot be changed.
-fn from_packet<T: Default>(
-    path: &Path,
-    packet: Option<String>,
-    read: impl FnOnce(&XmpMeta) -> T,
-) -> Option<T> {
-    let Some(meta) = packet.and_then(|packet| packet.parse::<XmpMeta>().ok()) else {
-        return Some(T::default());
-    };
-    (!write_moves_header(&meta, super::bmff::is_fragmented(path))).then(|| read(&meta))
-}
-
-/// Whether writing `meta` into a file would move its movie header behind its fragments, so that
-/// other programs cannot open the video (#800). The toolkit copies the copyright of an mp4 into
-/// the header, which may not fit there any more. `fragmented`: see [`super::bmff::is_fragmented`].
-fn write_moves_header(meta: &XmpMeta, fragmented: bool) -> bool {
-    fragmented && meta.contains_property(xmp_ns::DC, RIGHTS)
 }
 
 /// [`probe`] through the XMP Toolkit's file handlers, for every format they know.
@@ -135,13 +116,7 @@ pub(super) fn write(
     comment: Option<&str>,
     segment: Option<Segment>,
 ) -> Result<bool, XmpWriteError> {
-    // Asked before the toolkit has the file open, which Windows may not share.
-    let fragmented = super::bmff::is_fragmented(path);
-    let mut file = open_to_write(path)?;
-    let mut meta = match file.xmp() {
-        Some(meta) => meta,
-        None => XmpMeta::new()?,
-    };
+    let (update, mut meta) = Update::open(path)?;
     // Outer `None`: leave the marker alone; inner `None`: remove it.
     let target_range = segment
         .map(|s| (s, s.range_ms(clip_duration_ms(&meta))))
@@ -152,7 +127,7 @@ pub(super) fn write(
     let comment = comment.as_deref().filter(|c| description(&meta) != *c);
     let range = target_range.filter(|r| in_out_range(&meta) != *r);
     if comment.is_none() && range.is_none() {
-        file.close();
+        update.close();
         return Ok(segment_stored);
     }
     if let Some(comment) = comment {
@@ -165,14 +140,7 @@ pub(super) fn write(
     if let Some(range) = range {
         set_in_out_range(&mut meta, range)?;
     }
-    if write_moves_header(&meta, fragmented) || !file.can_put_xmp(&meta) {
-        file.close();
-        return Err(XmpWriteError::Unsupported);
-    }
-    let times = FileTimes::read(path)?;
-    file.put_xmp(&meta)?;
-    file.try_close()?;
-    times.restore(path)?;
+    update.write(path, &meta)?;
     Ok(segment_stored)
 }
 
@@ -187,11 +155,12 @@ pub(super) fn xmp_text(text: &str) -> String {
 /// The clip markers in the file's XMP (see [`super::markers_xmp`]). `None` when the file cannot
 /// hold XMP or is a cloud placeholder; empty when it has no markers.
 pub(super) fn read_markers(path: &Path) -> Option<Vec<Marker>> {
-    if is_cloud_placeholder(path) || super::bmff::header_must_stay(path) {
+    if is_cloud_placeholder(path) || in_a_fixed_header(path) {
         return None;
     }
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
-        return from_packet(path, packet, markers_of);
+        let meta = packet.and_then(|packet| packet.parse::<XmpMeta>().ok());
+        return Some(meta.map(|meta| markers_of(&meta)).unwrap_or_default());
     }
     let mut file = open(path, OpenFileOptions::default().for_read()).ok()?;
     let markers = file.xmp().map(|meta| markers_of(&meta)).unwrap_or_default();
@@ -218,34 +187,70 @@ pub(super) fn write_markers(
     markers: &[Marker],
     known: &HashSet<String>,
 ) -> Result<(), XmpWriteError> {
-    // Asked before the toolkit has the file open, which Windows may not share.
-    let fragmented = super::bmff::is_fragmented(path);
-    let mut file = open_to_write(path)?;
-    let mut meta = match file.xmp() {
-        Some(meta) => meta,
-        None => XmpMeta::new()?,
-    };
+    let (update, mut meta) = Update::open(path)?;
     if !apply_markers(&mut meta, markers, known)? {
-        file.close();
+        update.close();
         return Ok(());
     }
-    if write_moves_header(&meta, fragmented) || !file.can_put_xmp(&meta) {
-        file.close();
-        return Err(XmpWriteError::Unsupported);
-    }
-    let times = FileTimes::read(path)?;
-    file.put_xmp(&meta)?;
-    file.try_close()?;
-    times.restore(path)?;
-    Ok(())
+    update.write(path, &meta)
 }
 
-/// Open to write XMP, unless that would harm the video (#795).
-fn open_to_write(path: &Path) -> Result<XmpFile, XmpWriteError> {
-    if super::bmff::header_must_stay(path) {
-        return Err(XmpWriteError::Unsupported);
+/// Whether the file's XMP belongs into a header that cannot change (see [`Fragmented::QuickTime`]).
+/// XMP another program put there is not read either: frename could not change it.
+fn in_a_fixed_header(path: &Path) -> bool {
+    bmff::fragmented(path) == Some(Fragmented::QuickTime)
+}
+
+/// A file open for an update of its XMP.
+struct Update {
+    file: XmpFile,
+    /// The toolkit only reads the file: frename writes the XMP box (see [`Fragmented::Other`]).
+    own_box: bool,
+}
+
+impl Update {
+    /// Open the file and read its XMP.
+    fn open(path: &Path) -> Result<(Self, XmpMeta), XmpWriteError> {
+        let fragmented = bmff::fragmented(path);
+        let options = match fragmented {
+            None => OpenFileOptions::default().for_update(),
+            Some(Fragmented::Other) => OpenFileOptions::default().for_read(),
+            Some(Fragmented::QuickTime) => return Err(XmpWriteError::Unsupported),
+        };
+        let mut file = open(path, options)?;
+        let meta = match file.xmp() {
+            Some(meta) => meta,
+            None => XmpMeta::new()?,
+        };
+        let own_box = fragmented.is_some();
+        Ok((Self { file, own_box }, meta))
     }
-    open(path, OpenFileOptions::default().for_update())
+
+    /// Nothing to write.
+    fn close(mut self) {
+        self.file.close();
+    }
+
+    /// Write `meta` into the file at `path`, which keeps its times.
+    fn write(mut self, path: &Path, meta: &XmpMeta) -> Result<(), XmpWriteError> {
+        if !self.own_box && !self.file.can_put_xmp(meta) {
+            self.file.close();
+            return Err(XmpWriteError::Unsupported);
+        }
+        let times = FileTimes::read(path)?;
+        if self.own_box {
+            self.file.close();
+            bmff::write_xmp_box(path, meta.to_string().as_bytes()).map_err(|e| match e.kind() {
+                std::io::ErrorKind::InvalidData => XmpWriteError::Unsupported,
+                _ => XmpWriteError::Io(e),
+            })?;
+        } else {
+            self.file.put_xmp(meta)?;
+            self.file.try_close()?;
+        }
+        times.restore(path)?;
+        Ok(())
+    }
 }
 
 /// Open with the format's smart handler only. Packet scanning would read a whole unknown
@@ -676,40 +681,43 @@ mod tests {
         }
     }
 
-    /// #800: a copyright in the XMP of a fragmented mp4 would make its header grow and move.
+    /// #800: the toolkit copies a start timecode and a copyright into the header of an mp4. In a
+    /// fragmented one the header grew and moved behind the fragments, where other programs do not
+    /// find it. frename writes the XMP box itself, and nothing else in the video changes.
     #[test]
-    fn nothing_is_written_into_a_fragmented_mp4_with_a_copyright() {
+    fn a_fragmented_mp4_keeps_its_header_in_front() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mp4");
-        let video = std::fs::read(fixture).expect("fixture");
-        let dir = crate::test_support::fresh_dir("xmp-fragmented-mp4");
-        for (name, property, writable) in [
-            ("copyright.mp4", RIGHTS, false),
-            ("title.mp4", "title", true),
-        ] {
-            let mut meta = XmpMeta::new().expect("meta");
-            // The toolkit copies only a text with a named language into the header.
-            meta.set_localized_text(xmp_ns::DC, property, Some("en"), "en-US", "A. Name")
-                .expect("text");
-            let packet = meta.to_string();
-            let payload = [&super::super::bmff::XMP_UUID[..], packet.as_bytes()].concat();
-            let size = u32::try_from(payload.len() + 8).expect("a small box");
-            let xmp_box = [&size.to_be_bytes()[..], b"uuid", &payload].concat();
-            let file = dir.join(name);
-            std::fs::write(&file, [&video[..], &xmp_box].concat()).expect("clip");
+        // It has a timecode track.
+        let video = std::fs::read(&fixture).expect("fixture");
+        let file = crate::test_support::fresh_dir("xmp-fragmented-mp4").join("clip.mp4");
+        std::fs::write(&file, &video).expect("clip");
+        let mut meta = XmpMeta::new().expect("meta");
+        meta.set_localized_text(xmp_ns::DC, "rights", None, "en-US", "A. Name")
+            .expect("copyright");
+        bmff::write_xmp_box(&file, meta.to_string().as_bytes()).expect("XMP of another program");
+        let modified = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+        let before = modified(&file);
+        let points = segment(Some(0.1), Some(0.3));
+        let mut marker = Marker::new(200);
+        marker.name = "Лев".to_string();
 
-            assert_eq!(probe(&file).is_some(), writable, "{name}");
-            assert_eq!(read_markers(&file).is_some(), writable, "{name}");
-            assert_eq!(write(&file, Some("Good take"), None).is_ok(), writable);
-            let markers = write_markers(&file, &[Marker::new(100)], &HashSet::new());
-            assert_eq!(markers.is_ok(), writable, "{name}");
+        assert!(write(&file, Some("Good take"), Some(points)).expect("written"));
+        write_markers(&file, &[marker.clone()], &HashSet::new()).expect("markers");
+        write(&file, Some(&"A long comment. ".repeat(400)), None).expect("a longer one");
+        write(&file, Some("Козёл"), None).expect("a shorter one");
 
-            let after = std::fs::read(&file).expect("clip");
-            assert_eq!(
-                &after[..video.len()],
-                &video[..],
-                "{name}: the video changed"
-            );
-        }
+        assert!(std::fs::read(&file).expect("clip").starts_with(&video));
+        assert_eq!(modified(&file), before);
+        let fields = probe(&file).expect("fields");
+        assert_eq!(fields.comment, "Козёл");
+        assert_eq!(fields.segment, points);
+        assert_eq!(read_markers(&file).expect("markers")[0].name, marker.name);
+        // The toolkit, and so Premiere, reads the same, and the copyright is still there.
+        assert_eq!(probe_with_toolkit(&file).expect("toolkit"), fields);
+        let rights = read_meta(&file)
+            .localized_text(xmp_ns::DC, "rights", None, "en-US")
+            .map(|(text, _)| text.value);
+        assert_eq!(rights.as_deref(), Some("A. Name"));
     }
 
     #[test]

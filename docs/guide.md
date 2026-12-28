@@ -329,8 +329,7 @@ The progress bar shows what you have noted about a clip:
 
 Some formats, such as mkv, cannot hold comments, in/out points or markers inside them; for those,
 frename keeps the comment, with the in/out line, in `.comment.txt` whatever Settings say, and the pin
-button is off. mp4 and mov hold everything, except a fragmented mov (a recording option in OBS)
-and a fragmented mp4 whose metadata names a copyright owner:
+button is off. mp4 and mov hold everything, except a fragmented mov (a recording option in OBS):
 writing into one would make the video unreadable for other programs, so frename treats it like mkv.
 To have markers in Premiere, record as mp4 or as a normal mov.
 
