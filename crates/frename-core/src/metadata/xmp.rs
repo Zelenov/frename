@@ -25,7 +25,8 @@ const DEFAULT_LANGUAGE: &str = "x-default";
 /// Why XMP could not be written into the file.
 #[derive(Debug)]
 pub(super) enum XmpWriteError {
-    /// The format has no smart XMP handler (e.g. `.txt`, `.zip`): XMP cannot go in this file.
+    /// XMP cannot go in this file: the format has no smart XMP handler (e.g. `.txt`, `.zip`), or
+    /// the write would harm the video (see [`super::bmff::header_must_stay`]).
     Unsupported,
     Toolkit(XmpError),
     Io(std::io::Error),
@@ -73,7 +74,7 @@ pub(super) fn read(path: &Path) -> XmpFields {
 /// Like [`read`], but `None` when the file cannot hold XMP or is a cloud placeholder,
 /// so a caller can tell "no XMP here" from "XMP cannot go here".
 pub(super) fn probe(path: &Path) -> Option<XmpFields> {
-    if is_cloud_placeholder(path) {
+    if is_cloud_placeholder(path) || super::bmff::header_must_stay(path) {
         return None;
     }
     // MOV/MP4: read the packet straight from its box, which a folder scan needs to be fast.
@@ -114,7 +115,7 @@ pub(super) fn write(
     comment: Option<&str>,
     segment: Option<Segment>,
 ) -> Result<bool, XmpWriteError> {
-    let mut file = open(path, OpenFileOptions::default().for_update())?;
+    let mut file = open_to_write(path)?;
     let mut meta = match file.xmp() {
         Some(meta) => meta,
         None => XmpMeta::new()?,
@@ -164,7 +165,7 @@ pub(super) fn xmp_text(text: &str) -> String {
 /// The clip markers in the file's XMP (see [`super::markers_xmp`]). `None` when the file cannot
 /// hold XMP or is a cloud placeholder; empty when it has no markers.
 pub(super) fn read_markers(path: &Path) -> Option<Vec<Marker>> {
-    if is_cloud_placeholder(path) {
+    if is_cloud_placeholder(path) || super::bmff::header_must_stay(path) {
         return None;
     }
     if let Some(packet) = super::bmff::find_xmp_packet(path) {
@@ -196,7 +197,7 @@ pub(super) fn write_markers(
     markers: &[Marker],
     known: &HashSet<String>,
 ) -> Result<(), XmpWriteError> {
-    let mut file = open(path, OpenFileOptions::default().for_update())?;
+    let mut file = open_to_write(path)?;
     let mut meta = match file.xmp() {
         Some(meta) => meta,
         None => XmpMeta::new()?,
@@ -214,6 +215,14 @@ pub(super) fn write_markers(
     file.try_close()?;
     times.restore(path)?;
     Ok(())
+}
+
+/// Open to write XMP, unless that would harm the video (#795).
+fn open_to_write(path: &Path) -> Result<XmpFile, XmpWriteError> {
+    if super::bmff::header_must_stay(path) {
+        return Err(XmpWriteError::Unsupported);
+    }
+    open(path, OpenFileOptions::default().for_update())
 }
 
 /// Open with the format's smart handler only. Packet scanning would read a whole unknown
@@ -613,6 +622,35 @@ mod tests {
         assert_eq!(fast, probe_with_toolkit(&file).expect("fields"));
         assert_eq!(fast.comment, "Козёл 🐐");
         assert_eq!(fast.segment, segment(Some(0.05), Some(0.15)));
+    }
+
+    /// #795: the toolkit would move the header of a fragmented QuickTime file behind its
+    /// fragments, where other programs do not find it. Nothing is written into such a file, and
+    /// it reads as one that cannot hold XMP. So does one a crash of the recorder cut short.
+    #[test]
+    fn nothing_is_written_into_a_fragmented_quicktime_file() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
+        let whole = std::fs::read(fixture).expect("fixture");
+        let dir = crate::test_support::fresh_dir("xmp-fragmented");
+        let points = segment(Some(0.1), Some(0.2));
+        for (name, bytes) in [
+            ("whole.mov", &whole[..]),
+            ("cut.mov", &whole[..whole.len() - 200]),
+        ] {
+            let file = dir.join(name);
+            std::fs::write(&file, bytes).expect("clip");
+
+            for (comment, points) in [(Some("Good take"), None), (None, Some(points))] {
+                let result = write(&file, comment, points);
+                assert!(matches!(result, Err(XmpWriteError::Unsupported)), "{name}");
+            }
+            let result = write_markers(&file, &[Marker::new(100)], &HashSet::new());
+            assert!(matches!(result, Err(XmpWriteError::Unsupported)), "{name}");
+
+            assert!(std::fs::read(&file).expect("clip") == bytes, "{name}");
+            assert_eq!(probe(&file), None, "{name}");
+            assert_eq!(read_markers(&file), None, "{name}");
+        }
     }
 
     #[test]

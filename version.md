@@ -2,6 +2,10 @@
 ## Fixed
 - Markers you add to a video that is still being copied, or was cut short, are no longer lost when you leave the clip. They stay on the clip, and a note says why they are not saved yet. When the copy is done, open the clip and leave it again to save them.
 
+# 0.350
+## Fixed
+- Saving a comment, a marker or an in/out point no longer makes a fragmented `.mov` (a recording option in OBS) unreadable for other programs. The comment and the in/out points of such a clip now go to its `.comment.txt` file, and it cannot have markers, as with mkv.
+
 # 0.349
 ## Fixed
 - On Windows, a save now waits a moment when an antivirus, the search indexer or a sync program has the file open. Before, the clip could keep its old name, or its comment was not saved, though nobody was using the file.

@@ -76,6 +76,43 @@ pub(super) fn is_cut_short(path: &Path) -> bool {
     is_movie(path) && missing().unwrap_or(false)
 }
 
+/// Whether the movie header (`moov`) has to stay where it is, so that XMP cannot go into the file.
+/// The toolkit keeps the XMP of a QuickTime file in the header, and moves the larger header to
+/// the end of the file. In a fragmented file (OBS records them) the header must come before the
+/// first fragment (`moof`): behind it, other programs cannot open the video any more (#795).
+///
+/// XMP another program has put into such a header is not read either: frename could not change it.
+/// The answer is known at the first fragment, so the thousands after it are not read, and a file
+/// cut short later counts too. The file's name does not matter.
+pub(super) fn header_must_stay(path: &Path) -> bool {
+    let before_a_fragment = || -> io::Result<bool> {
+        let mut file = File::open(path)?;
+        let len = file.metadata()?.len();
+        let (mut pos, mut header) = (0, false);
+        while let Some(b) = read_header(&mut file, pos, len)? {
+            match &b.kind {
+                // Without this box in front, the toolkit takes the file for an old QuickTime movie.
+                b"ftyp" if pos == 0 && !has_quicktime_brand(&mut file, &b)? => return Ok(false),
+                b"moov" => header = true,
+                b"moof" => return Ok(header),
+                _ if pos == 0 && !FIRST_BOXES.contains(&&b.kind) => return Ok(false),
+                _ => {}
+            }
+            pos = b.end;
+        }
+        Ok(false)
+    };
+    before_a_fragment().unwrap_or(false)
+}
+
+/// Whether `ftyp` names QuickTime as the file's brand or as one it is compatible with. The
+/// toolkit goes by the compatible brands.
+fn has_quicktime_brand(file: &mut File, ftyp: &BoxHeader) -> io::Result<bool> {
+    // The brand, its version (four bytes that are no brand), then the compatible brands.
+    let brands = read_bytes(file, ftyp.payload, ftyp.len().min(1024) as usize)?;
+    Ok(brands.as_chunks::<4>().0.contains(b"qt  "))
+}
+
 /// Whether the file does not start with a box a MOV/MP4 can start with, whatever its name.
 /// A file that cannot be opened is not damaged, just unavailable.
 pub(super) fn content_is_not_a_movie(path: &Path) -> bool {
@@ -246,5 +283,39 @@ mod tests {
         leftovers.extend_from_slice(b"junk");
         assert!(!is_cut_short(&temp_file(&dir, "leftovers.mov", &leftovers)));
         assert!(!is_cut_short(Path::new("C:/no/such/file.mp4")));
+    }
+
+    /// A box of `kind` around `payload`.
+    fn boxed(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let size = u32::try_from(payload.len() + 8).expect("a small box");
+        [&size.to_be_bytes()[..], kind, payload].concat()
+    }
+
+    /// #795: only a QuickTime header that stands before a fragment must stay there.
+    #[test]
+    fn the_header_must_stay_before_the_fragments_of_a_quicktime_file() {
+        let dir = crate::test_support::fresh_dir("bmff-header-must-stay");
+        let quicktime = &boxed(b"ftyp", b"qt  \0\0\0\0qt  ")[..];
+        let also_quicktime = &boxed(b"ftyp", b"isom\0\0\0\0mp42qt  ")[..];
+        let mp4 = &boxed(b"ftyp", b"isom\0\0\0\0isommp41")[..];
+        let (header, fragment) = (&boxed(b"moov", &[0; 8])[..], &boxed(b"moof", &[0; 8])[..]);
+        let data = &boxed(b"mdat", &[0; 8])[..];
+        let other = &boxed(b"RIFF", &[0; 8])[..];
+        for (name, boxes, must_stay) in [
+            ("fragmented", vec![quicktime, header, fragment, data], true),
+            ("data first", vec![quicktime, header, data, fragment], true),
+            ("two brands", vec![also_quicktime, header, fragment], true),
+            ("no brand", vec![header, fragment, data], true),
+            ("cut", vec![quicktime, header, fragment, &data[..12]], true),
+            ("mp4", vec![mp4, header, fragment, data], false),
+            ("whole", vec![quicktime, header, data], false),
+            ("moved", vec![quicktime, fragment, data, header], false),
+            ("other", vec![other, header, fragment], false),
+            ("late brand", vec![data, mp4, header, fragment], true),
+        ] {
+            let file = temp_file(&dir, &format!("{name}.mov"), &boxes.concat());
+            assert_eq!(header_must_stay(&file), must_stay, "{name}");
+        }
+        assert!(!header_must_stay(Path::new("C:/no/such/file.mov")));
     }
 }
