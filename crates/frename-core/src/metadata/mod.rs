@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::RwLock;
 
 use crate::markers::Marker;
-use crate::tags::FileSnapshot;
+use crate::tags::{FileSnapshot, Unread};
 
 pub(crate) use conversion::{clear_moved_xmp, Inspection};
 pub use conversion::{MetadataMove, MoveOutcome};
@@ -365,6 +365,14 @@ pub(crate) fn load(
             return;
         }
     };
+    // Nothing was read from an online-only file: its values are unknown, not empty.
+    let online_only = matches!(source, XmpSource::Read) && xmp::is_cloud_placeholder(path);
+    snapshot.set_unread(Unread {
+        comment: online_only && comment_from_xmp,
+        points: online_only
+            && !comment_has_in_out
+            && (comment_from_xmp || storage.in_out == InOutStorage::InVideo),
+    });
     snapshot.set_marker_count(fields.markers);
     if comment_from_xmp {
         let (comment, segment) = in_out_line::split_in_out_line(&fields.comment);
@@ -574,13 +582,18 @@ pub(crate) fn save_to_xmp(
     if snapshot.comment_loading() {
         return SavedToXmp::default();
     }
-    let comment_to_xmp = storage.comment == CommentStorage::InVideo;
+    // An unread comment stays in the video: what the editor typed meanwhile goes to the text file.
+    let comment_to_xmp = storage.comment == CommentStorage::InVideo && !snapshot.unread().comment;
     let in_out_to_xmp = storage.in_out == InOutStorage::InVideo;
-    if !comment_to_xmp && !in_out_to_xmp {
-        return SavedToXmp::default();
+    let points_left_alone = in_out_to_xmp && snapshot.points_unknown();
+    if !comment_to_xmp && (!in_out_to_xmp || points_left_alone) {
+        return SavedToXmp {
+            comment: false,
+            in_out: points_left_alone,
+        };
     }
     let comment = comment_to_xmp.then(|| stored_comment(snapshot, in_out_to_xmp));
-    let segment = in_out_to_xmp.then(|| snapshot.segment());
+    let segment = (in_out_to_xmp && !points_left_alone).then(|| snapshot.segment());
     let segment_stored = match xmp::write(path, comment.as_deref().map(str::trim), segment) {
         Ok(stored) => stored,
         Err(xmp::XmpWriteError::Unsupported) => return SavedToXmp::default(),
@@ -593,8 +606,8 @@ pub(crate) fn save_to_xmp(
             return SavedToXmp::default();
         }
     };
-    let in_out = in_out_to_xmp && segment_stored;
-    if comment_to_xmp && in_out_to_xmp && !segment_stored {
+    let in_out = in_out_to_xmp && (segment_stored || points_left_alone);
+    if comment_to_xmp && in_out_to_xmp && !in_out {
         // The marker cannot hold these points (an in past the clip end): the comment in the
         // video gets them as its in/out line.
         let with_line = stored_comment(snapshot, false);

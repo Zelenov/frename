@@ -55,6 +55,20 @@ pub fn space_after_tags() -> bool {
     SPACE_AFTER_TAGS.load(Ordering::Relaxed)
 }
 
+/// What the video holds that could not be read, so its empty value in a snapshot means "not
+/// known", not "none": the clip was online-only (#811).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unread {
+    pub comment: bool,
+    pub points: bool,
+}
+
+impl Unread {
+    pub(crate) fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FileSnapshot {
     tags: Vec<String>,
@@ -78,6 +92,8 @@ pub struct FileSnapshot {
     /// still loading: a folder scan defers that. Until it is loaded the snapshot does not know
     /// them, so saving it leaves them as they are in the file.
     comment_loading: bool,
+    /// What could not be read when the file was parsed. Kept when the editor enters a value.
+    unread: Unread,
 }
 
 impl FileSnapshot {
@@ -98,6 +114,7 @@ impl FileSnapshot {
             markers: None,
             marker_count: 0,
             comment_loading: false,
+            unread: Unread::default(),
         }
     }
 
@@ -192,6 +209,21 @@ impl FileSnapshot {
     }
     pub fn set_comment_loading(&mut self, pending: bool) {
         self.comment_loading = pending;
+    }
+    /// What the video holds that could not be read.
+    pub fn unread(&self) -> Unread {
+        self.unread
+    }
+    pub fn set_unread(&mut self, unread: Unread) {
+        self.unread = unread;
+    }
+    /// Whether the comment is empty only because it could not be read.
+    pub fn comment_unknown(&self) -> bool {
+        self.unread.comment && self.comment.trim().is_empty()
+    }
+    /// Whether there are no in/out points only because they could not be read.
+    pub fn points_unknown(&self) -> bool {
+        self.unread.points && self.segment().is_empty()
     }
 
     // ------------------------------------------------------------------

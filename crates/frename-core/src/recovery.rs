@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::markers::{Marker, MarkerColor};
-use crate::tags::{FileSnapshot, FileTagger, SaveAndReparse};
+use crate::tags::{FileSnapshot, FileTagger, SaveAndReparse, Unread};
 
 /// The entry layout; a file of another version is set aside, not read.
 const VERSION: u32 = 1;
@@ -104,6 +104,9 @@ pub struct Entry {
     /// entries written before it existed.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     spelling: String,
+    /// What of the clip could not be read, so applying the entry leaves it alone (#811).
+    #[serde(default, skip_serializing_if = "Unread::is_nothing")]
+    unread: Unread,
 }
 
 /// The name `snapshot` spells when it is not the name of `path` on disk, else empty: what an
@@ -142,6 +145,7 @@ impl Entry {
                 .markers()
                 .map(|markers| markers.iter().map(StoredMarker::new).collect()),
             spelling: spelling_of(path, snapshot),
+            unread: snapshot.unread(),
         }
     }
 
@@ -169,7 +173,7 @@ impl Entry {
 
     /// The state the entry holds, as a snapshot of the clip it was made on, spelled as the
     /// edits spell it (#656).
-    fn snapshot(&self) -> FileSnapshot {
+    pub(crate) fn snapshot(&self) -> FileSnapshot {
         let initial = if self.spelling.is_empty() {
             self.path
                 .file_name()
@@ -187,6 +191,7 @@ impl Entry {
         snapshot.set_comment(self.comment.clone());
         snapshot.set_segment_start(self.segment_start);
         snapshot.set_segment_end(self.segment_end);
+        snapshot.set_unread(self.unread);
         snapshot.set_markers(
             self.markers
                 .as_ref()
@@ -569,8 +574,10 @@ pub fn comment_or_points_not_saved(
     };
     let points_kept = same_point(points.start, saved.segment_start())
         && same_point(points.end, saved.segment_end());
-    tidy_comment(&wanted_text) != tidy_comment(saved.comment())
-        || (points_in_comment && !points_kept)
+    // What the clip was not read for is not changed by the save, and may read back now.
+    let comment_kept =
+        wanted.comment_unknown() || tidy_comment(&wanted_text) == tidy_comment(saved.comment());
+    !comment_kept || (points_in_comment && !points_kept && !wanted.points_unknown())
 }
 
 /// `comment` as a save may leave it: `\n` line endings, control characters as the spaces the

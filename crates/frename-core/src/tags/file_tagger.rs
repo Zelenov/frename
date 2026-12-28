@@ -54,6 +54,10 @@ impl FileTagger {
     /// the name already matches, `Failed` when the rename did not happen.
     pub fn sync_commented_tag(path: &Path, tag: &str) -> MoveOutcome {
         let mut snapshot = Self::parse(path, &FolderInfo::default());
+        // Whether an online-only clip has a comment is not known: its tag stays as it is.
+        if snapshot.comment_unknown() {
+            return MoveOutcome::NothingToMove;
+        }
         // Only the editor's own text counts; an AI description alone does not.
         let commented = crate::ai::has_editor_comment(snapshot.comment());
         let tagged = snapshot.tags().iter().any(|t| super::same_tag_name(t, tag));

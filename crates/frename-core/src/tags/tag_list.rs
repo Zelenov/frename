@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{
     tag::{Tag, TagId},
-    FileSnapshot, StoredTag,
+    FileSnapshot, StoredTag, Unread,
 };
 use crate::markers::{sort_markers, Marker};
 use crate::ordered::{OrderKey, OrderedCollection};
@@ -77,6 +77,8 @@ pub struct TagList<S> {
     initial_file_name: String,
     /// Segment start in seconds, if set.
     segment_start: Option<f32>,
+    /// What the video holds that could not be read ([`FileSnapshot::unread`]).
+    unread: Unread,
     /// Segment end in seconds, if set.
     segment_end: Option<f32>,
     /// Comment text for this file (from snapshot at construction).
@@ -187,6 +189,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         let name_without_extension = file_snapshot.name_without_extension().to_string();
         let extension = file_snapshot.extension().to_string();
         let initial_file_name = file_snapshot.initial_file_name().to_string();
+        let unread = file_snapshot.unread();
         let segment_start = file_snapshot.segment_start();
         let segment_end = file_snapshot.segment_end();
         let comment = file_snapshot.comment().to_string();
@@ -302,6 +305,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             extension,
             initial_file_name,
             segment_start,
+            unread,
             segment_end,
             comment,
             markers,
@@ -559,6 +563,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
         snap.set_segment_end(self.segment_end); // Option<f32>
         snap.set_comment(self.comment.clone());
         snap.set_markers(self.markers.clone());
+        snap.set_unread(self.unread);
         snap
     }
 

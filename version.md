@@ -1,3 +1,7 @@
+# 0.354
+## Fixed
+- On Windows, tagging a clip that is online-only in Dropbox or OneDrive no longer deletes the comment and in/out points inside the video. This could happen when the folder did not know the clip yet, also with the batch actions that change tags.
+
 # 0.353
 ## Fixed
 - On Windows, a clip that is online-only in Dropbox or OneDrive keeps its marker count in the list when you tag it, and "Reset cache and reload" no longer empties its comment and in/out points there. Before, they were gone until the clip was downloaded.
