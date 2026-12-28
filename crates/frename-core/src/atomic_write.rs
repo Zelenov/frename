@@ -41,8 +41,8 @@ pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> s
     })
 }
 
-/// The pauses between the tries of [`rename`]: 0.17 s in all, short enough for the interface thread.
-const RENAME_PAUSES: [Duration; 3] = [
+/// The pauses between the tries of [`rename`] and [`remove_file`]: 0.17 s in all, short enough for the interface thread.
+const PAUSES: [Duration; 3] = [
     Duration::from_millis(20),
     Duration::from_millis(50),
     Duration::from_millis(100),
@@ -55,14 +55,32 @@ pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     rename_waiting(from, to, std::thread::sleep)
 }
 
-fn rename_waiting(from: &Path, to: &Path, mut wait: impl FnMut(Duration)) -> std::io::Result<()> {
-    for pause in RENAME_PAUSES {
-        match std::fs::rename(from, to) {
+fn rename_waiting(from: &Path, to: &Path, wait: impl FnMut(Duration)) -> std::io::Result<()> {
+    try_waiting(|| std::fs::rename(from, to), wait)
+}
+
+/// `std::fs::remove_file` that waits a moment for a file another program has open, as [`rename`]
+/// does (#805).
+pub(crate) fn remove_file(path: &Path) -> std::io::Result<()> {
+    remove_file_waiting(path, std::thread::sleep)
+}
+
+fn remove_file_waiting(path: &Path, wait: impl FnMut(Duration)) -> std::io::Result<()> {
+    try_waiting(|| std::fs::remove_file(path), wait)
+}
+
+/// Run `step`, and again after each of [`PAUSES`] while another program may hold its file.
+fn try_waiting(
+    step: impl Fn() -> std::io::Result<()>,
+    mut wait: impl FnMut(Duration),
+) -> std::io::Result<()> {
+    for pause in PAUSES {
+        match step() {
             Err(e) if may_be_held(&e) => wait(pause),
             result => return result,
         }
     }
-    std::fs::rename(from, to)
+    step()
 }
 
 /// Whether `error` is what Windows answers when another program has the file open. A lasting
@@ -70,7 +88,7 @@ fn rename_waiting(from: &Path, to: &Path, mut wait: impl FnMut(Duration)) -> std
 fn may_be_held(error: &std::io::Error) -> bool {
     /// The file that would be replaced is open.
     const ERROR_ACCESS_DENIED: i32 = 5;
-    /// The file that would be moved is open.
+    /// The file that would be moved or deleted is open.
     const ERROR_SHARING_VIOLATION: i32 = 32;
     cfg!(windows)
         && matches!(
@@ -348,7 +366,7 @@ mod tests {
     }
 
     /// Open `path` as an antivirus or a sync client may: others may read and write it meanwhile,
-    /// but not move or replace it.
+    /// but not move, replace or delete it.
     #[cfg(windows)]
     fn hold(path: &Path) -> std::fs::File {
         use std::os::windows::fs::OpenOptionsExt;
@@ -395,5 +413,49 @@ mod tests {
         assert!(waited > Duration::ZERO && waited < Duration::from_millis(300));
         assert_eq!(std::fs::read_to_string(&to).expect("read"), "old");
         assert_eq!(std::fs::read_to_string(&from).expect("read"), "new");
+    }
+
+    /// A delete no wait can help is tried once.
+    #[test]
+    fn a_missing_file_is_not_waited_for_when_removed() {
+        let dir = crate::test_support::fresh_dir("remove-missing");
+
+        let result = remove_file_waiting(&dir.join("clip.mp4.comment.txt"), |_| {
+            panic!("waited for a file that is not there")
+        });
+
+        assert_eq!(
+            result.expect_err("no such file").kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    /// Another program looks into the file that is deleted and lets it go a moment later (#805).
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_removed() {
+        let file = crate::test_support::fresh_dir("remove-held-a-moment").join("comment.txt");
+        std::fs::write(&file, "old").expect("old");
+        let mut held = Some(hold(&file));
+
+        remove_file_waiting(&file, |_| drop(held.take())).expect("removed");
+
+        assert!(!file.exists());
+    }
+
+    /// A file that stays in use is given up on, and kept.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_stays_held_is_not_removed() {
+        let file = crate::test_support::fresh_dir("remove-held-for-good").join("comment.txt");
+        std::fs::write(&file, "old").expect("old");
+        let held = hold(&file);
+        let mut waited = Duration::ZERO;
+
+        assert!(remove_file_waiting(&file, |pause| waited += pause).is_err());
+
+        drop(held);
+        assert!(waited > Duration::ZERO && waited < Duration::from_millis(300));
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "old");
     }
 }

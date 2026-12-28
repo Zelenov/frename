@@ -2,6 +2,10 @@
 ## Fixed
 - On Windows, a clip that is online-only in Dropbox or OneDrive keeps its marker count in the list when you tag it, and "Reset cache and reload" no longer empties its comment and in/out points there. Before, they were gone until the clip was downloaded.
 
+# 0.352
+## Fixed
+- On Windows, a cleared comment is now really cleared when an antivirus, the search indexer or a sync program has its `.comment.txt` file open for a moment. Before, the old comment could come back.
+
 # 0.351
 ## Fixed
 - Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` (a recording option in OBS and other recorders) unreadable for other programs when it has a timecode track or a copyright in its metadata.
