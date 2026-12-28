@@ -450,8 +450,28 @@ fn set_in_out_range(meta: &mut XmpMeta, range: Option<RangeMs>) -> Result<(), Xm
 
 /// Whether the file is a cloud-sync placeholder (e.g. Dropbox or OneDrive "online only").
 /// Opening one downloads the whole file, which a folder scan must not do for every video.
-#[cfg(windows)]
 pub(super) fn is_cloud_placeholder(path: &Path) -> bool {
+    #[cfg(test)]
+    if ONLINE_ONLY.with(|paths| paths.borrow().iter().any(|p| p == path)) {
+        return true;
+    }
+    has_placeholder_attributes(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    static ONLINE_ONLY: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Tests: on this thread, the file at `path` is a cloud-sync placeholder.
+#[cfg(test)]
+pub(super) fn make_online_only_on_this_thread(path: &Path) {
+    ONLINE_ONLY.with(|paths| paths.borrow_mut().push(path.to_path_buf()));
+}
+
+#[cfg(windows)]
+fn has_placeholder_attributes(path: &Path) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_OFFLINE: u32 = 0x0000_1000;
     const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
@@ -463,7 +483,7 @@ pub(super) fn is_cloud_placeholder(path: &Path) -> bool {
 }
 
 #[cfg(not(windows))]
-pub(super) fn is_cloud_placeholder(_path: &Path) -> bool {
+fn has_placeholder_attributes(_path: &Path) -> bool {
     false
 }
 

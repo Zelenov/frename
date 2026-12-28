@@ -1,3 +1,7 @@
+# 0.353
+## Fixed
+- On Windows, a clip that is online-only in Dropbox or OneDrive keeps its marker count, comment and in/out points in the list when you tag it or change its comment. Before, they were gone from the list until the clip was downloaded.
+
 # 0.351
 ## Fixed
 - Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` (a recording option in OBS and other recorders) unreadable for other programs when it has a timecode track or a copyright in its metadata.
