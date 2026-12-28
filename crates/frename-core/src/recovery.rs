@@ -343,7 +343,7 @@ fn write_json(
         file.sync_all()?;
     }
     drop(file);
-    std::fs::rename(temporary, target)
+    crate::rename(&temporary, target)
 }
 
 /// Delete the clip's entry: its edits are applied or undone.
@@ -770,7 +770,7 @@ fn rename_clip_in(
     comment_in_video: bool,
 ) -> std::io::Result<()> {
     let intent = write_intent(journal, from, to, comment_in_video);
-    if let Err(e) = std::fs::rename(from, to) {
+    if let Err(e) = crate::rename(from, to) {
         remove_intent(intent.as_deref());
         return Err(e);
     }

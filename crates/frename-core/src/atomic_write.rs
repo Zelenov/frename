@@ -8,6 +8,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Write `contents` to `path`, replacing what is there in one step. A read-only file is refused,
 /// as an in-place write refuses it: a rename would replace it on macOS and Linux and drop the lock.
@@ -35,9 +36,18 @@ pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> s
         let _ = std::fs::remove_file(scratch);
         return Err(e);
     }
-    std::fs::rename(scratch, path).inspect_err(|_| {
+    rename(scratch, path).inspect_err(|_| {
         let _ = std::fs::remove_file(scratch);
     })
+}
+
+/// `std::fs::rename` that waits a moment for a file another program has open.
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_waiting(from, to, std::thread::sleep)
+}
+
+fn rename_waiting(from: &Path, to: &Path, _wait: impl FnMut(Duration)) -> std::io::Result<()> {
+    std::fs::rename(from, to)
 }
 
 /// Write `contents` to a new `scratch` file that has the permissions of the file at `path`, when
@@ -291,5 +301,70 @@ mod tests {
         write_atomically(&file, "new").expect("write");
 
         assert_ne!(std::fs::metadata(&file).expect("meta").ino(), before);
+    }
+
+    /// A rename no wait can help is tried once.
+    #[test]
+    fn a_rename_that_cannot_work_is_not_waited_for() {
+        let dir = crate::test_support::fresh_dir("rename-missing");
+
+        let result = rename_waiting(&dir.join("gone.mp4"), &dir.join("pick.gone.mp4"), |_| {
+            panic!("waited for a file that is not there")
+        });
+
+        assert_eq!(
+            result.expect_err("no such file").kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+
+    /// Open `path` as an antivirus or a sync client may: others may read and write it meanwhile,
+    /// but not move or replace it.
+    #[cfg(windows)]
+    fn hold(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_AND_WRITE: u32 = 3;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_AND_WRITE)
+            .open(path)
+            .expect("hold")
+    }
+
+    /// Another program looks into the file that moves, or into the one it replaces, and lets it
+    /// go a moment later (#793).
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_for_a_moment_is_waited_for() {
+        let dir = crate::test_support::fresh_dir("rename-held-a-moment");
+        for held_name in ["new.txt", "clip.mp4.comment.txt"] {
+            let (from, to) = (dir.join("new.txt"), dir.join("clip.mp4.comment.txt"));
+            std::fs::write(&from, "new").expect("new");
+            std::fs::write(&to, "old").expect("old");
+            let mut held = Some(hold(&dir.join(held_name)));
+
+            rename_waiting(&from, &to, |_| drop(held.take())).expect(held_name);
+
+            assert_eq!(std::fs::read_to_string(&to).expect("read"), "new");
+            assert!(!from.exists());
+        }
+    }
+
+    /// A file that stays in use is given up on, and both files are as they were.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_stays_held_is_refused() {
+        let dir = crate::test_support::fresh_dir("rename-held-for-good");
+        let (from, to) = (dir.join("new.txt"), dir.join("clip.mp4.comment.txt"));
+        std::fs::write(&from, "new").expect("new");
+        std::fs::write(&to, "old").expect("old");
+        let _held = hold(&to);
+        let mut waited = Duration::ZERO;
+
+        assert!(rename_waiting(&from, &to, |pause| waited += pause).is_err());
+
+        assert!(waited > Duration::ZERO && waited < Duration::from_millis(300));
+        assert_eq!(std::fs::read_to_string(&to).expect("read"), "old");
+        assert_eq!(std::fs::read_to_string(&from).expect("read"), "new");
     }
 }
