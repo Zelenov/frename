@@ -1185,8 +1185,7 @@ impl FolderWorkspace {
         );
         // Pasting changes the tags only; the comment and in/out points are not in the name any
         // more and must be carried over, or they would show as wiped until the next save (#83).
-        snapshot_after.set_comment(snapshot_before.comment().to_string());
-        snapshot_after.set_segment(snapshot_before.segment());
+        snapshot_after.take_comment_and_points(&snapshot_before);
         self.file_workspace
             .reinitialize_tags_from_snapshot(snapshot_after.clone());
         self.file_workspace.set_tag_filter(String::new());
@@ -2577,6 +2576,21 @@ impl FolderWorkspace {
         edits
     }
 
+    /// Give the open clip, when it is `id`, its own comment and points that could not be read
+    /// before the editor entered some: a save in place leaves the clip open with what was typed.
+    fn read_what_was_unread(&mut self, id: FileId, path: &Path) {
+        let Some((open, edits)) = self.file_workspace.get_snapshot() else {
+            return;
+        };
+        if open != id {
+            return;
+        }
+        if let Some(full) = frename_core::FileTagger::completed_from_video(path, &edits) {
+            self.file_workspace.reinitialize_tags_from_snapshot(full);
+            self.file_workspace.sync_comment_editor();
+        }
+    }
+
     fn apply_file_updated(
         &mut self,
         id: FileId,
@@ -2608,6 +2622,10 @@ impl FolderWorkspace {
                 self.unsaved_markers.remove(&id);
                 Task::none()
             }
+            // None shown because the clip's comment could not be read: its lines stay in it (#811).
+            (Some([]), frename_core::MarkerStorage::Comment) if snapshot.comment_unknown() => {
+                Task::none()
+            }
             (Some(markers), frename_core::MarkerStorage::Comment) => {
                 let wanted = markers.to_vec();
                 let comment = frename_core::markers_into_comment(snapshot.comment(), markers);
@@ -2623,6 +2641,16 @@ impl FolderWorkspace {
             }
             (None, _) => Task::none(),
         };
+        // What the clip holds and could not be read is added to what was entered meanwhile, here
+        // and in the clip while it is open: from now on its comment and points are known, for
+        // the checks below, the undo and the next save (#811).
+        self.read_what_was_unread(id, &current_path);
+        let completed =
+            |edits| frename_core::FileTagger::completed_from_video(&current_path, edits);
+        let saved_state = completed(&saved_state).unwrap_or_else(|| saved_state.clone());
+        if let Some(full) = completed(&snapshot) {
+            snapshot = full;
+        }
         let path_before = current_path.clone();
         let (report, snapshot_after_save) = snapshot.save_and_reparse(&current_path);
         let new_path = report.path;
@@ -3096,9 +3124,8 @@ impl FolderWorkspace {
 
         // The markers stay in the tag list: `reinitialize_tags_from_snapshot` keeps them.
         let mut snapshot = FileSnapshot::parse(typed);
-        snapshot.set_comment(current.comment().to_string());
-        // In/out points are never part of the name: renaming keeps them.
-        snapshot.set_segment(current.segment());
+        // The comment and in/out points are never part of the name: renaming keeps them.
+        snapshot.take_comment_and_points(&current);
         let folder = file
             .file_path()
             .parent()
@@ -5401,6 +5428,130 @@ mod tests {
             "keep this note",
             "the comment is not a tag: a paste keeps it"
         );
+    }
+
+    /// #811: a paste and a rename keep that the clip's comment could not be read, or the save
+    /// would write the empty one over it.
+    #[test]
+    fn a_paste_and_a_rename_keep_what_was_not_read() {
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let unread = frename_core::Unread {
+            comment: true,
+            points: true,
+        };
+        let snapshot = |workspace: &FolderWorkspace| {
+            workspace.file_workspace().get_snapshot().expect("open").1
+        };
+        let mut not_read = snapshot(&workspace);
+        not_read.set_unread(unread);
+        workspace
+            .file_workspace
+            .reinitialize_tags_from_snapshot(not_read);
+
+        workspace.copied_tags = Some(vec!["pick".to_string()]);
+        let _ = workspace.update(Message::PasteTags);
+        assert_eq!(snapshot(&workspace).tags(), ["pick"]);
+        assert_eq!(snapshot(&workspace).unread(), unread, "pasted");
+
+        let _ = workspace.update(Message::Folder(folder::Message::StartRename(0)));
+        let _ = workspace.update(Message::Folder(folder::Message::RenameInput(
+            "beach.mp4".to_string(),
+        )));
+        let _ = workspace.update(Message::Folder(folder::Message::SubmitRename));
+        assert_eq!(snapshot(&workspace).name_without_extension(), "beach");
+        assert_eq!(snapshot(&workspace).unread(), unread, "renamed");
+    }
+
+    /// #811: a comment typed on a clip whose own could not be read goes below it, in the file and in
+    /// the clip that stays open.
+    #[test]
+    fn a_comment_typed_over_an_unread_one_joins_it_in_the_open_clip() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let shown = |workspace: &FolderWorkspace| {
+            let (_, snapshot) = workspace
+                .file_workspace()
+                .get_snapshot()
+                .expect("open clip");
+            snapshot
+        };
+        let mut held = shown(&workspace);
+        held.set_comment("In the video".to_string());
+        frename_core::FileTagger::save(&held, &test_dir.target_file());
+        let id = file_id_at(&workspace, 0);
+        let mut typed = shown(&workspace);
+        typed.set_unread(frename_core::Unread {
+            comment: true,
+            points: true,
+        });
+        typed.set_comment("Typed".to_string());
+        workspace
+            .file_workspace
+            .reinitialize_tags_from_snapshot(typed.clone());
+
+        // A save in place.
+        let _ = workspace.update(Message::FileUpdated {
+            id,
+            snapshot: typed,
+        });
+
+        assert_eq!(shown(&workspace).comment(), "In the video\n\nTyped");
+        assert_eq!(shown(&workspace).unread(), frename_core::Unread::default());
+        let row = workspace
+            .directory()
+            .and_then(|dir| dir.file_by_id(id))
+            .expect("row");
+        assert_eq!(row.comment(), "In the video\n\nTyped");
+        assert!(!workspace.open_file_unsaved(id));
+    }
+
+    /// #811: with markers kept in the comment, a clip whose comment could not be read shows none.
+    /// Tagging it does not take that for deleted markers, nor for ones that were not saved.
+    #[test]
+    fn tagging_an_unread_clip_leaves_the_marker_lines_in_its_comment() {
+        let _storage = frename_core::use_storage_on_this_thread(
+            frename_core::MetadataStorage {
+                comment: frename_core::CommentStorage::InVideo,
+                in_out: frename_core::InOutStorage::InVideo,
+            },
+            frename_core::MarkerStorage::Comment,
+        );
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = marker_workspace(&test_dir, 1);
+        let (id, shown) = workspace.file_workspace().get_snapshot().expect("open");
+        let mut held = shown.clone();
+        held.set_comment("Note\n0:01 — Goat".to_string());
+        frename_core::FileTagger::save(&held, &test_dir.target_file());
+        let mut tagged = shown;
+        tagged.set_unread(frename_core::Unread {
+            comment: true,
+            points: true,
+        });
+        tagged.set_tags(["pick"]);
+        assert_eq!(tagged.markers(), Some(&[][..]));
+
+        let _ = workspace.update(Message::FileUpdated {
+            id,
+            snapshot: tagged,
+        });
+
+        let row = workspace
+            .directory()
+            .and_then(|dir| dir.file_by_id(id))
+            .expect("row");
+        assert_eq!(row.comment(), "Note\n0:01 — Goat");
+        assert!(!workspace.unsaved_markers.contains_key(&id));
     }
 
     /// When a video file is "loading" its GStreamer pipeline holds a file handle, so rename

@@ -72,7 +72,7 @@ pub use tags::{
     space_after_tags, tag_name_problem, CachedFile, DefaultTag, FileSnapshot, FileTagger,
     FileTaggerBackend, FolderInfo, FolderTagStore, InMemoryFileTagger, LoggingFileTagger,
     ProductionFileTagger, SaveAndReparse, Saved, Screenshot, StoredTag, Tag, TagColorMapping,
-    TagId, TagList, TagNameProblem, TagOrderState, DEFAULT_TAGS,
+    TagId, TagList, TagNameProblem, TagOrderState, Unread, DEFAULT_TAGS,
 };
 pub use timecode::{TimeFormat, TimecodeStyle};
 pub use undo::{

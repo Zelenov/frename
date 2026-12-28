@@ -54,6 +54,10 @@ impl FileTagger {
     /// the name already matches, `Failed` when the rename did not happen.
     pub fn sync_commented_tag(path: &Path, tag: &str) -> MoveOutcome {
         let mut snapshot = Self::parse(path, &FolderInfo::default());
+        // Whether an online-only clip has a comment is not known: its tag stays as it is.
+        if snapshot.comment_unknown() {
+            return MoveOutcome::NothingToMove;
+        }
         // Only the editor's own text counts; an AI description alone does not.
         let commented = crate::ai::has_editor_comment(snapshot.comment());
         let tagged = snapshot.tags().iter().any(|t| super::same_tag_name(t, tag));
@@ -293,6 +297,14 @@ impl FileTagger {
     /// [`Self::load_comment`] for many files at once. Returns the snapshots in the same order.
     pub fn load_comments(items: &[(PathBuf, FileSnapshot)]) -> Vec<FileSnapshot> {
         backend().load_comments(items)
+    }
+
+    /// `snapshot` completed with the comment and in/out points of the file that could not be read
+    /// when it was parsed ([`FileSnapshot::unread`]), when the editor entered some meanwhile and a
+    /// save has to write them. This downloads an online-only file. `None` when the snapshot stays
+    /// as it is.
+    pub fn completed_from_video(path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        backend().completed_from_video(path, snapshot)
     }
 
     /// Move the file's comment or in/out points as `what` says, leaving the rest where it is.
@@ -678,6 +690,24 @@ mod tests {
             FileTagger::respace_tags(&respaced),
             MoveOutcome::NothingToMove
         ));
+    }
+
+    /// #811: whether a clip that could not be read has a comment is not known.
+    #[test]
+    fn the_commented_tag_of_an_unread_clip_stays() {
+        let mut unread = FileSnapshot::parse("Commented.unread.mp4");
+        unread.set_unread(crate::Unread {
+            comment: true,
+            points: true,
+        });
+        let path = Path::new(r"C:\frename-sync-test\Commented.unread.mp4");
+        let path = FileTagger::save(&unread, path);
+        assert!(FileTagger::parse(&path, &FolderInfo::default()).comment_unknown());
+
+        assert_eq!(
+            FileTagger::sync_commented_tag(&path, "Commented"),
+            MoveOutcome::NothingToMove
+        );
     }
 
     /// Core tests run with the default in-memory backend, so paths need not exist.

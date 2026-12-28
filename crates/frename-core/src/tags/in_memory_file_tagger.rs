@@ -51,7 +51,22 @@ impl FileTaggerBackend for InMemoryFileTagger {
         FileSnapshot::parse(name)
     }
 
+    fn completed_from_video(&self, path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        if !snapshot.entered_over_unread() {
+            return None;
+        }
+        let held = self.storage.lock().expect("lock").get(path).cloned()?;
+        Some(crate::metadata::complete_with(
+            snapshot,
+            held.comment(),
+            held.segment(),
+        ))
+    }
+
     fn save(&self, snapshot: &FileSnapshot, path: &Path) -> PathBuf {
+        // As production does.
+        let full = self.completed_from_video(path, snapshot);
+        let snapshot = full.as_ref().unwrap_or(snapshot);
         let new_file_name = snapshot.file_name_to_save();
         let new_path = path
             .parent()
@@ -72,6 +87,17 @@ impl FileTaggerBackend for InMemoryFileTagger {
         let mut stored = snapshot.clone();
         stored.set_markers(None);
         stored.set_initial_file_name(new_file_name);
+        // Values that could not be read are left as the file has them (#811).
+        let held = self.storage.lock().expect("lock").get(path).cloned();
+        if let Some(held) = held {
+            if snapshot.comment_unknown() {
+                stored.set_comment(held.comment().to_string());
+            }
+            if snapshot.points_unknown() {
+                stored.set_segment(held.segment());
+            }
+            stored.set_unread(held.unread());
+        }
         self.storage
             .lock()
             .expect("lock")

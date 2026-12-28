@@ -238,6 +238,8 @@ impl ProductionFileTagger {
         }
         let name_too_long = too_long.is_some();
 
+        let full = metadata::completed_from_video(path, snapshot, storage);
+        let snapshot = full.as_ref().unwrap_or(snapshot);
         // XMP goes in before the rename: the metadata then travels with the file.
         let saved = metadata::save_to_xmp(path, snapshot, storage);
         // What the video did not take went into the comment, as its in/out line (#442).
@@ -285,8 +287,8 @@ impl ProductionFileTagger {
         // The video may have taken new XMP and kept its size and time: its file list line must
         // follow, or the next scan shows the old comment and a save writes it back (#502).
         metadata::cache::refresh_after_save(path, &new_path);
-        // A pending snapshot does not know its points.
-        if !snapshot.comment_loading() {
+        // A pending snapshot does not know its points, nor does one that could not be read.
+        if !snapshot.comment_loading() && !snapshot.points_unknown() {
             crate::description::in_out_saved(&new_path, snapshot.segment());
         }
         Saved {
@@ -317,6 +319,10 @@ impl FileTaggerBackend for ProductionFileTagger {
 
     fn metadata_move_needed(&self, path: &Path, what: MetadataMove) -> bool {
         metadata::Inspection::of(path).moved_by(what).is_needed()
+    }
+
+    fn completed_from_video(&self, path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        metadata::completed_from_video(path, snapshot, metadata::metadata_storage())
     }
 
     fn move_metadata(&self, path: &Path, what: MetadataMove) -> PathBuf {
@@ -1829,6 +1835,216 @@ mod tests {
         let scanned = tagger.parse_with(&saved, &scan_info(&folder), TEXT);
         assert!(!scanned.comment_loading());
         assert_eq!(scanned.marker_count(), 1);
+    }
+
+    /// A clip with a comment and points in its video, online-only and not in the file list, as a
+    /// folder load leaves it.
+    fn unread_clip(test: &str) -> (PathBuf, FileSnapshot) {
+        let tagger = ProductionFileTagger;
+        let path = clip_named(test, "goat.mov");
+        let mut held = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        held.set_comment("In the video".to_string());
+        held.set_segment_start(Some(0.05));
+        held.set_segment_end(Some(0.1));
+        tagger.save_with(&held, &path, ADOBE);
+        let folder = path.parent().expect("folder");
+        crate::FolderTagStore::update_file_cache(folder, &["goat.mov".to_string()], vec![]);
+        crate::metadata::make_online_only_on_this_thread(&path);
+        crate::metadata::make_online_only_on_this_thread(&path.with_file_name("pick.goat.mov"));
+        let deferred = tagger.parse_with(&path, &scan_info(folder), ADOBE);
+        let items = [(path.clone(), deferred)];
+        let snapshot = crate::metadata::cache::resolve_batch(&items, ADOBE).remove(0);
+        assert_eq!(snapshot.comment(), "");
+        (path, snapshot)
+    }
+
+    /// The clip as it reads once it is downloaded: the mark is on the test's own thread only.
+    fn downloaded(path: &Path) -> FileSnapshot {
+        let path = path.to_path_buf();
+        std::thread::spawn(move || {
+            ProductionFileTagger.parse_with(&path, &FolderInfo::default(), ADOBE)
+        })
+        .join()
+        .expect("read")
+    }
+
+    /// #811: the empty comment of a clip that could not be read is not written over the one in
+    /// the video, whether the snapshot went through the tag panel, the recovery file or neither.
+    #[test]
+    fn tagging_an_unread_clip_leaves_the_comment_and_points_in_the_video() {
+        let tagger = ProductionFileTagger;
+        for test in ["unread-plain", "unread-tag-panel", "unread-recovery"] {
+            let (path, mut snapshot) = unread_clip(test);
+            snapshot.set_tags(["pick"]);
+            let wanted = match test {
+                "unread-tag-panel" => {
+                    let store = crate::FolderTagStore::for_folder(path.parent().expect("folder"));
+                    crate::tags::TagList::new(store, snapshot).file_snapshot()
+                }
+                "unread-recovery" => crate::recovery::Entry::new(&path, &snapshot)
+                    .expect("entry")
+                    .snapshot(),
+                _ => snapshot,
+            };
+
+            let report = tagger.save_reporting_with(&wanted, &path, ADOBE);
+
+            assert_eq!(file_name(&report.path), "pick.goat.mov", "{test}");
+            let read_back = downloaded(&report.path);
+            assert_eq!(read_back.comment(), "In the video", "{test}");
+            assert!(!read_back.segment().is_empty(), "{test}");
+            assert!(
+                crate::recovery::saved_what_was_wanted(
+                    &wanted,
+                    &read_back,
+                    report.points_in_comment
+                ),
+                "{test}: not told as lost"
+            );
+        }
+    }
+
+    /// What the editor types into the empty box goes below the comment they could not see, and
+    /// both are still there after the next save.
+    #[test]
+    fn a_comment_typed_on_an_unread_clip_joins_the_one_in_the_video() {
+        let tagger = ProductionFileTagger;
+        let (path, mut wanted) = unread_clip("unread-typed");
+        wanted.set_comment("Typed".to_string());
+
+        let report = tagger.save_reporting_with(&wanted, &path, ADOBE);
+
+        let mut read_back = downloaded(&report.path);
+        assert_eq!(read_back.comment(), "In the video\n\nTyped");
+        assert!(!read_back.segment().is_empty());
+        assert!(!crate::comment::comment_path(&path).exists());
+
+        // The same edits again, from the recovery file: the text is not added twice.
+        tagger.save_with(&wanted, &path, ADOBE);
+        assert_eq!(downloaded(&path).comment(), "In the video\n\nTyped");
+
+        read_back.set_tags(["pick"]);
+        let tagged = tagger.save_with(&read_back, &path, ADOBE);
+        assert_eq!(downloaded(&tagged).comment(), "In the video\n\nTyped");
+    }
+
+    /// Typed while the video could not be opened, the comment waits in the text file. The save that
+    /// moves it into the video, here one that only adds a tag, keeps the comment there.
+    #[test]
+    fn a_comment_in_the_text_file_of_an_unread_clip_joins_the_one_in_the_video() {
+        let tagger = ProductionFileTagger;
+        let (path, _) = unread_clip("unread-offline");
+        crate::comment::save_comment(&path, "Typed");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        assert_eq!(snapshot.comment(), "Typed");
+        snapshot.set_tags(["pick"]);
+
+        let tagged = tagger.save_with(&snapshot, &path, ADOBE);
+
+        let read_back = downloaded(&tagged);
+        assert_eq!(read_back.comment(), "In the video\n\nTyped");
+        assert!(!read_back.segment().is_empty());
+    }
+
+    /// An AI description of a clip that was not read yet keeps the editor's comment.
+    #[test]
+    fn an_ai_block_on_an_unread_clip_keeps_the_comment_in_the_video() {
+        let (path, mut wanted) = unread_clip("unread-described");
+        wanted.set_comment("AI: A goat.".to_string());
+
+        let report = ProductionFileTagger.save_reporting_with(&wanted, &path, ADOBE);
+
+        let read_back = downloaded(&report.path);
+        assert_eq!(read_back.comment(), "In the video\n\nAI: A goat.");
+    }
+
+    /// Points set on an unread clip win over an `In/Out:` line in its comment, which stays.
+    #[test]
+    fn points_set_on_an_unread_clip_replace_the_line_in_its_comment() {
+        let tagger = ProductionFileTagger;
+        let (path, mut wanted) = unread_clip("unread-line");
+        let clip = path.clone();
+        std::thread::spawn(move || {
+            crate::metadata::set_xmp_comment(&clip, "Note\nIn/Out: 00:00:00.050 – 00:00:00.100")
+        })
+        .join()
+        .expect("line");
+        wanted.set_segment_start(Some(0.02));
+        wanted.set_segment_end(Some(0.15));
+
+        tagger.save_with(&wanted, &path, ADOBE);
+
+        let read_back = downloaded(&path);
+        assert_eq!(read_back.comment(), "Note");
+        assert_eq!(read_back.segment_start(), Some(0.02));
+
+        // Known now: taking the points away again removes them.
+        let mut cleared =
+            crate::metadata::completed_from_video(&path, &wanted, ADOBE).expect("completed");
+        cleared.set_segment(Default::default());
+        tagger.save_with(&cleared, &path, ADOBE);
+        assert!(downloaded(&path).segment().is_empty());
+    }
+
+    /// The points of an unread clip known from its text file, which holds nothing else, win over an
+    /// old line in the video's comment, and that comment stays.
+    #[test]
+    fn a_points_only_text_file_of_an_unread_clip_wins_over_the_line_in_the_video() {
+        let tagger = ProductionFileTagger;
+        let (path, _) = unread_clip("unread-text-line");
+        let clip = path.clone();
+        std::thread::spawn(move || {
+            crate::metadata::set_xmp_comment(&clip, "Note\nIn/Out: 00:00:00.050 – 00:00:00.100")
+        })
+        .join()
+        .expect("line");
+        crate::comment::save_comment(&path, "In/Out: 00:00:00.030 – 00:00:00.150");
+        let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+        snapshot.set_tags(["pick"]);
+
+        let tagged = tagger.save_with(&snapshot, &path, ADOBE);
+
+        let read_back = downloaded(&tagged);
+        assert_eq!(read_back.comment(), "Note");
+        assert_eq!(read_back.segment_start(), Some(0.03));
+    }
+
+    /// A marker in the video that a clip with points kept in the comment does not show is not
+    /// brought up by a comment typed on it.
+    #[test]
+    fn a_comment_typed_on_an_unread_clip_does_not_bring_up_a_hidden_marker() {
+        let (path, _) = unread_clip("unread-hidden-marker");
+        let storage = MetadataStorage {
+            comment: CommentStorage::InVideo,
+            in_out: InOutStorage::Comment,
+        };
+        let tagger = ProductionFileTagger;
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+        wanted.set_comment("Typed".to_string());
+
+        tagger.save_with(&wanted, &path, storage);
+
+        let in_video = std::thread::spawn(move || crate::metadata::xmp_comment(&path));
+        assert_eq!(in_video.join().expect("read"), "In the video\n\nTyped");
+    }
+
+    /// Points kept in the comment, set on an unread clip, do not replace the comment.
+    #[test]
+    fn points_set_on_an_unread_clip_keep_its_comment() {
+        let (path, _) = unread_clip("unread-points");
+        let storage = MetadataStorage {
+            comment: CommentStorage::InVideo,
+            in_out: InOutStorage::Comment,
+        };
+        let tagger = ProductionFileTagger;
+        let mut wanted = tagger.parse_with(&path, &FolderInfo::default(), storage);
+        wanted.set_segment_start(Some(3.0));
+
+        tagger.save_with(&wanted, &path, storage);
+
+        let read_back = downloaded(&path);
+        assert_eq!(read_back.comment(), "In the video");
+        assert_eq!(read_back.segment_start(), Some(3.0));
     }
 
     #[test]

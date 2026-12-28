@@ -55,6 +55,20 @@ pub fn space_after_tags() -> bool {
     SPACE_AFTER_TAGS.load(Ordering::Relaxed)
 }
 
+/// What the video holds that could not be read, so its empty value in a snapshot means "not
+/// known", not "none": the clip was online-only (#811).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Unread {
+    pub comment: bool,
+    pub points: bool,
+}
+
+impl Unread {
+    pub(crate) fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct FileSnapshot {
     tags: Vec<String>,
@@ -78,6 +92,8 @@ pub struct FileSnapshot {
     /// still loading: a folder scan defers that. Until it is loaded the snapshot does not know
     /// them, so saving it leaves them as they are in the file.
     comment_loading: bool,
+    /// What could not be read when the file was parsed. Kept when the editor enters a value.
+    unread: Unread,
 }
 
 impl FileSnapshot {
@@ -98,6 +114,7 @@ impl FileSnapshot {
             markers: None,
             marker_count: 0,
             comment_loading: false,
+            unread: Unread::default(),
         }
     }
 
@@ -192,6 +209,34 @@ impl FileSnapshot {
     }
     pub fn set_comment_loading(&mut self, pending: bool) {
         self.comment_loading = pending;
+    }
+    /// What the video holds that could not be read.
+    pub fn unread(&self) -> Unread {
+        self.unread
+    }
+    pub fn set_unread(&mut self, unread: Unread) {
+        self.unread = unread;
+    }
+    /// Take over from `other` what is not part of a file name: the comment, the in/out points,
+    /// and what of them could not be read. For a snapshot built anew from a name or from tags.
+    pub fn take_comment_and_points(&mut self, other: &FileSnapshot) {
+        self.comment = other.comment.clone();
+        self.set_segment(other.segment());
+        self.unread = other.unread;
+    }
+    /// Whether a save has to write a comment or in/out points while the file's own could not be
+    /// read. Points count over an unread comment too: it may hold an old `In/Out:` line.
+    pub(crate) fn entered_over_unread(&self) -> bool {
+        (self.unread.comment && !self.comment_unknown())
+            || (!self.unread.is_nothing() && !self.segment().is_empty())
+    }
+    /// Whether the comment is empty only because it could not be read.
+    pub fn comment_unknown(&self) -> bool {
+        self.unread.comment && self.comment.trim().is_empty()
+    }
+    /// Whether there are no in/out points only because they could not be read.
+    pub fn points_unknown(&self) -> bool {
+        self.unread.points && self.segment().is_empty()
     }
 
     // ------------------------------------------------------------------

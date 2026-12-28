@@ -75,7 +75,15 @@ pub(super) fn read(path: &Path) -> XmpFields {
 /// Like [`read`], but `None` when the file cannot hold XMP or is a cloud placeholder,
 /// so a caller can tell "no XMP here" from "XMP cannot go here".
 pub(super) fn probe(path: &Path) -> Option<XmpFields> {
-    if is_cloud_placeholder(path) || in_a_fixed_header(path) {
+    if is_cloud_placeholder(path) {
+        return None;
+    }
+    probe_opening(path)
+}
+
+/// Like [`probe`], but also opens a cloud placeholder, which downloads it.
+pub(super) fn probe_opening(path: &Path) -> Option<XmpFields> {
+    if in_a_fixed_header(path) {
         return None;
     }
     // MOV/MP4: read the packet straight from its box, which a folder scan needs to be fast.

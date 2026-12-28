@@ -91,6 +91,11 @@ pub trait FileTaggerBackend: Send + Sync {
         false
     }
 
+    /// See [`super::FileTagger::completed_from_video`]. The default is for backends without unread files.
+    fn completed_from_video(&self, _path: &Path, _snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        None
+    }
+
     /// Move the file's comment or in/out points as `what` says, reading both of their homes.
     /// Returns the file's path afterwards.
     fn move_metadata(&self, path: &Path, _what: MetadataMove) -> PathBuf {
