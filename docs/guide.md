@@ -278,8 +278,9 @@ The progress bar shows what you have noted about a clip:
   pick one of Premiere's colors, ✕ to delete it, and its time to jump there. Markers are saved inside the video when you leave the
   clip, and Premiere Pro shows them on the clip with their name, length and color after
   you import it (re-import a clip it already has: Premiere reads the markers once). Markers
-  Premiere wrote are shown too and kept. If a clip is open in Premiere, its markers may not save:
-  the file gets a red ✕ in the list, and frename tries again when you next leave it.
+  Premiere wrote are shown too and kept. If a clip is open in Premiere, or is still being copied,
+  its markers may not save: the file gets a red ✕ in the list, and frename tries again when you next
+  leave it.
   While the playhead is on a marker, its name becomes the pin's head; click it to rename the
   marker. Settings → Saving → Markers and ranges can keep them in the comment instead, one line each
   (`0:41–0:47 — Lion`): in frename they still work as markers. With comments in text files

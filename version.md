@@ -1,3 +1,7 @@
+# 0.351
+## Fixed
+- Markers you add to a video that is still being copied, or was cut short, are no longer lost when you leave the clip. They stay on the clip, a note says why they are not saved yet, and the next save after the copy is done writes them.
+
 # 0.349
 ## Fixed
 - On Windows, a save now waits a moment when an antivirus, the search indexer or a sync program has the file open. Before, the clip could keep its old name, or its comment was not saved, though nobody was using the file.

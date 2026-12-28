@@ -10963,6 +10963,33 @@ mod tests {
         assert!(workspace.unsaved_markers().contains_key(&id));
     }
 
+    /// #798: markers added to a damaged video (a copy that still runs) are kept and said once;
+    /// the ones it holds already are not reported.
+    #[test]
+    fn markers_a_damaged_video_cannot_take_are_kept_and_said_once() {
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = marker_workspace(&test_dir, 1);
+        let id = file_id_at(&workspace, 0);
+        let path = test_dir.target_file();
+        let markers = [frename_core::Marker::new(1_000)];
+        let damaged = || Err(frename_core::MarkersError::Damaged);
+        let mut notices = |markers: &[frename_core::Marker]| {
+            let task = workspace.markers_written(id, &path, markers, damaged());
+            (
+                task.units(),
+                workspace.unsaved_markers().get(&id).map(Vec::len),
+            )
+        };
+
+        assert_eq!(notices(&[]), (0, None), "nothing was to be written");
+        assert_eq!(notices(&markers), (1, Some(1)));
+        assert_eq!(notices(&markers), (0, Some(1)));
+
+        frename_core::FileTagger::save_markers(&path, &markers, &Default::default())
+            .expect("the copy is whole now");
+        assert_eq!(notices(&markers), (0, None), "the file holds them");
+    }
+
     /// With the comment in a text file, the batch move after an edit has nothing left to do.
     #[test]
     fn the_batch_move_after_a_marker_edit_is_a_no_op() {

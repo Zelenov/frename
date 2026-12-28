@@ -26,6 +26,16 @@ pub(super) fn markers_not_saved() -> String {
     fl!("markers-not-saved-notice")
 }
 
+/// Whether the video at `path` holds just these markers. Their ids are left out: a marker that has
+/// none in the file gets a new one at every read.
+fn markers_are_in_the_file(path: &Path, markers: &[Marker]) -> bool {
+    let without_ids = |markers: &[Marker]| -> Vec<Marker> {
+        let markers = markers.iter().cloned();
+        markers.map(|m| Marker { id: None, ..m }).collect()
+    };
+    FileTagger::load_markers(path).is_some_and(|held| without_ids(&held) == without_ids(markers))
+}
+
 impl FolderWorkspace {
     /// Apply a marker key or marker list message; `position_ms` is the playhead. Markers kept in
     /// a comment file are in it when this returns.
@@ -616,9 +626,20 @@ impl FolderWorkspace {
                 self.unsaved_markers.remove(&id);
                 Task::none()
             }
-            Err(MarkersError::CannotHoldMarkers | MarkersError::Damaged) => {
+            Err(MarkersError::CannotHoldMarkers) => {
                 self.unsaved_markers.remove(&id);
                 Task::none()
+            }
+            // Markers nobody touched are not lost: nothing was to be written.
+            Err(MarkersError::Damaged) if markers_are_in_the_file(path, markers) => {
+                self.unsaved_markers.remove(&id);
+                Task::none()
+            }
+            // A copy that still runs may be whole at the next save (#798).
+            Err(MarkersError::Damaged) => {
+                log::warn!("markers of {path:?} not saved, kept for the next save: damaged");
+                let notice = fl!("markers-not-saved-damaged");
+                self.keep_unsaved_markers(id, markers.to_vec(), &notice)
             }
             Err(MarkersError::WriteFailed(reason)) => {
                 log::warn!("markers of {path:?} not saved, kept for the next save: {reason}");
