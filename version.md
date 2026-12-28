@@ -1,3 +1,7 @@
+# 0.352
+## Fixed
+- Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` with a copyright in its metadata unreadable for other programs. frename treats such a clip like a fragmented `.mov`: the comment and the in/out points go to its `.comment.txt` file, and it cannot have markers.
+
 # 0.350
 ## Fixed
 - Saving a comment, a marker or an in/out point no longer makes a fragmented `.mov` (a recording option in OBS) unreadable for other programs. The comment and the in/out points of such a clip now go to its `.comment.txt` file, and it cannot have markers, as with mkv.
