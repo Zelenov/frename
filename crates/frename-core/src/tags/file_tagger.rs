@@ -299,6 +299,14 @@ impl FileTagger {
         backend().load_comments(items)
     }
 
+    /// `snapshot` completed with the comment and in/out points of the file that could not be read
+    /// when it was parsed ([`FileSnapshot::unread`]), when the editor entered some meanwhile and a
+    /// save has to write them. This downloads an online-only file. `None` when the snapshot stays
+    /// as it is.
+    pub fn with_unread(path: &Path, snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        backend().with_unread(path, snapshot)
+    }
+
     /// Move the file's comment or in/out points as `what` says, leaving the rest where it is.
     pub fn move_metadata(path: &Path, what: MetadataMove) -> MoveOutcome {
         if !backend().metadata_move_needed(path, what) {
@@ -682,6 +690,24 @@ mod tests {
             FileTagger::respace_tags(&respaced),
             MoveOutcome::NothingToMove
         ));
+    }
+
+    /// #811: whether a clip that could not be read has a comment is not known.
+    #[test]
+    fn the_commented_tag_of_an_unread_clip_stays() {
+        let mut unread = FileSnapshot::parse("Commented.unread.mp4");
+        unread.set_unread(crate::Unread {
+            comment: true,
+            points: true,
+        });
+        let path = Path::new(r"C:\frename-sync-test\Commented.unread.mp4");
+        let path = FileTagger::save(&unread, path);
+        assert!(FileTagger::parse(&path, &FolderInfo::default()).comment_unknown());
+
+        assert_eq!(
+            FileTagger::sync_commented_tag(&path, "Commented"),
+            MoveOutcome::NothingToMove
+        );
     }
 
     /// Core tests run with the default in-memory backend, so paths need not exist.

@@ -77,10 +77,10 @@ pub struct TagList<S> {
     initial_file_name: String,
     /// Segment start in seconds, if set.
     segment_start: Option<f32>,
-    /// What the video holds that could not be read ([`FileSnapshot::unread`]).
-    unread: Unread,
     /// Segment end in seconds, if set.
     segment_end: Option<f32>,
+    /// What the video holds that could not be read ([`FileSnapshot::unread`]).
+    unread: Unread,
     /// Comment text for this file (from snapshot at construction).
     comment: String,
     /// Clip markers of the open file, in time order; `None` when not read or the file cannot

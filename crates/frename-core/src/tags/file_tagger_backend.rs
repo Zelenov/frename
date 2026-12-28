@@ -91,6 +91,11 @@ pub trait FileTaggerBackend: Send + Sync {
         false
     }
 
+    /// See [`super::FileTagger::with_unread`]. Backends that read every file have nothing to add.
+    fn with_unread(&self, _path: &Path, _snapshot: &FileSnapshot) -> Option<FileSnapshot> {
+        None
+    }
+
     /// Move the file's comment or in/out points as `what` says, reading both of their homes.
     /// Returns the file's path afterwards.
     fn move_metadata(&self, path: &Path, _what: MetadataMove) -> PathBuf {

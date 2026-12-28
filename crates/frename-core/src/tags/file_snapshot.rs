@@ -217,6 +217,19 @@ impl FileSnapshot {
     pub fn set_unread(&mut self, unread: Unread) {
         self.unread = unread;
     }
+    /// Take over from `other` what is not part of a file name: the comment, the in/out points,
+    /// and what of them could not be read. For a snapshot built anew from a name or from tags.
+    pub fn take_comment_and_points(&mut self, other: &FileSnapshot) {
+        self.comment = other.comment.clone();
+        self.set_segment(other.segment());
+        self.unread = other.unread;
+    }
+    /// Whether the editor entered a comment or in/out points where the file's own could not be
+    /// read.
+    pub(crate) fn entered_over_unread(&self) -> bool {
+        (self.unread.comment && !self.comment_unknown())
+            || (self.unread.points && !self.points_unknown())
+    }
     /// Whether the comment is empty only because it could not be read.
     pub fn comment_unknown(&self) -> bool {
         self.unread.comment && self.comment.trim().is_empty()

@@ -574,7 +574,7 @@ pub fn comment_or_points_not_saved(
     };
     let points_kept = same_point(points.start, saved.segment_start())
         && same_point(points.end, saved.segment_end());
-    // What the clip was not read for is not changed by the save, and may read back now.
+    // What could not be read is left alone by the save, and may read back now.
     let comment_kept =
         wanted.comment_unknown() || tidy_comment(&wanted_text) == tidy_comment(saved.comment());
     !comment_kept || (points_in_comment && !points_kept && !wanted.points_unknown())
@@ -675,6 +675,10 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
                 }
             }
         }
+    }
+    // The clip's own comment, when it could not be read before the crash (#811).
+    if let Some(full) = FileTagger::with_unread(path, &snapshot) {
+        snapshot = full;
     }
     let wanted = snapshot.clone();
     let (report, saved) = snapshot.save_and_reparse(path);
