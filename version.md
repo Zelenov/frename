@@ -1,6 +1,10 @@
-# 0.351
+# 0.352
 ## Fixed
 - Markers you add to a video that is still being copied, or was cut short, are no longer lost when you leave the clip. They stay on the clip, and a note says why they are not saved yet. When the copy is done, open the clip and leave it again to save them.
+
+# 0.351
+## Fixed
+- Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` (a recording option in OBS and other recorders) unreadable for other programs when it has a timecode track or a copyright in its metadata.
 
 # 0.350
 ## Fixed
