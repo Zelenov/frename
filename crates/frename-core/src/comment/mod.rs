@@ -74,7 +74,7 @@ pub fn try_save_comment(file_path: &Path, comment: &str) -> std::io::Result<()> 
 /// once the comment went into the video, whose text would otherwise win over the video's when
 /// the clip is read back.
 pub fn try_remove_comment(file_path: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(comment_path(file_path)) {
+    match crate::remove_file(&comment_path(file_path)) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }
@@ -82,11 +82,12 @@ pub fn try_remove_comment(file_path: &Path) -> std::io::Result<()> {
 
 /// Remove the comment file for a file, if there is one.
 pub fn remove_comment_file(file_path: &Path) {
-    let path = comment_path(file_path);
-    if let Err(e) = std::fs::remove_file(&path) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            log::warn!("comment: failed to remove {:?}: {}", path, e);
-        }
+    if let Err(e) = try_remove_comment(file_path) {
+        log::warn!(
+            "comment: failed to remove {:?}: {}",
+            comment_path(file_path),
+            e
+        );
     }
 }
 
@@ -183,6 +184,31 @@ mod tests {
         let file = temp_folder("remove").join("clip.mp4");
         save_comment(&file, "x");
         save_comment(&file, "  ");
+        assert!(!comment_path(&file).exists());
+    }
+
+    /// #805, on Windows: a program that looks into the comment file for a moment does not keep a
+    /// cleared comment alive.
+    #[cfg(windows)]
+    #[test]
+    fn a_comment_file_held_for_a_moment_is_still_removed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ_AND_WRITE: u32 = 3;
+        let file = temp_folder("held").join("clip.mp4");
+        save_comment(&file, "old");
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ_AND_WRITE)
+            .open(comment_path(&file))
+            .expect("hold");
+        let other_program = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(held);
+        });
+
+        try_save_comment(&file, "").expect("removed");
+
+        other_program.join().expect("other program");
         assert!(!comment_path(&file).exists());
     }
 }

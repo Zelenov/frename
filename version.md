@@ -1,3 +1,7 @@
+# 0.352
+## Fixed
+- On Windows, a cleared comment is now really cleared when an antivirus, the search indexer or a sync program has its `.comment.txt` file open for a moment. Before, the old comment could come back.
+
 # 0.351
 ## Fixed
 - Saving a comment, a marker or an in/out point no longer makes a fragmented `.mp4` (a recording option in OBS and other recorders) unreadable for other programs when it has a timecode track or a copyright in its metadata.
