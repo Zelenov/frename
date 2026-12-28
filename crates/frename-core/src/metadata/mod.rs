@@ -15,6 +15,8 @@ mod markers_xmp;
 pub(crate) use markers_xmp::normalize_guid;
 pub(crate) mod rotation;
 mod xmp;
+#[cfg(test)]
+pub(crate) use xmp::make_online_only_on_this_thread;
 
 use std::borrow::Cow;
 use std::collections::HashSet;

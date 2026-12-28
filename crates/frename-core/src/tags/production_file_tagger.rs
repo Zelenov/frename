@@ -151,11 +151,16 @@ impl ProductionFileTagger {
         // the one a read or a save reaches (#459).
         let has_text_file = effective_info.has_entry(&format!("{name}.comment.txt"));
         // A folder scan does not open files: XMP comes from the tag file's file list or waits.
+        // An online-only file is not read either: its line knows what it holds (#806).
+        let online_only = (!folder_info.defers_comment_loading())
+            .then(|| metadata::cache::line_of_online_only(path))
+            .flatten();
         let source = match (
             folder_info.defers_comment_loading(),
-            folder_info.cached_file(name),
+            folder_info.cached_file(name).or(online_only.as_ref()),
         ) {
-            (false, _) => XmpSource::Read,
+            (false, None) => XmpSource::Read,
+            (false, Some(line)) => XmpSource::Cached(line),
             (true, Some(cached)) => XmpSource::Cached(cached),
             (true, None) => XmpSource::Deferred,
         };
@@ -1800,6 +1805,30 @@ mod tests {
 
         let snapshot = tagger.parse_with(&path, &scan_info(&folder), ADOBE);
         assert!(snapshot.comment_loading(), "a changed file is read again");
+    }
+
+    /// #806: tagging an online-only clip leaves its marker count, in the row and in the list.
+    #[test]
+    fn a_tagged_online_only_clip_keeps_its_marker_count() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("online-only-tag", "goat.mov");
+        let folder = path.parent().expect("folder").to_path_buf();
+        let known = Default::default();
+        crate::metadata::save_markers(&path, &[crate::Marker::new(100)], &known).expect("marker");
+        crate::metadata::make_online_only_on_this_thread(&path);
+        let mut snapshot = tagger.parse_with(&path, &scan_info(&folder), TEXT);
+        assert_eq!(snapshot.marker_count(), 1);
+        snapshot.set_tags(["pick"]);
+        crate::metadata::make_online_only_on_this_thread(&path.with_file_name("pick.goat.mov"));
+
+        let saved = tagger.save_with(&snapshot, &path, TEXT);
+
+        assert_eq!(file_name(&saved), "pick.goat.mov");
+        let row = tagger.parse_with(&saved, &FolderInfo::default(), TEXT);
+        assert_eq!(row.marker_count(), 1);
+        let scanned = tagger.parse_with(&saved, &scan_info(&folder), TEXT);
+        assert!(!scanned.comment_loading());
+        assert_eq!(scanned.marker_count(), 1);
     }
 
     #[test]
