@@ -353,7 +353,7 @@ pub fn remove(clip: &Path) {
 
 fn remove_in(dir: &Path, clip: &Path) {
     let file = entry_file(dir, clip);
-    if let Err(e) = std::fs::remove_file(&file) {
+    if let Err(e) = crate::remove_file(&file) {
         if e.kind() != std::io::ErrorKind::NotFound {
             log::warn!("recovery: could not remove {file:?}: {e}");
         }
@@ -834,7 +834,7 @@ fn write_intent(journal: &Path, from: &Path, to: &Path, comment_in_video: bool) 
 
 fn remove_intent(file: Option<&Path>) {
     if let Some(file) = file {
-        if let Err(e) = std::fs::remove_file(file) {
+        if let Err(e) = crate::remove_file(file) {
             log::warn!("recovery: could not remove {file:?}: {e}");
         }
     }
