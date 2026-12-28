@@ -505,7 +505,7 @@ pub(crate) fn hold_on_this_thread(path: &Path) {
     HELD.with(|held| held.borrow_mut().push(path.to_path_buf()));
 }
 
-/// `std::fs::rename`, which in tests refuses a file held with [`hold_on_this_thread`].
+/// [`crate::rename`], which in tests refuses a file held with [`hold_on_this_thread`].
 pub(crate) fn rename_file(old: &Path, new: &Path) -> std::io::Result<()> {
     #[cfg(test)]
     if HELD.with(|held| held.borrow().iter().any(|h| h == old)) {
@@ -514,7 +514,7 @@ pub(crate) fn rename_file(old: &Path, new: &Path) -> std::io::Result<()> {
             "held open by another program (test)",
         ));
     }
-    std::fs::rename(old, new)
+    crate::rename(old, new)
 }
 
 /// Move the side files in `moved` back to where they were, last first. False when one of them

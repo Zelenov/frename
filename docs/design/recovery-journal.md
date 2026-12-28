@@ -80,6 +80,9 @@ The scratch files are not flushed (`fsync`) before the rename: these writes run 
 thread, a flush can take tens of milliseconds on Windows, and a power cut is what the journal
 (which does flush) covers.
 
+On Windows a rename is tried again for 0.17 s when another program (an antivirus, the search
+indexer, a sync client) has one of the files open (#793): `crate::rename`.
+
 A scratch file a crash leaves behind is written over by the next save of the same file. On
 Windows it is visible in Explorer (a leading dot hides it only on macOS and Linux; the hidden
 attribute would pass to the file through the rename), and after the clip is renamed nothing

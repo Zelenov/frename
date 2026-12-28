@@ -310,11 +310,8 @@ mod tests {
             ("mp4", vec![mp4, header, fragment, data], false),
             ("whole", vec![quicktime, header, data], false),
             ("moved", vec![quicktime, fragment, data, header], false),
-            (
-                "other",
-                vec![data[..4].as_ref(), b"RIFF", header, fragment],
-                false,
-            ),
+            ("other", vec![other, header, fragment], false),
+            ("late brand", vec![data, mp4, header, fragment], true),
         ] {
             let file = temp_file(&dir, &format!("{name}.mov"), &boxes.concat());
             assert_eq!(header_must_stay(&file), must_stay, "{name}");
