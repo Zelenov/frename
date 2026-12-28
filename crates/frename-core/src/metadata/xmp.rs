@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::SystemTime;
 
-use xmp_toolkit::{xmp_ns, OpenFileOptions, XmpError, XmpFile, XmpMeta, XmpValue};
+use xmp_toolkit::{xmp_ns, OpenFileOptions, ToStringOptions, XmpError, XmpFile, XmpMeta, XmpValue};
 
 use super::bmff::{self, Fragmented};
 use super::markers_xmp::{apply_markers, markers_of};
@@ -27,7 +27,7 @@ const DEFAULT_LANGUAGE: &str = "x-default";
 #[derive(Debug)]
 pub(super) enum XmpWriteError {
     /// XMP cannot go in this file: the format has no smart XMP handler (e.g. `.txt`, `.zip`), or
-    /// the write would harm the video (see [`Fragmented::QuickTime`]).
+    /// the write would harm the video (see [`Fragmented::XmpInHeader`]).
     Unsupported,
     Toolkit(XmpError),
     Io(std::io::Error),
@@ -195,16 +195,16 @@ pub(super) fn write_markers(
     update.write(path, &meta)
 }
 
-/// Whether the file's XMP belongs into a header that cannot change (see [`Fragmented::QuickTime`]).
+/// Whether the file's XMP belongs into a header that cannot change (see [`Fragmented::XmpInHeader`]).
 /// XMP another program put there is not read either: frename could not change it.
 fn in_a_fixed_header(path: &Path) -> bool {
-    bmff::fragmented(path) == Some(Fragmented::QuickTime)
+    bmff::fragmented(path) == Some(Fragmented::XmpInHeader)
 }
 
 /// A file open for an update of its XMP.
 struct Update {
     file: XmpFile,
-    /// The toolkit only reads the file: frename writes the XMP box (see [`Fragmented::Other`]).
+    /// The toolkit only reads the file: frename writes the XMP box (see [`Fragmented::XmpInOwnBox`]).
     own_box: bool,
 }
 
@@ -214,8 +214,8 @@ impl Update {
         let fragmented = bmff::fragmented(path);
         let options = match fragmented {
             None => OpenFileOptions::default().for_update(),
-            Some(Fragmented::Other) => OpenFileOptions::default().for_read(),
-            Some(Fragmented::QuickTime) => return Err(XmpWriteError::Unsupported),
+            Some(Fragmented::XmpInOwnBox) => OpenFileOptions::default().for_read(),
+            Some(Fragmented::XmpInHeader) => return Err(XmpWriteError::Unsupported),
         };
         let mut file = open(path, options)?;
         let meta = match file.xmp() {
@@ -240,7 +240,9 @@ impl Update {
         let times = FileTimes::read(path)?;
         if self.own_box {
             self.file.close();
-            bmff::write_xmp_box(path, meta.to_string().as_bytes()).map_err(|e| match e.kind() {
+            // The box has its own padding; 0 would mean the toolkit's default.
+            let packet = meta.to_string_with_options(ToStringOptions::default().set_padding(1))?;
+            bmff::write_xmp_box(path, packet.as_bytes()).map_err(|e| match e.kind() {
                 std::io::ErrorKind::InvalidData => XmpWriteError::Unsupported,
                 _ => XmpWriteError::Io(e),
             })?;
@@ -712,6 +714,8 @@ mod tests {
         assert_eq!(fields.comment, "Козёл");
         assert_eq!(fields.segment, points);
         assert_eq!(read_markers(&file).expect("markers")[0].name, marker.name);
+        let packet = bmff::find_xmp_packet(&file).flatten().expect("packet");
+        assert!(packet.starts_with("<?xpacket begin") && packet.ends_with("<?xpacket end=\"w\"?>"));
         // The toolkit, and so Premiere, reads the same, and the copyright is still there.
         assert_eq!(probe_with_toolkit(&file).expect("toolkit"), fields);
         let rights = read_meta(&file)

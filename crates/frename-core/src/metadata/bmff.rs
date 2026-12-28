@@ -3,7 +3,8 @@
 //! Adobe's XMP Toolkit reads XMP by parsing the whole movie header, sample tables included,
 //! which took about 55 ms per clip: a folder scan of 1254 videos ran over a minute. The
 //! packet itself sits in one known place, so this reads the box headers on the way there
-//! and the packet, a handful of small reads. Writing still goes through the toolkit.
+//! and the packet, a handful of small reads. Writing goes through the toolkit, except into a
+//! fragmented mp4 (see [`write_xmp_box`]).
 //!
 //! Where the toolkit puts XMP: QuickTime files (`qt  ` brand) in `moov/udta/XMP_`, other
 //! ISO media files in a top-level `uuid` box with the XMP UUID.
@@ -81,11 +82,11 @@ pub(super) fn is_cut_short(path: &Path) -> bool {
 /// other programs cannot open the video any more (#795). The toolkit moves it there when it grows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fragmented {
-    /// Into the header: nothing can be written.
-    QuickTime,
-    /// Into a box of its own. The toolkit copies some of the XMP into the header all the same (a
+    /// A QuickTime file: nothing can be written.
+    XmpInHeader,
+    /// An mp4. The toolkit copies some of the XMP into the header all the same (a
     /// start timecode, a copyright), so frename writes that box itself ([`write_xmp_box`], #800).
-    Other,
+    XmpInOwnBox,
 }
 
 /// Whether the file is fragmented, with its header in front. One whose header is behind the
@@ -98,11 +99,11 @@ pub(super) fn fragmented(path: &Path) -> Option<Fragmented> {
         let mut file = File::open(path)?;
         let len = file.metadata()?.len();
         // Without a brand in front, the toolkit takes the file for an old QuickTime movie.
-        let (mut pos, mut header, mut kind) = (0, false, Fragmented::QuickTime);
+        let (mut pos, mut header, mut kind) = (0, false, Fragmented::XmpInHeader);
         while let Some(b) = read_header(&mut file, pos, len)? {
             match &b.kind {
                 b"ftyp" if pos == 0 && !has_quicktime_brand(&mut file, &b)? => {
-                    kind = Fragmented::Other
+                    kind = Fragmented::XmpInOwnBox
                 }
                 b"moov" => header = true,
                 b"moof" => return Ok(header.then_some(kind)),
@@ -153,7 +154,8 @@ fn scan(path: &Path) -> io::Result<Option<Option<String>>> {
                 quicktime = &read_bytes(&mut file, b.payload, 4)?[..] == b"qt  "
             }
             b"uuid" if b.len() >= 16 => {
-                if read_bytes(&mut file, b.payload, 16)? == XMP_UUID {
+                // The first one counts, as for the toolkit.
+                if in_uuid.is_none() && read_bytes(&mut file, b.payload, 16)? == XMP_UUID {
                     in_uuid = Some(read_packet(&mut file, b.payload + 16, b.end)?);
                 }
             }
@@ -171,49 +173,72 @@ fn scan(path: &Path) -> io::Result<Option<Option<String>>> {
 }
 
 /// Write `packet` as the XMP of an ISO media file: into its XMP box when it fits there, else into a
-/// new box at the end of the file, and the old one becomes free space. No other box changes. The new
-/// box is whole before the old one goes, so a crash in between leaves the old XMP or both; a reader
-/// takes the last. An `InvalidData` error means that the boxes do not fill the file, so that nothing
-/// can be added after them (a copy that did not finish); nothing is written then.
+/// new box at the end of the file. No other box changes, but further XMP boxes become free space.
+///
+/// Readers take the first XMP box (the toolkit does). A new one is whole before those in front of
+/// it are freed, the first of them last, so a crash in between leaves the old XMP in effect and the
+/// next save tidies up.
+///
+/// An `InvalidData` error means that a new box is needed and cannot be added: the boxes do not fill
+/// the file (a copy that did not finish), or the last one has no size. Nothing is written then.
 pub(super) fn write_xmp_box(path: &Path, packet: &[u8]) -> io::Result<()> {
-    let mut file = File::options().read(true).write(true).open(path)?;
+    let mut file = open_alone(path)?;
     let len = file.metadata()?.len();
-    let (mut pos, mut old) = (0, None);
-    while let Some(b) = read_header(&mut file, pos, len)? {
+    let (mut pos, mut old) = (0, Vec::new());
+    let mut can_append = false;
+    while let Ok(Some(b)) = read_header(&mut file, pos, len) {
         // Size 0: the box goes to the end of the file, wherever that is.
-        if read_bytes(&mut file, pos, 4)? == [0; 4] {
-            return Err(invalid());
-        }
+        let has_size = read_bytes(&mut file, pos, 4)? != [0; 4];
         if &b.kind == b"uuid" && b.len() >= 16 && read_bytes(&mut file, b.payload, 16)? == XMP_UUID
         {
-            old = Some((pos, b.payload + 16, b.end));
+            old.push((pos + 4, b.payload + 16, b.end));
         }
         pos = b.end;
+        can_append = has_size && pos == len;
     }
-    if pos != len {
+    let fits = |&(_, start, end): &(u64, u64, u64)| end - start >= packet.len() as u64;
+    if let Some((_, start, end)) = old.first().copied().filter(fits) {
+        write_at(&mut file, start, &padded(packet, (end - start) as usize))?;
+        old.remove(0);
+    } else if can_append {
+        // Room for the XMP to grow, so that not every longer comment needs a new box.
+        let content = padded(packet, packet.len() + packet.len() / 2 + 2048);
+        let size = u32::try_from(content.len() + 24).map_err(|_| invalid())?;
+        let new_box = [&size.to_be_bytes()[..], b"uuid", &XMP_UUID, &content].concat();
+        if let Err(e) = write_at(&mut file, len, &new_box) {
+            // A full disk: no half a box stays behind.
+            let _ = file.set_len(len);
+            return Err(e);
+        }
+    } else {
         return Err(invalid());
     }
-    let new_len = packet.len() as u64;
-    if let Some((_, start, end)) = old.filter(|(_, start, end)| end - start >= new_len) {
-        // Padded with spaces, as XMP packets are.
-        let mut padded = packet.to_vec();
-        padded.resize((end - start) as usize, b' ');
-        file.seek(SeekFrom::Start(start))?;
-        return file.write_all(&padded);
-    }
-    let size = u32::try_from(new_len + 24).map_err(|_| invalid())?;
-    let new_box = [&size.to_be_bytes()[..], b"uuid", &XMP_UUID, packet].concat();
-    file.seek(SeekFrom::Start(len))?;
-    if let Err(e) = file.write_all(&new_box) {
-        // A full disk: no half a box stays behind.
-        let _ = file.set_len(len);
-        return Err(e);
-    }
-    if let Some((start, _, _)) = old {
-        file.seek(SeekFrom::Start(start + 4))?;
-        file.write_all(b"free")?;
+    for (kind, _, _) in old.into_iter().rev() {
+        write_at(&mut file, kind, b"free")?;
     }
     Ok(())
+}
+
+/// Open the file for writing, and on Windows only when no other program has it open, as the
+/// toolkit does: a recorder may still be writing to its end.
+fn open_alone(path: &Path) -> io::Result<File> {
+    let mut options = File::options();
+    options.read(true).write(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    options.open(path)
+}
+
+fn write_at(file: &mut File, pos: u64, bytes: &[u8]) -> io::Result<()> {
+    file.seek(SeekFrom::Start(pos))?;
+    file.write_all(bytes)
+}
+
+/// `packet` with spaces after it up to `len` bytes, as XMP packets are padded.
+fn padded(packet: &[u8], len: usize) -> Vec<u8> {
+    let mut padded = packet.to_vec();
+    padded.resize(len, b' ');
+    padded
 }
 
 /// `moov/udta/XMP_`, if present.
@@ -357,7 +382,7 @@ mod tests {
         let (header, fragment) = (&boxed(b"moov", &[0; 8])[..], &boxed(b"moof", &[0; 8])[..]);
         let data = &boxed(b"mdat", &[0; 8])[..];
         let other = &boxed(b"junk", &[0; 8])[..];
-        let in_header = Some(Fragmented::QuickTime);
+        let in_header = Some(Fragmented::XmpInHeader);
         for (name, boxes, kind) in [
             (
                 "fragmented",
@@ -383,7 +408,7 @@ mod tests {
             (
                 "mp4",
                 vec![mp4, header, fragment, data],
-                Some(Fragmented::Other),
+                Some(Fragmented::XmpInOwnBox),
             ),
             ("whole", vec![quicktime, header, data], None),
             ("moved", vec![quicktime, fragment, data, header], None),
@@ -396,43 +421,96 @@ mod tests {
         assert_eq!(fragmented(Path::new("C:/no/such/file.mov")), None);
     }
 
-    /// #800: only the XMP box changes, and a file whose boxes do not fill it is left alone.
+    /// The kinds of the boxes of `file`.
+    fn kinds(file: &Path) -> Vec<[u8; 4]> {
+        let mut open = File::open(file).expect("open");
+        let len = open.metadata().expect("metadata").len();
+        let (mut pos, mut kinds) = (0, Vec::new());
+        while let Some(b) = read_header(&mut open, pos, len).expect("whole boxes") {
+            kinds.push(b.kind);
+            pos = b.end;
+        }
+        kinds
+    }
+
+    fn small_mp4() -> Vec<u8> {
+        [boxed(b"ftyp", b"isom\0\0\0\0"), boxed(b"moov", &[0; 8])].concat()
+    }
+
+    /// #800: only the XMP box changes. A longer text fits into its padding, a much longer one needs
+    /// a new box.
     #[test]
     fn an_xmp_box_is_added_filled_again_or_replaced() {
         let dir = crate::test_support::fresh_dir("bmff-write-xmp");
-        let video = [boxed(b"ftyp", b"isom\0\0\0\0"), boxed(b"moov", &[0; 8])].concat();
+        let video = small_mp4();
         let file = temp_file(&dir, "clip.mp4", &video);
-        let kinds = |file: &Path| -> Vec<[u8; 4]> {
-            let mut open = File::open(file).expect("open");
-            let len = open.metadata().expect("metadata").len();
-            let (mut pos, mut kinds) = (0, Vec::new());
-            while let Some(b) = read_header(&mut open, pos, len).expect("whole boxes") {
-                kinds.push(b.kind);
-                pos = b.end;
-            }
-            kinds
-        };
+        let one_box = &[*b"ftyp", *b"moov", *b"uuid"][..];
         for (packet, expected) in [
-            ("<a long packet/>", &[*b"ftyp", *b"moov", *b"uuid"][..]),
-            ("<short/>", &[*b"ftyp", *b"moov", *b"uuid"]),
+            ("<short/>".to_string(), one_box),
+            (format!("<{}/>", "a".repeat(1_500)), one_box),
+            ("<short/>".to_string(), one_box),
             (
-                "<a much longer packet/>",
+                format!("<{}/>", "b".repeat(5_000)),
                 &[*b"ftyp", *b"moov", *b"free", *b"uuid"],
             ),
         ] {
             write_xmp_box(&file, packet.as_bytes()).expect("written");
-            assert_eq!(kinds(&file), expected, "{packet}");
-            assert_eq!(find_xmp_packet(&file), Some(Some(packet.to_string())));
+            assert_eq!(kinds(&file), expected);
+            assert_eq!(find_xmp_packet(&file), Some(Some(packet)));
             assert!(std::fs::read(&file).expect("clip").starts_with(&video));
         }
+    }
 
-        let to_the_end = [&video[..], &[0; 4], b"mdat", &[1; 9]].concat();
-        let cut = [&video[..], &boxed(b"mdat", &[1; 9])[..12]].concat();
-        for bytes in [to_the_end, cut] {
-            let file = temp_file(&dir, "other.mp4", &bytes);
+    /// A crash between adding the new box and freeing the old one leaves two. The old one counts
+    /// until the next save, which leaves one.
+    #[test]
+    fn the_first_of_two_xmp_boxes_counts_and_a_save_frees_the_other() {
+        let dir = crate::test_support::fresh_dir("bmff-two-xmp");
+        let xmp = |packet: &[u8]| boxed(b"uuid", &[&XMP_UUID[..], packet].concat());
+        let two = [small_mp4(), xmp(b"<old/>"), xmp(b"<new/>")].concat();
+        for (packet, expected) in [
+            ("<x/>", [*b"ftyp", *b"moov", *b"uuid", *b"free"].to_vec()),
+            (
+                "<does not fit/>",
+                [*b"ftyp", *b"moov", *b"free", *b"free", *b"uuid"].to_vec(),
+            ),
+        ] {
+            let file = temp_file(&dir, "clip.mp4", &two);
+            assert_eq!(find_xmp_packet(&file), Some(Some("<old/>".to_string())));
+
+            write_xmp_box(&file, packet.as_bytes()).expect("written");
+
+            assert_eq!(find_xmp_packet(&file), Some(Some(packet.to_string())));
+            assert_eq!(kinds(&file), expected);
+        }
+    }
+
+    /// Nothing is added behind a box without a size or one that is cut off.
+    #[test]
+    fn a_file_its_boxes_do_not_fill_gets_no_new_xmp_box() {
+        let dir = crate::test_support::fresh_dir("bmff-no-room");
+        let to_the_end = [&small_mp4()[..], &[0; 4], b"mdat", &[1; 9]].concat();
+        let cut = [&small_mp4()[..], &boxed(b"mdat", &[1; 9])[..12]].concat();
+        let few_bytes_more = [&small_mp4()[..], &[0; 3]].concat();
+        for bytes in [to_the_end, cut, few_bytes_more] {
+            let file = temp_file(&dir, "clip.mp4", &bytes);
             let error = write_xmp_box(&file, b"<x/>").expect_err("refused");
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert_eq!(std::fs::read(&file).expect("clip"), bytes);
         }
+    }
+
+    /// A recorder that still writes the file, even one that shares it, keeps it to itself.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_has_open_is_not_written() {
+        let dir = crate::test_support::fresh_dir("bmff-held");
+        let file = temp_file(&dir, "clip.mp4", &small_mp4());
+        let recorder = File::options().write(true).open(&file).expect("recorder");
+
+        assert!(write_xmp_box(&file, b"<x/>").is_err());
+
+        drop(recorder);
+        assert_eq!(std::fs::read(&file).expect("clip"), small_mp4());
     }
 }
