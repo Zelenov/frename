@@ -377,6 +377,8 @@ pub(crate) fn load(
         points: not_read
             && !comment_has_in_out
             && (comment_in_video || storage.in_out == InOutStorage::InVideo),
+        // Read when the clip is opened.
+        markers: false,
     });
     snapshot.set_marker_count(fields.markers);
     if comment_from_xmp {
@@ -610,7 +612,11 @@ pub(crate) fn complete_with(
     points: Segment,
 ) -> FileSnapshot {
     let mut full = snapshot.clone();
-    full.set_unread(Unread::default());
+    full.set_unread(Unread {
+        comment: false,
+        points: false,
+        ..snapshot.unread()
+    });
     if snapshot.unread().comment {
         full.set_comment(joined_comments(comment, snapshot.comment()));
     }

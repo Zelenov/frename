@@ -1,6 +1,7 @@
 # 0.355
 ## Fixed
-- On Windows, a comment you type on an online-only clip no longer replaces the one in the video when it starts with the same words. Unsaved edits brought back after a crash no longer remove the markers of such a clip.
+- On Windows, a comment you type on an online-only clip no longer replaces the one in the video when it begins with that whole comment, for example "Take 12 is better" over "Take 1".
+- With markers kept in the comment, unsaved edits brought back after a crash no longer remove the markers inside an online-only clip.
 
 # 0.354
 ## Fixed

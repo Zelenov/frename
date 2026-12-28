@@ -61,6 +61,9 @@ pub fn space_after_tags() -> bool {
 pub struct Unread {
     pub comment: bool,
     pub points: bool,
+    /// The markers in the video, when they are kept in the comment and it shows none (#813).
+    #[serde(default)]
+    pub markers: bool,
 }
 
 impl Unread {
@@ -228,7 +231,7 @@ impl FileSnapshot {
     /// read. Points count over an unread comment too: it may hold an old `In/Out:` line.
     pub(crate) fn entered_over_unread(&self) -> bool {
         (self.unread.comment && !self.comment_unknown())
-            || (!self.unread.is_nothing() && !self.segment().is_empty())
+            || ((self.unread.comment || self.unread.points) && !self.segment().is_empty())
     }
     /// Whether the comment is empty only because it could not be read.
     pub fn comment_unknown(&self) -> bool {

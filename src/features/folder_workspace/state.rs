@@ -5444,6 +5444,7 @@ mod tests {
         let unread = frename_core::Unread {
             comment: true,
             points: true,
+            markers: true,
         };
         let snapshot = |workspace: &FolderWorkspace| {
             workspace.file_workspace().get_snapshot().expect("open").1
@@ -5466,6 +5467,29 @@ mod tests {
         let _ = workspace.update(Message::Folder(folder::Message::SubmitRename));
         assert_eq!(snapshot(&workspace).name_without_extension(), "beach");
         assert_eq!(snapshot(&workspace).unread(), unread, "renamed");
+    }
+
+    /// #813: with markers kept in the comment, the open clip knows whether its video could be asked
+    /// for some: a recovery must not take out what was never shown.
+    #[test]
+    fn a_clip_whose_video_cannot_be_read_has_its_markers_unread() {
+        let _storage = comment_file_storage(frename_core::MarkerStorage::Comment);
+        let markers_unread = |workspace: &FolderWorkspace| {
+            let (_, open) = workspace.file_workspace().get_snapshot().expect("open");
+            assert_eq!(open.markers(), Some(&[][..]));
+            open.unread().markers
+        };
+        let test_dir = TestDirectory::new(1);
+        // Not on disk, so nothing can be read from it.
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        assert!(markers_unread(&workspace));
+
+        assert!(!markers_unread(&marker_workspace(&test_dir, 1)));
     }
 
     /// #811: a comment typed on a clip whose own could not be read goes below it, in the file and in
@@ -5494,6 +5518,7 @@ mod tests {
         typed.set_unread(frename_core::Unread {
             comment: true,
             points: true,
+            markers: true,
         });
         typed.set_comment("Typed".to_string());
         workspace
@@ -5507,7 +5532,8 @@ mod tests {
         });
 
         assert_eq!(shown(&workspace).comment(), "In the video\n\nTyped");
-        assert_eq!(shown(&workspace).unread(), frename_core::Unread::default());
+        let unread = shown(&workspace).unread();
+        assert!(!unread.comment && !unread.points);
         let row = workspace
             .directory()
             .and_then(|dir| dir.file_by_id(id))
@@ -5537,6 +5563,7 @@ mod tests {
         tagged.set_unread(frename_core::Unread {
             comment: true,
             points: true,
+            markers: true,
         });
         tagged.set_tags(["pick"]);
         assert_eq!(tagged.markers(), Some(&[][..]));

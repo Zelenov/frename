@@ -96,6 +96,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                 // edited as markers, and saving writes them back as lines.
                 self.markers_from_video = None;
                 self.markers_from_row = false;
+                let mut markers_unread = false;
                 let markers = match frename_core::marker_storage() {
                     frename_core::MarkerStorage::Comment => {
                         let (text, mut markers) =
@@ -119,7 +120,7 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                                     self.markers_from_row = !markers.is_empty();
                                 }
                                 // The video cannot be read now: it may hold them still.
-                                None => {}
+                                None => markers_unread = true,
                             }
                         }
                         Some(markers)
@@ -128,6 +129,10 @@ impl<S: StoredTagStore + Clone> FileWorkspace<S> {
                         frename_core::FileTagger::load_markers(f.file_path())
                     }
                 };
+                snapshot.set_unread(frename_core::Unread {
+                    markers: markers_unread,
+                    ..snapshot.unread()
+                });
                 self.comment_content = text_editor::Content::with_text(snapshot.comment());
                 self.file = Some(f);
                 self.tag_list = TagList::new(self.store.clone(), snapshot);
