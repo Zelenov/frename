@@ -41,13 +41,42 @@ pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> s
     })
 }
 
-/// `std::fs::rename` that waits a moment for a file another program has open.
+/// The pauses between the tries of [`rename`]: 0.17 s in all, short enough for the interface thread.
+const RENAME_PAUSES: [Duration; 3] = [
+    Duration::from_millis(20),
+    Duration::from_millis(50),
+    Duration::from_millis(100),
+];
+
+/// `std::fs::rename` that waits a moment for a file another program has open. On Windows an
+/// antivirus, the search indexer or a sync client often opens a file just written or renamed,
+/// and while it does the file cannot be moved or replaced (#793).
 pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     rename_waiting(from, to, std::thread::sleep)
 }
 
-fn rename_waiting(from: &Path, to: &Path, _wait: impl FnMut(Duration)) -> std::io::Result<()> {
+fn rename_waiting(from: &Path, to: &Path, mut wait: impl FnMut(Duration)) -> std::io::Result<()> {
+    for pause in RENAME_PAUSES {
+        match std::fs::rename(from, to) {
+            Err(e) if may_be_held(&e) => wait(pause),
+            result => return result,
+        }
+    }
     std::fs::rename(from, to)
+}
+
+/// Whether `error` is what Windows answers when another program has the file open. A lasting
+/// refusal (no rights in the folder) has the same code, so it cannot be told apart.
+fn may_be_held(error: &std::io::Error) -> bool {
+    /// The file that would be replaced is open.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    /// The file that would be moved is open.
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    cfg!(windows)
+        && matches!(
+            error.raw_os_error(),
+            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+        )
 }
 
 /// Write `contents` to a new `scratch` file that has the permissions of the file at `path`, when

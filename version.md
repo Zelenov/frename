@@ -1,3 +1,7 @@
+# 0.349
+## Fixed
+- On Windows, a save now waits a moment when an antivirus, the search indexer or a sync program has the file open. Before, the clip could keep its old name, or its comment was not saved, though nobody was using the file.
+
 # 0.348
 ## Fixed
 - For a video that was cut short by an unfinished copy, "Files not done" now says that the file is damaged. Before, the batch actions for comments, markers and in/out points said that it is read-only or in use, or that it cannot hold markers.
