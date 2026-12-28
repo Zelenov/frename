@@ -95,14 +95,14 @@ fn from_packet<T: Default>(
     let Some(meta) = packet.and_then(|packet| packet.parse::<XmpMeta>().ok()) else {
         return Some(T::default());
     };
-    (!write_moves_header(path, &meta)).then(|| read(&meta))
+    (!write_moves_header(&meta, super::bmff::is_fragmented(path))).then(|| read(&meta))
 }
 
-/// Whether writing `meta` into the file would move its movie header behind its fragments, so that
+/// Whether writing `meta` into a file would move its movie header behind its fragments, so that
 /// other programs cannot open the video (#800). The toolkit copies the copyright of an mp4 into
-/// the header, which may not fit there any more.
-fn write_moves_header(path: &Path, meta: &XmpMeta) -> bool {
-    meta.contains_property(xmp_ns::DC, RIGHTS) && super::bmff::is_fragmented(path)
+/// the header, which may not fit there any more. `fragmented`: see [`super::bmff::is_fragmented`].
+fn write_moves_header(meta: &XmpMeta, fragmented: bool) -> bool {
+    fragmented && meta.contains_property(xmp_ns::DC, RIGHTS)
 }
 
 /// [`probe`] through the XMP Toolkit's file handlers, for every format they know.
@@ -135,6 +135,8 @@ pub(super) fn write(
     comment: Option<&str>,
     segment: Option<Segment>,
 ) -> Result<bool, XmpWriteError> {
+    // Asked before the toolkit has the file open, which Windows may not share.
+    let fragmented = super::bmff::is_fragmented(path);
     let mut file = open_to_write(path)?;
     let mut meta = match file.xmp() {
         Some(meta) => meta,
@@ -163,7 +165,7 @@ pub(super) fn write(
     if let Some(range) = range {
         set_in_out_range(&mut meta, range)?;
     }
-    if write_moves_header(path, &meta) || !file.can_put_xmp(&meta) {
+    if write_moves_header(&meta, fragmented) || !file.can_put_xmp(&meta) {
         file.close();
         return Err(XmpWriteError::Unsupported);
     }
@@ -216,6 +218,8 @@ pub(super) fn write_markers(
     markers: &[Marker],
     known: &HashSet<String>,
 ) -> Result<(), XmpWriteError> {
+    // Asked before the toolkit has the file open, which Windows may not share.
+    let fragmented = super::bmff::is_fragmented(path);
     let mut file = open_to_write(path)?;
     let mut meta = match file.xmp() {
         Some(meta) => meta,
@@ -225,7 +229,7 @@ pub(super) fn write_markers(
         file.close();
         return Ok(());
     }
-    if write_moves_header(path, &meta) || !file.can_put_xmp(&meta) {
+    if write_moves_header(&meta, fragmented) || !file.can_put_xmp(&meta) {
         file.close();
         return Err(XmpWriteError::Unsupported);
     }
@@ -675,18 +679,16 @@ mod tests {
     /// #800: a copyright in the XMP of a fragmented mp4 would make its header grow and move.
     #[test]
     fn nothing_is_written_into_a_fragmented_mp4_with_a_copyright() {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
-        let mut video = std::fs::read(fixture).expect("fixture");
-        for brand in [8, 16] {
-            video[brand..brand + 4].copy_from_slice(b"mp42");
-        }
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mp4");
+        let video = std::fs::read(fixture).expect("fixture");
         let dir = crate::test_support::fresh_dir("xmp-fragmented-mp4");
         for (name, property, writable) in [
             ("copyright.mp4", RIGHTS, false),
             ("title.mp4", "title", true),
         ] {
             let mut meta = XmpMeta::new().expect("meta");
-            meta.set_localized_text(xmp_ns::DC, property, None, DEFAULT_LANGUAGE, "A. Name")
+            // The toolkit copies only a text with a named language into the header.
+            meta.set_localized_text(xmp_ns::DC, property, Some("en"), "en-US", "A. Name")
                 .expect("text");
             let packet = meta.to_string();
             let payload = [&super::super::bmff::XMP_UUID[..], packet.as_bytes()].concat();
