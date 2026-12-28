@@ -210,8 +210,8 @@ pub struct FolderWorkspace {
     /// frename never saw (added by Premiere while the file was open) are kept. GUIDs are unique
     /// across files, so one set serves them all.
     known_marker_guids: HashSet<String>,
-    /// Markers whose write into their file failed (the file read-only or open in Premiere),
-    /// kept until the file is saved again. By `FileId`, which the next folder scan renews.
+    /// Markers whose write into their file failed (the file read-only, open in Premiere or
+    /// damaged), kept until the file is saved again. By `FileId`, which the next folder scan renews.
     unsaved_markers: HashMap<FileId, Vec<Marker>>,
     /// Files shown with the markers their video holds, while markers are kept in the comment:
     /// as read. Untouched, they stay in the video; edited, they move into the comment.

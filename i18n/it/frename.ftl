@@ -615,8 +615,8 @@ folder-rename-error-empty = Il nome è vuoto
 folder-rename-error-bad-character = Non consentito: \ / : * ? " < > |
 folder-rename-error-trailing = Non può terminare con un punto o uno spazio
 folder-rename-error-exists = Esiste già un file con questo nome
-folder-markers-not-saved = Marcatori non salvati: il file è di sola lettura, in uso o danneggiato (chiuderlo in Premiere, poi aprire il file e uscirne di nuovo)
-drag-out-not-saved = Non trascinato: impossibile salvare il file (sola lettura, o aperto in Premiere)
+folder-markers-not-saved = Marcatori non salvati: il file è di sola lettura, in uso o danneggiato (chiuderlo in Premiere o attendere la fine della copia, poi aprire il file e uscirne di nuovo)
+drag-out-not-saved = Non trascinato: impossibile salvare il file (sola lettura, aperto in Premiere o danneggiato)
 folder-opening = Apertura della cartella…
 folder-empty-title = Nessun video in questa cartella
 folder-empty-line = frename mostra file MP4, MOV, MKV e altri file video.
@@ -925,7 +925,7 @@ recovery-kept = frename si è chiuso inaspettatamente. Il lavoro non salvato su 
 recovery-unreadable = frename si è chiuso inaspettatamente e non è stato possibile leggere un file di ripristino. È conservato in { $folder }.
 recovery-why-gone = la clip non c'è più o è stata rinominata
 recovery-why-changed = la clip è cambiata dopo le modifiche
-recovery-why-not-written = esiste già un file con quel nome, oppure la clip è di sola lettura o in uso
+recovery-why-not-written = esiste già un file con quel nome, oppure la clip è di sola lettura, in uso o danneggiata
 recovery-tags = { $count ->
     [one] { $count } tag
    *[other] { $count } tag

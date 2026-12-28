@@ -531,8 +531,8 @@ folder-rename-error-empty = 名前が空です
 folder-rename-error-bad-character = 使用できない文字: \ / : * ? " < > |
 folder-rename-error-trailing = 末尾にピリオドやスペースは使えません
 folder-rename-error-exists = 同じ名前のファイルがあります
-folder-markers-not-saved = マーカーを保存できませんでした: ファイルが読み取り専用、使用中、または破損しています（Premiere で閉じてから、このファイルを開いてから別のファイルへ移動してください）
-drag-out-not-saved = ドラッグできませんでした: ファイルを保存できません（読み取り専用、または Premiere で開いています）
+folder-markers-not-saved = マーカーを保存できませんでした: ファイルが読み取り専用、使用中、または破損しています（Premiere で閉じるか、コピーが終わるのを待ってから、このファイルを開いてから別のファイルへ移動してください）
+drag-out-not-saved = ドラッグできませんでした: ファイルを保存できません（読み取り専用、Premiere で開いている、または破損しています）
 folder-opening = フォルダーを開いています…
 folder-empty-title = このフォルダーにビデオはありません
 folder-empty-line = frename は MP4、MOV、MKV などのビデオファイルを表示します。
@@ -821,7 +821,7 @@ recovery-kept = frename が予期せず終了しました。{ $clip } の未保�
 recovery-unreadable = frename が予期せず終了し、復元ファイルを読み取れませんでした。ファイルは { $folder } に保管されています。
 recovery-why-gone = クリップがなくなったか、名前が変更されました
 recovery-why-changed = 編集後にクリップが変更されました
-recovery-why-not-written = 同じ名前のファイルがあるか、クリップが読み取り専用または使用中です
+recovery-why-not-written = 同じ名前のファイルがあるか、クリップが読み取り専用、使用中、または破損しています
 recovery-tags = { $count ->
    *[other] { $count } 個のタグ
 }

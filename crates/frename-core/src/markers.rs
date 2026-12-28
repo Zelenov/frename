@@ -142,6 +142,16 @@ fn ends_with_words(text: &str, tail: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.ends_with(char::is_whitespace))
 }
 
+/// Whether `a` and `b` are the same markers, their short ids aside: a marker that has none in its
+/// file gets a new one at every read, until the file can be written.
+pub fn same_markers_but_ids(a: &[Marker], b: &[Marker]) -> bool {
+    let without_ids = |markers: &[Marker]| -> Vec<Marker> {
+        let markers = markers.iter().cloned();
+        markers.map(|m| Marker { id: None, ..m }).collect()
+    };
+    without_ids(a) == without_ids(b)
+}
+
 /// Sort markers by time, the order every list shows them in.
 pub fn sort_markers(markers: &mut [Marker]) {
     markers.sort_by(|a, b| {

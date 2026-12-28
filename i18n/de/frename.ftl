@@ -598,8 +598,8 @@ folder-rename-error-empty = Der Name ist leer
 folder-rename-error-bad-character = Nicht erlaubt: \ / : * ? " < > |
 folder-rename-error-trailing = Darf nicht mit Punkt oder Leerzeichen enden
 folder-rename-error-exists = Eine Datei mit diesem Namen existiert bereits
-folder-markers-not-saved = Marker nicht gespeichert: Die Datei ist schreibgeschützt, in Gebrauch oder beschädigt (schließe sie in Premiere, öffne dann die Datei und verlasse sie wieder)
-drag-out-not-saved = Nicht gezogen: Die Datei kann nicht gespeichert werden (schreibgeschützt oder in Premiere geöffnet)
+folder-markers-not-saved = Marker nicht gespeichert: Die Datei ist schreibgeschützt, in Gebrauch oder beschädigt (schließe sie in Premiere oder lass die Kopie fertig werden, öffne dann die Datei und verlasse sie wieder)
+drag-out-not-saved = Nicht gezogen: Die Datei kann nicht gespeichert werden (schreibgeschützt, in Premiere geöffnet oder beschädigt)
 folder-opening = Ordner wird geöffnet…
 folder-empty-title = Keine Videos in diesem Ordner
 folder-empty-line = frename zeigt MP4-, MOV-, MKV- und andere Videodateien.
@@ -902,7 +902,7 @@ recovery-kept = frename wurde unerwartet beendet. Deine nicht gespeicherte Arbei
 recovery-unreadable = frename wurde unerwartet beendet, und eine Wiederherstellungsdatei konnte nicht gelesen werden. Sie liegt in { $folder }.
 recovery-why-gone = der Clip ist weg oder wurde umbenannt
 recovery-why-changed = der Clip hat sich nach deinen Änderungen geändert
-recovery-why-not-written = eine Datei mit diesem Namen existiert, oder der Clip ist schreibgeschützt oder in Gebrauch
+recovery-why-not-written = eine Datei mit diesem Namen existiert, oder der Clip ist schreibgeschützt, in Gebrauch oder beschädigt
 recovery-tags = { $count ->
     [one] { $count } Tag
    *[other] { $count } Tags

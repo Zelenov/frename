@@ -531,8 +531,8 @@ folder-rename-error-empty = 名称为空
 folder-rename-error-bad-character = 不允许：\ / : * ? " < > |
 folder-rename-error-trailing = 不能以点或空格结尾
 folder-rename-error-exists = 已存在同名文件
-folder-markers-not-saved = 标记未保存：文件为只读、正被占用或已损坏（请在 Premiere 中关闭它，然后打开该文件再离开）
-drag-out-not-saved = 未拖出：无法保存文件（只读，或在 Premiere 中打开）
+folder-markers-not-saved = 标记未保存：文件为只读、正被占用或已损坏（请在 Premiere 中关闭它或等待复制完成，然后打开该文件再离开）
+drag-out-not-saved = 未拖出：无法保存文件（只读、在 Premiere 中打开或已损坏）
 folder-opening = 正在打开文件夹…
 folder-empty-title = 此文件夹中没有视频
 folder-empty-line = frename 显示 MP4、MOV、MKV 及其他视频文件。
@@ -821,7 +821,7 @@ recovery-kept = frename 意外关闭。你在 { $clip } 上未保存的工作（
 recovery-unreadable = frename 意外关闭，且无法读取恢复文件。它保存在 { $folder } 中。
 recovery-why-gone = 素材已不存在或已被重命名
 recovery-why-changed = 素材在你编辑后发生了变化
-recovery-why-not-written = 已存在同名文件，或素材为只读或正被占用
+recovery-why-not-written = 已存在同名文件，或素材为只读、正被占用或已损坏
 recovery-tags = { $count ->
    *[other] { $count } 个标签
 }
