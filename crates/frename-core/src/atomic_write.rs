@@ -350,6 +350,32 @@ mod tests {
         assert_ne!(std::fs::metadata(&file).expect("meta").ino(), before);
     }
 
+    /// A link to a file kept elsewhere stays a link, and the file it leads to gets the text, as
+    /// an in-place write does (#815).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_and_the_file_it_leads_to_is_replaced() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::test_support::fresh_dir("atomic-write-link");
+        let (shared, footage) = (dir.join("shared"), dir.join("footage"));
+        std::fs::create_dir(&shared).expect("shared");
+        std::fs::create_dir(&footage).expect("footage");
+        let real = shared.join("comment.txt");
+        std::fs::write(&real, "old").expect("old");
+        // One relative link, and one that leads to it.
+        let near = footage.join("near.txt");
+        symlink("../shared/comment.txt", &near).expect("link");
+        let file = footage.join("clip.mp4.comment.txt");
+        symlink(&near, &file).expect("link to a link");
+
+        write_atomically(&file, "new").expect("write");
+
+        assert!(file.is_symlink() && near.is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).expect("read"), "new");
+        assert_eq!(std::fs::read_dir(&shared).expect("list").count(), 1);
+        assert_eq!(std::fs::read_dir(&footage).expect("list").count(), 2);
+    }
+
     /// A rename no wait can help is tried once.
     #[test]
     fn a_rename_that_cannot_work_is_not_waited_for() {

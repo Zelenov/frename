@@ -778,6 +778,22 @@ mod tests {
         assert_eq!(read(&store), (false, 1), "broken again");
     }
 
+    /// #815: two folders share one tag list through a link. A tag saved in one shows in the other.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_tag_file_stays_shared() {
+        let (day_1, day_2) = (TempFolder::new("linked-1"), TempFolder::new("linked-2"));
+        day_1.write_tag_file(r#"tags = [{ name = "pick" }]"#);
+        let link = day_2.0.join(TAG_FILE_NAME);
+        std::os::unix::fs::symlink(day_1.0.join(TAG_FILE_NAME), &link).expect("link");
+
+        let tag = StoredTag::with_all(Uuid::from_u128(2), "wide", ORDER_GAP, false);
+        day_2.store().save_tag(tag, 1).expect("save");
+
+        assert!(link.is_symlink());
+        assert!(day_1.tag_file().contains("wide"), "{}", day_1.tag_file());
+    }
+
     /// A unique scratch folder; each test gets its own so they can run in parallel.
     struct TempFolder(PathBuf);
 
