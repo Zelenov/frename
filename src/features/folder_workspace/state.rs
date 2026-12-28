@@ -205,11 +205,11 @@ pub struct FolderWorkspace {
     markers: MarkersState,
     /// The search over the side list (#170).
     side_search: crate::features::media_viewer::video::SideSearch,
-    /// Every marker GUID read from or written to a file this session. A save deletes a file
-    /// marker whose GUID is here but no longer in the list: the user deleted it. Other markers
-    /// frename never saw (added by Premiere while the file was open) are kept. GUIDs are unique
-    /// across files, so one set serves them all.
-    known_marker_guids: HashSet<String>,
+    /// The GUIDs of the markers read from or written to each file this session. A save deletes a
+    /// file marker whose GUID is here but no longer in the list: the user deleted it. Other markers
+    /// frename never saw in that file (added by Premiere while the file was open, or by a copy that
+    /// has gone on) are kept. Per file, as a clip and its copy have markers with the same GUIDs.
+    known_marker_guids: HashMap<FileId, HashSet<String>>,
     /// Markers whose write into their file failed (the file read-only, open in Premiere or
     /// damaged), kept until the file is saved again. By `FileId`, which the next folder scan renews.
     unsaved_markers: HashMap<FileId, Vec<Marker>>,
@@ -403,7 +403,7 @@ impl FolderWorkspace {
             redo_after_unload: false,
             markers: MarkersState::default(),
             side_search: Default::default(),
-            known_marker_guids: HashSet::new(),
+            known_marker_guids: HashMap::new(),
             unsaved_markers: HashMap::new(),
             markers_in_video: HashMap::new(),
             solo: solo::Solo::default(),
@@ -1604,11 +1604,12 @@ impl FolderWorkspace {
         self.file_workspace.set_file(Some(opened));
         // The pending snapshot's comment has its marker lines taken out, so the markers it
         // carries are the ones to show, not those read from the comment (or the video).
+        let save_waits = pending_markers.is_some();
         if let Some(markers) = pending_markers {
             self.file_workspace.take_markers(markers);
         }
         if !same_file {
-            self.markers_loaded(file.id());
+            self.markers_loaded(file.id(), save_waits);
             if self.file_workspace.markers_from_row() {
                 self.unsaved_after_undo.insert(file.id());
             }
@@ -10990,42 +10991,117 @@ mod tests {
         assert_eq!(notices(&markers), (0, None), "the file holds them");
     }
 
-    /// #798: a clip opened while it was copied shows none of its own markers yet. Once the copy is
-    /// whole, they are shown with the one that was kept, and its save takes none of them out.
-    #[test]
-    fn a_kept_marker_does_not_take_out_the_ones_a_finished_copy_brings() {
-        use crate::features::markers::Message as M;
-        let test_dir = TestDirectory::new(2);
-        let mut workspace = marker_workspace(&test_dir, 2);
-        let id = file_id_at(&workspace, 0);
-        let path = test_dir.target_file();
-        let starts = |markers: &[frename_core::Marker]| -> Vec<u64> {
-            markers.iter().map(|m| m.start_ms).collect()
-        };
-        send_marker(&mut workspace, M::Add, 1_000);
-        let added = workspace.file_workspace().markers().expect("markers");
-        let added = added.to_vec();
-        let _ =
-            workspace.markers_written(id, &path, &added, Err(frename_core::MarkersError::Damaged));
-        // Left without a save that could work: the test backend knows no damaged file.
+    /// Two clips. The first was opened while it was copied, so it showed none of its own markers, and
+    /// one added at 1 s could not be written. Now its copy is whole, with a marker at 5 s, and it is
+    /// opened again. The second clip is the original, with the same marker, and was open in between.
+    fn clip_whole_again_with_a_kept_marker(test_dir: &TestDirectory) -> FolderWorkspace {
+        let mut workspace = marker_workspace(test_dir, 2);
+        let (id, path) = (file_id_at(&workspace, 0), test_dir.target_file());
+        let own = [frename_core::Marker::new(5_000)];
+        let original = test_dir.file_path("file_1.mp4");
+        frename_core::FileTagger::save_markers(&original, &own, &Default::default()).expect("own");
+        let mut kept = frename_core::Marker::new(1_000);
+        kept.name = "Lion".to_string();
+        // The test backend knows no damaged file, so the refused save is only reported here.
+        let damaged = Err(frename_core::MarkersError::Damaged);
+        let _ = workspace.markers_written(id, &path, &[kept], damaged);
+
         let _ = workspace.update(Message::Folder(folder::Message::SelectFile(1)));
         flush_file_opened(&mut workspace);
+        assert_eq!(marker_starts(&workspace), [5_000], "the original");
         workspace.pending_file_updates.clear();
-        workspace.unsaved_markers.insert(id, added);
-        let own = [frename_core::Marker::new(5_000)];
-        let held = frename_core::FileTagger::load_markers(&path).unwrap_or_default();
-        let held = held.iter().filter_map(|m| m.guid.clone()).collect();
-        frename_core::FileTagger::save_markers(&path, &own, &held).expect("the copy is whole");
-
+        frename_core::FileTagger::save_markers(&path, &own, &Default::default()).expect("whole");
         let _ = workspace.update(Message::Folder(folder::Message::SelectFile(0)));
         flush_file_opened(&mut workspace);
-        let shown = workspace.file_workspace().markers().expect("markers");
-        assert_eq!(starts(shown), [1_000, 5_000]);
+        workspace.pending_file_updates.clear();
+        workspace
+    }
+
+    fn marker_starts(workspace: &FolderWorkspace) -> Vec<u64> {
+        marker_spans(workspace).iter().map(|m| m.0).collect()
+    }
+
+    fn marker_starts_on_disk(path: &std::path::Path) -> Vec<u64> {
+        let markers = frename_core::FileTagger::load_markers(path).expect("markers");
+        markers.iter().map(|m| m.start_ms).collect()
+    }
+
+    /// #798: the markers a finished copy brings are shown with the one that was kept, and the next
+    /// save takes none of them out.
+    #[test]
+    fn a_kept_marker_does_not_take_out_the_ones_a_finished_copy_brings() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = clip_whole_again_with_a_kept_marker(&test_dir);
+        assert_eq!(marker_starts(&workspace), [1_000, 5_000]);
 
         save_open_clip(&mut workspace);
-        let saved = frename_core::FileTagger::load_markers(&path).expect("markers");
-        assert_eq!(starts(&saved), [1_000, 5_000]);
+
+        assert_eq!(
+            marker_starts_on_disk(&test_dir.target_file()),
+            [1_000, 5_000]
+        );
+        let id = file_id_at(&workspace, 0);
         assert!(!workspace.unsaved_markers().contains_key(&id));
+    }
+
+    /// Markers kept in the comment get new GUIDs at every read. One that was moved before a refused
+    /// write does not come back at its old place.
+    #[test]
+    fn a_moved_marker_kept_for_the_comment_does_not_come_back_at_its_old_place() {
+        let test_dir = TestDirectory::new(1);
+        let _storage = comment_file_storage(frename_core::MarkerStorage::Comment);
+        let mut workspace = marker_workspace(&test_dir, 1);
+        let id = file_id_at(&workspace, 0);
+        let kept = [1_000, 5_000].map(frename_core::Marker::new).to_vec();
+        workspace.unsaved_markers.insert(id, kept);
+
+        let lines_on_disk = [1_000, 9_000].map(frename_core::Marker::new).to_vec();
+        workspace.file_workspace.take_markers(lines_on_disk);
+        workspace.markers_loaded(id, false);
+
+        assert_eq!(marker_starts(&workspace), [1_000, 5_000]);
+    }
+
+    /// The same when the clip is left and opened again before that save has run: the waiting edits
+    /// are newer than the kept markers.
+    #[test]
+    fn a_clip_opened_again_before_its_save_shows_the_newest_markers() {
+        use crate::features::markers::Message as M;
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = clip_whole_again_with_a_kept_marker(&test_dir);
+        let guid = workspace.file_workspace().markers().expect("markers")[0]
+            .guid
+            .clone();
+        send_marker(&mut workspace, M::Delete(guid.expect("the kept marker")), 0);
+
+        reopen_first_clip(&mut workspace);
+        assert_eq!(marker_starts(&workspace), [5_000]);
+        unload(&mut workspace);
+        save_open_clip(&mut workspace);
+
+        assert_eq!(marker_starts_on_disk(&test_dir.target_file()), [5_000]);
+    }
+
+    /// A clip and its copy have markers with the same GUIDs. One seen in the original is not known
+    /// to be deleted from a copy that did not show it.
+    #[test]
+    fn a_marker_seen_in_another_clip_is_not_taken_out_of_its_copy() {
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = marker_workspace(&test_dir, 2);
+        let own = [frename_core::Marker::new(5_000)];
+        for name in ["file_1.mp4", "file_0.mp4"] {
+            // The first clip is open and showed none: its copy has just finished.
+            let path = test_dir.file_path(name);
+            frename_core::FileTagger::save_markers(&path, &own, &Default::default()).expect("own");
+        }
+        let id = file_id_at(&workspace, 1);
+        workspace
+            .known_marker_guids
+            .insert(id, own[0].guid.iter().cloned().collect());
+
+        save_open_clip(&mut workspace);
+
+        assert_eq!(marker_starts_on_disk(&test_dir.target_file()), [5_000]);
     }
 
     /// With the comment in a text file, the batch move after an edit has nothing left to do.

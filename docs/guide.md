@@ -281,15 +281,15 @@ The progress bar shows what you have noted about a clip:
   you import it (re-import a clip it already has: Premiere reads the markers once). Markers
   Premiere wrote are shown too and kept. If a clip is open in Premiere, or is still being copied,
   its markers may not save: the file gets a red warning sign in the list, and frename tries again
-  when you next leave it. Do that before you close frename: after a restart, such markers are only in
-  a readable copy (see [Recovery after a crash](#recovery-after-a-crash)).
+  when you next leave it. Do that before you close frename or open another folder: after that, such
+  markers are only in a readable copy (see [Recovery after a crash](#recovery-after-a-crash)).
   While the playhead is on a marker, its name becomes the pin's head; click it to rename the
   marker. Settings → Saving → Markers and ranges can keep them in the comment instead, one line each
   (`0:41–0:47 — Lion`): in frename they still work as markers. With comments in text files
-  (`.comment.txt`), the lines are written as you edit (a file that cannot be written gets the red ✕
-  and frename tries again at your next change). With comments inside the video, they are written
+  (`.comment.txt`), the lines are written as you edit (a file that cannot be written gets the red
+  warning sign and frename tries again at your next change). With comments inside the video, they are written
   when you leave the clip (the recovery file holds them until then); a clip that cannot be written
-  gets the red ✕ and writes its markers at the next save. Markers a comment line cannot hold as they
+  gets the red warning sign and writes its markers at the next save. Markers a comment line cannot hold as they
   are (two at the same moment, for example) stay in the video; a name with ` — ` or ` -- ` in it
   is written in quotes (`0:05 — "Take 3 -- nice light"`) and comes back whole. A clip whose
   markers are still inside the video shows them; changing one moves them all into the comment.
