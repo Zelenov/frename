@@ -1286,6 +1286,7 @@ impl FolderWorkspace {
         // File ids are renewed by the scan, so markers kept for them cannot be matched again.
         self.unsaved_markers.clear();
         self.markers_in_video.clear();
+        self.known_marker_guids.clear();
         self.clear_from_video.clear();
         // Batches for the folder being left must not land in the next one.
         self.comment_load_generation += 1;
@@ -11044,24 +11045,6 @@ mod tests {
         assert!(!workspace.unsaved_markers().contains_key(&id));
     }
 
-    /// Markers kept in the comment get new GUIDs at every read. One that was moved before a refused
-    /// write does not come back at its old place.
-    #[test]
-    fn a_moved_marker_kept_for_the_comment_does_not_come_back_at_its_old_place() {
-        let test_dir = TestDirectory::new(1);
-        let _storage = comment_file_storage(frename_core::MarkerStorage::Comment);
-        let mut workspace = marker_workspace(&test_dir, 1);
-        let id = file_id_at(&workspace, 0);
-        let kept = [1_000, 5_000].map(frename_core::Marker::new).to_vec();
-        workspace.unsaved_markers.insert(id, kept);
-
-        let lines_on_disk = [1_000, 9_000].map(frename_core::Marker::new).to_vec();
-        workspace.file_workspace.take_markers(lines_on_disk);
-        workspace.markers_loaded(id, false);
-
-        assert_eq!(marker_starts(&workspace), [1_000, 5_000]);
-    }
-
     /// The same when the clip is left and opened again before that save has run: the waiting edits
     /// are newer than the kept markers.
     #[test]
@@ -11080,6 +11063,55 @@ mod tests {
         save_open_clip(&mut workspace);
 
         assert_eq!(marker_starts_on_disk(&test_dir.target_file()), [5_000]);
+    }
+
+    /// Markers kept in the comment get new GUIDs at every read. One that was moved before a refused
+    /// write does not come back at its old place.
+    #[test]
+    fn a_moved_marker_kept_for_the_comment_does_not_come_back_at_its_old_place() {
+        let test_dir = TestDirectory::new(1);
+        let _storage = comment_file_storage(frename_core::MarkerStorage::Comment);
+        let mut workspace = marker_workspace(&test_dir, 1);
+        let id = file_id_at(&workspace, 0);
+        let kept = [1_000, 5_000].map(frename_core::Marker::new).to_vec();
+        workspace.unsaved_markers.insert(id, kept);
+
+        let lines_on_disk = [1_000, 9_000].map(frename_core::Marker::new).to_vec();
+        workspace.file_workspace.take_markers(lines_on_disk);
+        workspace.markers_loaded(id, false);
+
+        assert_eq!(marker_starts(&workspace), [1_000, 5_000]);
+    }
+
+    /// Markers kept in the comment, of a clip whose comment has none yet: they are read from the
+    /// video, where a finished copy brought them. The save moves them all into the comment.
+    #[test]
+    fn a_marker_kept_for_the_comment_is_joined_by_the_ones_of_the_video() {
+        let test_dir = TestDirectory::new(2);
+        let path = test_dir.target_file();
+        let _storage = video_comment_storage();
+        let mut workspace = marker_workspace(&test_dir, 2);
+        let id = file_id_at(&workspace, 0);
+        workspace
+            .unsaved_markers
+            .insert(id, vec![frename_core::Marker::new(1_000)]);
+        let own = [frename_core::Marker::new(5_000)];
+        frename_core::FileTagger::save_markers(&path, &own, &Default::default()).expect("whole");
+
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(1)));
+        flush_file_opened(&mut workspace);
+        workspace.pending_file_updates.clear();
+        let _ = workspace.update(Message::Folder(folder::Message::SelectFile(0)));
+        flush_file_opened(&mut workspace);
+        workspace.pending_file_updates.clear();
+        assert_eq!(marker_starts(&workspace), [1_000, 5_000]);
+        save_open_clip(&mut workspace);
+
+        let comment = comment_on_disk(&path);
+        assert!(
+            comment.contains("0:01") && comment.contains("0:05"),
+            "{comment}"
+        );
     }
 
     /// A clip and its copy have markers with the same GUIDs. One seen in the original is not known

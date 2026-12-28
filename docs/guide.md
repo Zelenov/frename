@@ -280,9 +280,11 @@ The progress bar shows what you have noted about a clip:
   clip, and Premiere Pro shows them on the clip with their name, length and color after
   you import it (re-import a clip it already has: Premiere reads the markers once). Markers
   Premiere wrote are shown too and kept. If a clip is open in Premiere, or is still being copied,
-  its markers may not save: the file gets a red warning sign in the list, and frename tries again
-  when you next leave it. Do that before you close frename or open another folder: after that, such
-  markers are only in a readable copy (see [Recovery after a crash](#recovery-after-a-crash)).
+  its markers may not save: the file gets a red warning sign in the list. When Premiere has closed
+  the clip, or the copy is done, open the clip and leave it again to save them. Do that before you
+  close frename or open another folder: after that, frename tries once more at its next start, and
+  keeps what it cannot write in a readable copy (see
+  [Recovery after a crash](#recovery-after-a-crash)).
   While the playhead is on a marker, its name becomes the pin's head; click it to rename the
   marker. Settings → Saving → Markers and ranges can keep them in the comment instead, one line each
   (`0:41–0:47 — Lion`): in frename they still work as markers. With comments in text files

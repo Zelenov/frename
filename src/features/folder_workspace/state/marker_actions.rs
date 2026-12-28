@@ -569,8 +569,9 @@ impl FolderWorkspace {
     }
 
     /// The open file's markers were just read from it (another file was opened): remember their
-    /// GUIDs, and show the markers whose write failed last time instead, if any. `save_waits`: it
-    /// shows the edits of a save that has not run yet, which are newer than those.
+    /// GUIDs, and show the markers whose write failed last time, if any, with those that came into
+    /// the file since. `save_waits`: the clip shows the edits of a save that has not run yet. They
+    /// are newer than the ones kept from a failed write, so those are not used.
     pub(super) fn markers_loaded(&mut self, id: FileId, save_waits: bool) {
         match self.file_workspace.markers_from_video() {
             Some(held) => {
@@ -583,12 +584,15 @@ impl FolderWorkspace {
         let Some(read) = self.file_workspace.markers().map(<[Marker]>::to_vec) else {
             return;
         };
+        // Markers kept in the comment are still read from the video when the comment has none.
+        let from_video = frename_core::marker_storage() == frename_core::MarkerStorage::InVideo
+            || self.file_workspace.markers_from_video().is_some();
         let known = self.known_marker_guids.entry(id).or_default();
         if let Some(unsaved) = self.unsaved_markers.get_mut(&id).filter(|_| !save_waits) {
             // Before those in the file count as known: one that came into it since the refused save
             // is not one the user deleted, and the next save must not take it out. The lines of a
             // comment have no lasting GUIDs that could tell.
-            if frename_core::marker_storage() == frename_core::MarkerStorage::InVideo {
+            if from_video {
                 *unsaved = frename_core::with_markers_added_elsewhere(unsaved, &read, known);
             }
             self.file_workspace
