@@ -1,3 +1,7 @@
+# 0.362
+## Fixed
+- Notes such as "Not saved" and "Tags not saved" are now also shown on a clip that cannot be played, and while a clip is loading. Before, you did not see them there.
+
 # 0.361
 ## Fixed
 - When tags or "Notes for the AI" are not saved because the folder's `.frename` file has a typing mistake, the note now says so. It also names the file when only the `.frename` file, not the folder, is read-only. The same goes for an undo step on the tags.
