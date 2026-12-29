@@ -1,3 +1,7 @@
+# 0.359
+## Fixed
+- On macOS and Linux, frename no longer changes a folder's `.frename` file that you made read-only. A note says that the tags are not saved, as on Windows.
+
 # 0.358
 ## Fixed
 - A changed comment or in/out point is no longer replaced by the old one when the folder's `.frename` file could not be written during the save, for example because it is read-only or a sync program had it open.
