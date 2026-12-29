@@ -35,7 +35,8 @@ fn line_for(path: &Path) -> Option<(CachedFile, xmp::XmpFields)> {
 
 /// The file list line for the online-only file at `path`, which cannot be read without
 /// downloading it: the line it had as `old_name`, while that still matches the file (#806). A write
-/// into the video drops the line first ([`forget_online_only`]), so what it says is still true.
+/// into the video drops the line first, or moves the file's time ([`forget_line`]), so what it
+/// says is still true.
 fn kept_line(path: &Path, old_name: &str) -> Option<CachedFile> {
     if !xmp::is_cloud_placeholder(path) {
         return None;
@@ -50,18 +51,21 @@ fn kept_line(path: &Path, old_name: &str) -> Option<CachedFile> {
         .map(|line| CachedFile { name, ..line })
 }
 
-/// Drop the line of the online-only file at `path`, whose XMP is about to change. The write keeps
-/// the file's time, and often its size, so the old line would still match it. `false` when the
-/// tag file cannot be written and may keep the line: the write must move the time then (#820).
-pub(super) fn forget_online_only(path: &Path) -> bool {
-    if !xmp::is_cloud_placeholder(path) {
-        return true;
-    }
+/// The XMP of the file at `path` is about to change. The write keeps the file's time, and often
+/// its size, so its old line would still match it. The save replaces that line afterwards
+/// ([`refresh_after_save`]), but not one of an online-only file, which is dropped here. `false`
+/// when the line may stay, as the tag file cannot be written, or not even read: the write must
+/// move the file's time then (#820).
+pub(super) fn forget_line(path: &Path) -> bool {
     let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
     else {
         return true;
     };
-    FolderTagStore::update_file_cache(folder, &[name.to_string()], Vec::new())
+    if xmp::is_cloud_placeholder(path) {
+        FolderTagStore::update_file_cache(folder, &[name.to_string()], Vec::new())
+    } else {
+        !FolderTagStore::is_unreadable(folder)
+    }
 }
 
 /// What the file list knows about the file at `path`, when it is online-only and its line still
@@ -116,7 +120,9 @@ pub(crate) fn reload_line(path: &Path) -> bool {
 /// Drop the lines named in `remove` and store `line` for the file at `path`. When the tag file
 /// cannot be written, an old line that still matches the file would give the next scan the old
 /// comment, and a save would write that into the video (#820): a save keeps the file's size and
-/// time. So the file's time moves then, and the next scan reads the file itself.
+/// time. So the file's time moves then, and the next scan reads the file itself. A tag file that
+/// cannot even be read is up to the write ([`forget_line`]): here it is not known whether the
+/// video changed at all.
 fn replace_line(path: &Path, remove: &[String], line: Option<CachedFile>) {
     let Some(folder) = path.parent() else { return };
     if FolderTagStore::update_file_cache(folder, remove, line.iter().cloned().collect()) {
@@ -126,22 +132,19 @@ fn replace_line(path: &Path, remove: &[String], line: Option<CachedFile>) {
         return;
     };
     let size_and_time = (metadata.len(), metadata.modified().map_or(0, modified_ms));
-    // A line of the name the file had counts too: it may get that name back.
-    let stale = FolderTagStore::may_list(folder, |old| {
-        let of_this_file = path
-            .file_name()
-            .is_some_and(|name| name == old.name.as_str())
-            || remove.contains(&old.name);
-        let says_the_same = line.as_ref().is_some_and(|line| {
-            let name = line.name.clone();
-            *line
-                == CachedFile {
-                    name,
-                    ..old.clone()
-                }
+    let name = path.file_name().and_then(|n| n.to_str());
+    let stale = FolderTagStore::read_file_cache(folder)
+        .into_iter()
+        // A line of the name the file had counts too: it may get that name back.
+        .filter(|old| Some(old.name.as_str()) == name || remove.contains(&old.name))
+        .filter(|old| (old.size, old.modified_ms) == size_and_time)
+        .any(|old| {
+            let new = line.clone().map(|new| CachedFile {
+                name: old.name.clone(),
+                ..new
+            });
+            new != Some(old)
         });
-        of_this_file && (old.size, old.modified_ms) == size_and_time && !says_the_same
-    });
     if stale {
         if let Err(e) = xmp::move_time(path) {
             log::error!(

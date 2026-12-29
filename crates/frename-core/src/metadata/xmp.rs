@@ -115,7 +115,7 @@ fn fields_of(meta: &XmpMeta) -> XmpFields {
 /// Write the given fields into the file's XMP; `None` leaves a field as it is. An empty
 /// comment removes the description; a segment with no in and no out removes the in/out
 /// marker. Does not touch the file when it already holds these values, and keeps the file's
-/// modified and created times when it does write.
+/// modified and created times when it does write (see [`Update::write`] for the one exception).
 ///
 /// Returns whether the file now holds the segment. It does not when a marker cannot express
 /// it: an in point at or past the clip end with no out, or one whose clip length is unknown.
@@ -239,14 +239,15 @@ impl Update {
         self.file.close();
     }
 
-    /// Write `meta` into the file at `path`, which keeps its times.
+    /// Write `meta` into the file at `path`, which keeps its times, except when its file list line
+    /// may outlive the write (#820).
     fn write(mut self, path: &Path, meta: &XmpMeta) -> Result<(), XmpWriteError> {
         if !self.own_box && !self.file.can_put_xmp(meta) {
             self.file.close();
             return Err(XmpWriteError::Unsupported);
         }
         let times = FileTimes::read(path)?;
-        let line_dropped = super::cache::forget_online_only(path);
+        let line_forgotten = super::cache::forget_line(path);
         if self.own_box {
             self.file.close();
             // The box has its own padding; 0 would mean the toolkit's default.
@@ -260,8 +261,11 @@ impl Update {
             self.file.try_close()?;
         }
         times.restore(path)?;
-        if !line_dropped {
-            move_time(path)?;
+        if !line_forgotten {
+            // The XMP is in the file already, so this does not fail the write.
+            if let Err(e) = move_time(path) {
+                log::error!("{}: its old file list line may match: {e}", path.display());
+            }
         }
         Ok(())
     }
@@ -507,24 +511,6 @@ pub(super) struct FileTimes {
     created: Option<SystemTime>,
 }
 
-/// Move the modified time of the file at `path` on a little, so that it does not match what was
-/// noted about it before. By as little as the file system keeps (a FAT card keeps two seconds):
-/// the clip stays in its place in date-sorted lists.
-pub(super) fn move_time(path: &Path) -> std::io::Result<()> {
-    let before = FileTimes::read(path)?;
-    for step in [10, 2_000] {
-        let moved = FileTimes {
-            modified: before.modified + std::time::Duration::from_millis(step),
-            ..before
-        };
-        moved.restore(path)?;
-        if FileTimes::read(path)?.modified > before.modified {
-            break;
-        }
-    }
-    Ok(())
-}
-
 impl FileTimes {
     pub(super) fn read(path: &Path) -> std::io::Result<Self> {
         Self::from_metadata(std::fs::metadata(path)?)
@@ -556,6 +542,24 @@ impl FileTimes {
         };
         file.set_times(times)
     }
+}
+
+/// Move the modified time of the file at `path` on a little, so that it does not match what was
+/// noted about it before. By as little as the file system keeps (a FAT card keeps two seconds):
+/// the clip stays in its place in date-sorted lists. An error when the time cannot be moved.
+pub(super) fn move_time(path: &Path) -> std::io::Result<()> {
+    let before = FileTimes::read(path)?;
+    for step in [10, 2_000] {
+        let moved = FileTimes {
+            modified: before.modified + std::time::Duration::from_millis(step),
+            ..before
+        };
+        moved.restore(path)?;
+        if FileTimes::read(path)?.modified > before.modified {
+            return Ok(());
+        }
+    }
+    Err(std::io::Error::other("the file system keeps the old time"))
 }
 
 #[cfg(test)]

@@ -341,14 +341,10 @@ impl FolderTagStore {
         read_file(folder).map(|f| f.files).unwrap_or_default()
     }
 
-    /// Whether the folder's file list may hold a line that `matches`. It may when the tag file
-    /// cannot be read or parsed: another program holds it, or a hand edit has a typo, and its
-    /// lines count again once that is over.
-    pub(crate) fn may_list(folder: &Path, matches: impl Fn(&CachedFile) -> bool) -> bool {
-        match read_file(folder) {
-            Some(file) => file.files.iter().any(matches),
-            None => folder.join(TAG_FILE_NAME).exists(),
-        }
+    /// Whether the folder has a tag file that cannot be read or parsed now: another program holds
+    /// it, or a hand edit has a typo. Its lines count again once that is over.
+    pub(crate) fn is_unreadable(folder: &Path) -> bool {
+        read_file(folder).is_none() && folder.join(TAG_FILE_NAME).exists()
     }
 
     /// Change the folder's file list: drop the lines named in `remove`, then replace or add the

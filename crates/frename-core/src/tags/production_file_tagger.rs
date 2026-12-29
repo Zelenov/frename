@@ -1799,6 +1799,26 @@ mod tests {
         assert_eq!(crate::metadata::xmp_comment(&path), "C2");
     }
 
+    /// #820: leaving a clip saves it, so a save that changes nothing in the video must not change
+    /// its date, nor must "Reset cache and reload".
+    #[test]
+    fn a_tag_file_that_cannot_be_read_does_not_change_the_date_of_an_unchanged_clip() {
+        let (path, folder) = clip_listed_with("hidden-line-unchanged", "C1");
+        let modified = || {
+            std::fs::metadata(&path)
+                .expect("clip")
+                .modified()
+                .expect("time")
+        };
+        let before = modified();
+        std::fs::write(folder.join(".frename"), "tags = [ oops").expect("typo");
+
+        save_comment_and_in_point(&path, "C1", None);
+        crate::metadata::cache::reload_line(&path);
+
+        assert_eq!(modified(), before);
+    }
+
     /// A clip with `comment` in the video and in its file list line. Saved twice: the second save
     /// finds an XMP packet, so it and the later ones keep the file's size.
     fn clip_listed_with(dir: &str, comment: &str) -> (PathBuf, PathBuf) {
