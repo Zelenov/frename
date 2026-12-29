@@ -1,3 +1,7 @@
+# 0.357
+## Fixed
+- A note now tells you when "Notes for the AI" could not be saved because the folder is read-only or its `.frename` file is in use. Before, they were gone without a word when you opened the folder again.
+
 # 0.356
 ## Fixed
 - A `.frename` or `.comment.txt` file that is a symbolic link stays one when you save, so folders that share one tag list this way keep sharing it. Before, the first save replaced the link with a copy.

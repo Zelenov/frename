@@ -397,22 +397,23 @@ impl FolderTagStore {
 
     /// Saves the folder's notes for the AI (#310), keeping the tags and file list; empty notes
     /// remove the field. A folder without a tag file gets one with the built-in tags. A folder
-    /// whose tag file cannot be written (read-only media) keeps working; the failure is only
-    /// logged.
-    pub fn set_ai_notes(folder: &Path, notes: &str) {
+    /// whose tag file cannot be read or written (a broken file, read-only media) keeps working;
+    /// `false` says that the notes are not in its file, so the editor can be told (#817).
+    #[must_use]
+    pub fn set_ai_notes(folder: &Path, notes: &str) -> bool {
         let _lock = TAG_FILE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(mut file) = Self::file_to_modify(folder, "the AI notes") else {
-            return;
+            return false;
         };
         if file.ai_notes == notes {
-            return;
+            return true;
         }
         file.ai_notes = notes.to_string();
-        if let Err(e) = write_file(folder, &file) {
-            log::warn!("could not save the AI notes in {}: {e}", folder.display());
-        }
+        write_file(folder, &file)
+            .inspect_err(|e| log::warn!("could not save the AI notes in {}: {e}", folder.display()))
+            .is_ok()
     }
 
     /// Reads the tags paired with the order key each one currently has.
@@ -1157,7 +1158,7 @@ out = 3.0
 
         let notes =
             "The man who appears most often is \"Eugene\".\nMark the moon.\\ Suggest `tea`.";
-        FolderTagStore::set_ai_notes(&folder.0, notes);
+        assert!(FolderTagStore::set_ai_notes(&folder.0, notes));
         assert_eq!(FolderTagStore::get_ai_notes(&folder.0), notes);
         assert_eq!(FolderTagStore::get_last_viewed(&folder.0), "pick.clip.mp4");
         assert_eq!(names(&folder.store()).len(), DEFAULT_TAGS.len());
@@ -1177,10 +1178,10 @@ out = 3.0
         // A tag file that cannot be parsed is not overwritten.
         let broken = TempFolder::new("ai-notes-broken");
         broken.write_tag_file("tags = [ oops");
-        FolderTagStore::set_ai_notes(&broken.0, "x");
+        assert!(!FolderTagStore::set_ai_notes(&broken.0, "x"));
         assert_eq!(broken.tag_file(), "tags = [ oops");
 
-        FolderTagStore::set_ai_notes(&folder.0, "");
+        assert!(FolderTagStore::set_ai_notes(&folder.0, ""));
         assert_eq!(FolderTagStore::get_ai_notes(&folder.0), "");
         assert!(
             !folder.tag_file().contains("ai_notes"),
@@ -1239,7 +1240,7 @@ tags = [{ id = "00000000-0000-0000-0000-000000000001", name = "nairobi" }]
             }],
         );
         FolderTagStore::set_last_viewed(&folder.0, "clip.mp4");
-        FolderTagStore::set_ai_notes(&folder.0, "notes");
+        assert!(!FolderTagStore::set_ai_notes(&folder.0, "notes"));
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
     }

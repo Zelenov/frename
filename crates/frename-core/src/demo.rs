@@ -143,6 +143,10 @@ pub struct DemoScenario {
     /// second it is in the recovery journal, so the file name card says so (#155). Demo only.
     #[serde(default)]
     pub type_in_comment: Option<String>,
+    /// Text to type into the notes for the AI (at their start), an edit that is not in the folder's
+    /// tag file yet (#817). Demo only.
+    #[serde(default)]
+    pub type_in_ai_notes: Option<String>,
     /// Go on to the next file after the steps above, which saves the open one (#416: a comment
     /// that could not be saved says so).
     #[serde(default)]
@@ -392,7 +396,9 @@ pub fn stage(
         }
     }
     if let Some(notes) = &scenario.ai_notes {
-        crate::FolderTagStore::set_ai_notes(into, notes);
+        if !crate::FolderTagStore::set_ai_notes(into, notes) {
+            return Err(std::io::Error::other("the AI notes were not saved"));
+        }
     }
     if scenario.tag_file_blocked {
         let tag_file = into.join(".frename");

@@ -847,6 +847,7 @@ tag-grid-dot-not-allowed = No permitido en un tag: «.»
 tag-grid-in-out-not-allowed = Tag no permitido: punto de entrada/salida
 tag-not-usable = El tag «{ $tag }» no puede ir en un nombre de archivo. Eliminarlo y crear uno con otro nombre.
 tags-not-saved = Tags no guardados: la carpeta es de solo lectura o su archivo .frename está en uso. Este cambio no se conserva.
+ai-notes-not-saved = Notas para la IA no guardadas: la carpeta es de solo lectura o su archivo .frename está en uso. Este cambio no se conserva.
 tag-grid-no-file = Abrir un clip para ponerle tags
 tag-grid-no-tags = Aún no hay tags
 tag-grid-no-tags-hint = Escribir un nombre y pulsar Intro para crear el primero.
