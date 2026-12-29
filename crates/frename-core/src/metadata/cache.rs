@@ -122,11 +122,25 @@ fn replace_line(path: &Path, remove: &[String], line: Option<CachedFile>) {
     if FolderTagStore::update_file_cache(folder, remove, line.iter().cloned().collect()) {
         return;
     }
-    let Some(line) = line else { return };
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return;
+    };
+    let size_and_time = (metadata.len(), metadata.modified().map_or(0, modified_ms));
+    // A line of the name the file had counts too: it may get that name back.
     let stale = FolderTagStore::may_list(folder, |old| {
-        old.name == line.name
-            && (old.size, old.modified_ms) == (line.size, line.modified_ms)
-            && *old != line
+        let of_this_file = path
+            .file_name()
+            .is_some_and(|name| name == old.name.as_str())
+            || remove.contains(&old.name);
+        let says_the_same = line.as_ref().is_some_and(|line| {
+            let name = line.name.clone();
+            *line
+                == CachedFile {
+                    name,
+                    ..old.clone()
+                }
+        });
+        of_this_file && (old.size, old.modified_ms) == size_and_time && !says_the_same
     });
     if stale {
         if let Err(e) = xmp::move_time(path) {
@@ -214,6 +228,48 @@ mod tests {
         refresh_after_save(&clip, &clip);
 
         assert!(FolderTagStore::read_file_cache(&dir).is_empty());
+    }
+
+    /// #820: when `.frename` cannot be written, a line that says something else than the video
+    /// does not match the clip after a save, under its name or the one it had.
+    #[test]
+    fn a_line_that_cannot_be_replaced_does_not_match_the_clip() {
+        for renamed_to in ["clip.mov", "pick.clip.mov"] {
+            let (clip, line) = listed_clip("cache-refused");
+            let folder = clip.parent().expect("dir");
+            FolderTagStore::update_file_cache(folder, &[], vec![line.clone()]);
+            std::fs::create_dir(folder.join(".frename.tmp")).expect("in the way");
+            let renamed = folder.join(renamed_to);
+            std::fs::rename(&clip, &renamed).expect("rename");
+
+            refresh_after_save(&clip, &renamed);
+
+            let time = std::fs::metadata(&renamed).expect("metadata").modified();
+            assert_ne!(modified_ms(time.expect("time")), line.modified_ms);
+        }
+    }
+
+    /// #820: the same for the line of a clip that has none now (#800).
+    #[test]
+    fn a_line_a_clip_should_not_have_does_not_match_it() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fragmented.mov");
+        let (clip, line) = listed_clip("cache-refused-none");
+        let folder = clip.parent().expect("dir");
+        std::fs::copy(fixture, &clip).expect("copy fixture");
+        let metadata = std::fs::metadata(&clip).expect("metadata");
+        let before = modified_ms(metadata.modified().expect("time"));
+        let line = CachedFile {
+            size: metadata.len(),
+            modified_ms: before,
+            ..line
+        };
+        FolderTagStore::update_file_cache(folder, &[], vec![line]);
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("in the way");
+
+        refresh_after_save(&clip, &clip);
+
+        let time = std::fs::metadata(&clip).expect("metadata").modified();
+        assert_ne!(modified_ms(time.expect("time")), before);
     }
 
     /// A clip whose file list line says it holds a comment, points and two markers. Nothing is in
