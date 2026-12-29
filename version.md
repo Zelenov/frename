@@ -1,3 +1,7 @@
+# 0.358
+## Fixed
+- A changed comment or in/out point is no longer replaced by the old one when the folder's `.frename` file could not be written during the save, for example because it is read-only or a sync program had it open.
+
 # 0.357
 ## Fixed
 - A note now tells you when "Notes for the AI" could not be saved because the folder is read-only or its `.frename` file is in use. Before, they were gone without a word when you opened the folder again.

@@ -1756,6 +1756,116 @@ mod tests {
         assert_eq!(crate::metadata::xmp_comment(&path), "C2");
     }
 
+    /// #820: a `.frename` that cannot be written keeps its old line for the clip, and the save
+    /// keeps the clip's size and time. The next scan must not take the old values from the line.
+    #[test]
+    fn a_tag_file_that_cannot_be_written_does_not_bring_the_old_comment_back() {
+        let (path, folder) = clip_listed_with("stale-line", "C1");
+        // A folder where the scratch file goes refuses every write of `.frename`.
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("in the way");
+        let modified = || {
+            std::fs::metadata(&path)
+                .expect("clip")
+                .modified()
+                .expect("time")
+        };
+        let listed = modified();
+
+        save_comment_and_in_point(&path, "C1", Some(0.05));
+        let moved = modified();
+        assert_read_from_the_video(&path);
+        assert!(moved > listed);
+        assert!(moved < listed + std::time::Duration::from_secs(3));
+
+        save_comment_and_in_point(&path, "C2", Some(0.05));
+        assert_read_from_the_video(&path);
+        assert_eq!(modified(), moved, "moved once: the line no longer matches");
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
+    /// #820: a typo in a hand edit hides the old line until it is corrected (as a program that
+    /// holds the file does until it lets go).
+    #[test]
+    fn a_tag_file_that_cannot_be_read_does_not_bring_the_old_comment_back() {
+        let (path, folder) = clip_listed_with("hidden-line", "C1");
+        let tag_file = folder.join(".frename");
+        let contents = std::fs::read(&tag_file).expect("tag file");
+        std::fs::write(&tag_file, "tags = [ oops").expect("typo");
+
+        save_comment_and_in_point(&path, "C2", None);
+
+        std::fs::write(&tag_file, contents).expect("corrected");
+        assert_read_from_the_video(&path);
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
+    /// #820: the same for a link to a shared tag file on a drive that is away for now.
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_file_on_a_drive_that_is_away_does_not_bring_the_old_comment_back() {
+        let (path, folder) = clip_listed_with("line-away", "C1");
+        let (tag_file, away) = (folder.join(".frename"), folder.join("away"));
+        std::fs::rename(&tag_file, &away).expect("shared");
+        std::os::unix::fs::symlink(folder.join("shared"), &tag_file).expect("link");
+
+        save_comment_and_in_point(&path, "C2", None);
+
+        std::fs::rename(&away, folder.join("shared")).expect("the drive is back");
+        assert_read_from_the_video(&path);
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
+    /// #820: leaving a clip saves it, so a save that changes nothing in the video must not change
+    /// its date, nor must "Reset cache and reload".
+    #[test]
+    fn a_tag_file_that_cannot_be_read_does_not_change_the_date_of_an_unchanged_clip() {
+        let (path, folder) = clip_listed_with("hidden-line-unchanged", "C1");
+        let modified = || {
+            std::fs::metadata(&path)
+                .expect("clip")
+                .modified()
+                .expect("time")
+        };
+        let before = modified();
+        std::fs::write(folder.join(".frename"), "tags = [ oops").expect("typo");
+
+        save_comment_and_in_point(&path, "C1", None);
+        crate::metadata::cache::reload_line(&path);
+
+        assert_eq!(modified(), before);
+    }
+
+    /// A clip with `comment` in the video and in its file list line. Saved twice: the second save
+    /// finds an XMP packet, so it and the later ones keep the file's size.
+    fn clip_listed_with(dir: &str, comment: &str) -> (PathBuf, PathBuf) {
+        let path = clip_named(dir, "clip.mov");
+        save_comment_and_in_point(&path, "first", None);
+        save_comment_and_in_point(&path, comment, None);
+        let folder = path.parent().expect("folder").to_path_buf();
+        let lines = crate::FolderTagStore::read_file_cache(&folder);
+        assert_eq!(lines[0].comment, comment);
+        (path, folder)
+    }
+
+    fn save_comment_and_in_point(path: &Path, comment: &str, start: Option<f32>) {
+        let tagger = ProductionFileTagger;
+        let mut snapshot = tagger.parse_with(path, &FolderInfo::default(), ADOBE);
+        snapshot.set_comment(comment.to_string());
+        snapshot.set_segment_start(start);
+        assert_eq!(tagger.save_with(&snapshot, path, ADOBE), path);
+    }
+
+    /// The next scan takes nothing from the clip's file list line.
+    fn assert_read_from_the_video(path: &Path) {
+        let folder = path.parent().expect("folder");
+        let scanned = ProductionFileTagger.parse_with(path, &scan_info(folder), ADOBE);
+        assert!(
+            scanned.comment_loading(),
+            "from the line: {:?}",
+            scanned.comment()
+        );
+    }
+
     #[test]
     fn a_failed_rename_does_not_let_an_old_text_file_win_over_the_new_comment() {
         let tagger = ProductionFileTagger;

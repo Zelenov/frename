@@ -341,15 +341,23 @@ impl FolderTagStore {
         read_file(folder).map(|f| f.files).unwrap_or_default()
     }
 
+    /// Whether the folder has a tag file that cannot be read or parsed now: another program holds
+    /// it, a hand edit has a typo, or it is a link to a drive that is away. Its lines count again
+    /// once that is over.
+    pub(crate) fn is_unreadable(folder: &Path) -> bool {
+        let path = folder.join(TAG_FILE_NAME);
+        read_file(folder).is_none() && (path.exists() || path.is_symlink())
+    }
+
     /// Change the folder's file list: drop the lines named in `remove`, then replace or add the
     /// lines in `upsert` by name, keeping the tags. A folder without a tag file gets one with
-    /// the built-in tags. Failures are logged; the list is only a cache.
-    pub fn update_file_cache(folder: &Path, remove: &[String], upsert: Vec<CachedFile>) {
+    /// the built-in tags. A failure is logged and gives `false`: the lines are as they were.
+    pub fn update_file_cache(folder: &Path, remove: &[String], upsert: Vec<CachedFile>) -> bool {
         let _lock = TAG_FILE_LOCK
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let Some(mut file) = Self::file_to_modify(folder, "the file list") else {
-            return;
+            return false;
         };
         let replaced: std::collections::HashSet<&str> =
             upsert.iter().map(|f| f.name.as_str()).collect();
@@ -357,12 +365,14 @@ impl FolderTagStore {
             .retain(|f| !remove.contains(&f.name) && !replaced.contains(f.name.as_str()));
         file.files.extend(upsert);
         file.files.sort_by(|a, b| a.name.cmp(&b.name));
-        if let Err(e) = write_file(folder, &file) {
-            log::warn!(
-                "could not update the file list in {}: {e}",
-                folder.display()
-            );
-        }
+        write_file(folder, &file)
+            .inspect_err(|e| {
+                log::warn!(
+                    "could not update the file list in {}: {e}",
+                    folder.display()
+                )
+            })
+            .is_ok()
     }
 
     /// The name of the file this folder last had open (#98), or empty when none is remembered.
