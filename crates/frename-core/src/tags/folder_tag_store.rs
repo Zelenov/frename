@@ -342,9 +342,11 @@ impl FolderTagStore {
     }
 
     /// Whether the folder has a tag file that cannot be read or parsed now: another program holds
-    /// it, or a hand edit has a typo. Its lines count again once that is over.
+    /// it, a hand edit has a typo, or it is a link to a drive that is away. Its lines count again
+    /// once that is over.
     pub(crate) fn is_unreadable(folder: &Path) -> bool {
-        read_file(folder).is_none() && folder.join(TAG_FILE_NAME).exists()
+        let path = folder.join(TAG_FILE_NAME);
+        read_file(folder).is_none() && (path.exists() || path.is_symlink())
     }
 
     /// Change the folder's file list: drop the lines named in `remove`, then replace or add the

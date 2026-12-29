@@ -549,13 +549,15 @@ impl FileTimes {
 /// the clip stays in its place in date-sorted lists. An error when the time cannot be moved.
 pub(super) fn move_time(path: &Path) -> std::io::Result<()> {
     let before = FileTimes::read(path)?;
+    // The file list takes every time before 1970 for the same one.
+    let from = before.modified.max(SystemTime::UNIX_EPOCH);
     for step in [10, 2_000] {
         let moved = FileTimes {
-            modified: before.modified + std::time::Duration::from_millis(step),
+            modified: from + std::time::Duration::from_millis(step),
             ..before
         };
         moved.restore(path)?;
-        if FileTimes::read(path)?.modified > before.modified {
+        if FileTimes::read(path)?.modified > from {
             return Ok(());
         }
     }
@@ -808,5 +810,27 @@ mod tests {
             compared += 1;
         }
         println!("compared {compared} files");
+    }
+
+    /// The file list stores a time before 1970 as 0, so it has to move past that (#820).
+    #[test]
+    fn the_time_moves_a_little_and_past_1970() {
+        let file = crate::test_support::fresh_dir("move-time").join("clip.mov");
+        std::fs::write(&file, "x").expect("write");
+        let day = std::time::Duration::from_secs(86_400);
+        for time in [SystemTime::UNIX_EPOCH - day, SystemTime::UNIX_EPOCH + day] {
+            let times = FileTimes {
+                modified: time,
+                created: None,
+            };
+            times.restore(&file).expect("set");
+            let before = super::super::cache::modified_ms(time);
+
+            move_time(&file).expect("moved");
+
+            let after = std::fs::metadata(&file).expect("metadata").modified();
+            let after = super::super::cache::modified_ms(after.expect("time"));
+            assert!(after > before && after < before + 3_000, "{after}");
+        }
     }
 }

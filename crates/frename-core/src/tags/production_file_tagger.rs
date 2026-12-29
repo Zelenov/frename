@@ -1799,6 +1799,22 @@ mod tests {
         assert_eq!(crate::metadata::xmp_comment(&path), "C2");
     }
 
+    /// #820: the same for a link to a shared tag file on a drive that is away for now.
+    #[cfg(unix)]
+    #[test]
+    fn a_tag_file_on_a_drive_that_is_away_does_not_bring_the_old_comment_back() {
+        let (path, folder) = clip_listed_with("line-away", "C1");
+        let (tag_file, away) = (folder.join(".frename"), folder.join("away"));
+        std::fs::rename(&tag_file, &away).expect("shared");
+        std::os::unix::fs::symlink(folder.join("shared"), &tag_file).expect("link");
+
+        save_comment_and_in_point(&path, "C2", None);
+
+        std::fs::rename(&away, folder.join("shared")).expect("the drive is back");
+        assert_read_from_the_video(&path);
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
     /// #820: leaving a clip saves it, so a save that changes nothing in the video must not change
     /// its date, nor must "Reset cache and reload".
     #[test]
