@@ -65,7 +65,7 @@ impl FolderWorkspace {
     /// (the file is in use or read-only), or a rename that would replace another file or leave a
     /// sidecar behind under a name that is too long, a step whose file is gone, or one the folder's
     /// tag file could not take.
-    pub(super) fn undo_failed_notice(error: &UndoError) -> Task<Message> {
+    pub(super) fn undo_failed_notice(&self, error: &UndoError) -> Task<Message> {
         match error {
             UndoError::Rotation(_, error) => Self::notice(&not_rotated(error)),
             UndoError::NameTaken(path) => {
@@ -81,7 +81,9 @@ impl FolderWorkspace {
             // in use, so they stay in the log.
             UndoError::Io(e) if refused_by_the_system(e) => Self::notice(&fl!("undo-file-in-use")),
             // The folder's tag file refused the step (#728).
-            UndoError::TagsNotSaved(_) => Self::long_notice(fl!("undo-tags-not-saved")),
+            UndoError::TagsNotSaved(_) => {
+                Self::long_notice(fl!("undo-tags-not-saved", why = self.why_tags_not_saved()))
+            }
             _ => Task::none(),
         }
     }

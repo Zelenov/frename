@@ -887,7 +887,7 @@ impl FolderWorkspace {
                 let notice = if saved {
                     Task::none()
                 } else {
-                    Self::tags_not_saved()
+                    self.tags_not_saved()
                 };
                 // The box grows with its text inside a scrollable: typing on the last line
                 // keeps that line in view.
@@ -1940,7 +1940,8 @@ impl FolderWorkspace {
     fn flush_ai_notes(&mut self) -> Task<Message> {
         match self.pending_ai_notes.take() {
             Some((folder, notes)) if !FolderTagStore::set_ai_notes(&folder, &notes) => {
-                Self::long_notice(fl!("ai-notes-not-saved"))
+                let why = tag_file_refused_because(Some(&folder));
+                Self::long_notice(fl!("ai-notes-not-saved", why = why))
             }
             _ => Task::none(),
         }
@@ -3389,8 +3390,13 @@ impl FolderWorkspace {
 
     /// A change to the folder's tag list that its tag file did not take (a write-protected card,
     /// a read-only share): it lasts only until the folder is opened again, so say so (#633).
-    fn tags_not_saved() -> Task<Message> {
-        Self::long_notice(fl!("tags-not-saved"))
+    fn tags_not_saved(&self) -> Task<Message> {
+        Self::long_notice(fl!("tags-not-saved", why = self.why_tags_not_saved()))
+    }
+
+    /// Why the tag file of the open folder did not take a change, for a note (#824).
+    fn why_tags_not_saved(&self) -> String {
+        tag_file_refused_because(self.directory.as_ref().map(|d| d.path()))
     }
 
     /// The note for a stored tag that could not be checked: its name cannot be in a file name
@@ -3524,7 +3530,7 @@ impl FolderWorkspace {
                                 .downcast_ref::<std::io::Error>()
                                 .is_some_and(|e| e.kind() == std::io::ErrorKind::AlreadyExists);
                             if !exists {
-                                return Self::tags_not_saved();
+                                return self.tags_not_saved();
                             }
                         }
                     }
@@ -3602,7 +3608,7 @@ impl FolderWorkspace {
                 let delete_data = self.file_workspace.tag_list().capture_delete_data(id);
                 if let Err(e) = self.file_workspace.remove_stored_tag_by_id(id) {
                     log::error!("Failed to delete tag: {}", e);
-                    return Self::tags_not_saved();
+                    return self.tags_not_saved();
                 }
                 if let Some((
                     name,
@@ -3652,7 +3658,7 @@ impl FolderWorkspace {
                 match self.file_workspace.save_tag(id) {
                     Err(e) => {
                         log::error!("Failed to save tag to store: {}", e);
-                        return Self::tags_not_saved();
+                        return self.tags_not_saved();
                     }
                     // Already saved: nothing changed, so there is nothing to undo.
                     Ok(false) => {}
@@ -3688,7 +3694,7 @@ impl FolderWorkspace {
                     })),
                     Err(e) => {
                         log::error!("Failed to toggle star: {}", e);
-                        return Self::tags_not_saved();
+                        return self.tags_not_saved();
                     }
                 }
                 Task::none()
@@ -3718,7 +3724,7 @@ impl FolderWorkspace {
                         )));
                     }
                     if !saved {
-                        return Self::tags_not_saved();
+                        return self.tags_not_saved();
                     }
                 }
                 Task::none()
@@ -3831,7 +3837,7 @@ impl FolderWorkspace {
         } else if let (Some(did), Some(idx)) = (dragged_id, drop_index) {
             let from_index = self.file_workspace.tag_list().checked_index_of(did);
             if !self.file_workspace.reorder_tag_to_index(did, idx) {
-                notice = Self::tags_not_saved();
+                notice = self.tags_not_saved();
             }
             // A click, or a drop past the end of the last chip, moves nothing: no undo step,
             // and Redo stays. The step records where the chip really ended up.
@@ -3878,7 +3884,7 @@ impl FolderWorkspace {
                 if let Err(e) = self.file_workspace.sync_selected_to_display() {
                     log::error!("SyncUp failed: {}", e);
                     changed = false;
-                    notice = Self::tags_not_saved();
+                    notice = self.tags_not_saved();
                 } else {
                     self.file_workspace.tag_list_mut().set_sync_locked(true);
                 }
@@ -4046,12 +4052,12 @@ impl FolderWorkspace {
             Ok(()) if markers_only => Task::none(),
             // The order changed in the list, but the tag file did not take it: say so (#755, #761).
             Ok(()) if order_refused => {
-                Task::batch([self.refresh_after_undo_redo(), Self::tags_not_saved()])
+                Task::batch([self.refresh_after_undo_redo(), self.tags_not_saved()])
             }
             Ok(()) => self.refresh_after_undo_redo(),
             Err(e) => {
                 log::warn!("Undo/redo failed: {}", e);
-                Self::undo_failed_notice(&e)
+                self.undo_failed_notice(&e)
             }
         };
         Task::batch([task, comment_write])
@@ -4503,6 +4509,16 @@ impl FolderWorkspace {
 
     pub fn folder_width(&self) -> f32 {
         self.folder_width
+    }
+}
+
+/// Why the tag file of `folder` did not take a change, as a note says it: a mistake from an edit by
+/// hand is the editor's to fix, and has nothing to do with a file in use (#824).
+fn tag_file_refused_because(folder: Option<&std::path::Path>) -> String {
+    if folder.is_some_and(FolderTagStore::has_a_mistake) {
+        fl!("tag-file-has-a-mistake")
+    } else {
+        fl!("tag-file-not-writable")
     }
 }
 
@@ -9707,7 +9723,8 @@ mod tests {
     #[test]
     fn an_undo_or_redo_the_system_refused_is_told() {
         let io = |kind| frename_core::UndoError::Io(std::io::Error::from(kind));
-        let told = |e| FolderWorkspace::undo_failed_notice(&e).units() > 0;
+        let workspace = test_workspace();
+        let told = |e| workspace.undo_failed_notice(&e).units() > 0;
         assert!(told(io(std::io::ErrorKind::PermissionDenied)));
         assert!(
             !told(frename_core::UndoError::Io(std::io::Error::other(
@@ -9725,7 +9742,7 @@ mod tests {
     #[test]
     fn an_undo_or_redo_of_a_file_that_is_gone_is_told() {
         let gone = frename_core::UndoError::FileNotFound(PathBuf::from("/clips/pick.A001.mp4"));
-        assert!(FolderWorkspace::undo_failed_notice(&gone).units() > 0);
+        assert!(test_workspace().undo_failed_notice(&gone).units() > 0);
     }
 
     /// #602: batch mode turned on while a redo waits for the video drops the redo (a batch
@@ -13756,6 +13773,27 @@ mod tests {
         let task = workspace.update(Message::TagPanel(tag_panel::Message::ToggleStar(pick)));
         assert_eq!(task.units(), 0);
         assert!(workspace.history.can_undo());
+    }
+
+    /// #824: the note names the cause: a mistake in the tag file, or a file that cannot be written.
+    #[test]
+    fn the_note_for_tags_not_saved_names_a_mistake_in_the_tag_file() {
+        let test_dir = TestDirectory::new(1);
+        let workspace = marker_workspace(&test_dir, 1);
+        assert_eq!(
+            workspace.why_tags_not_saved(),
+            fl!("tag-file-not-writable"),
+            "a tag file that can be read"
+        );
+        std::fs::write(
+            test_dir.path().join(".frename"),
+            "tags = [ { name = \"pick }",
+        )
+        .expect("typo");
+        assert_eq!(
+            workspace.why_tags_not_saved(),
+            fl!("tag-file-has-a-mistake")
+        );
     }
 
     /// #633: a drag in the file name panel while the order is locked saves the folder's order;
