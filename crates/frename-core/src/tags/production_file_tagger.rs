@@ -1783,6 +1783,26 @@ mod tests {
         assert_eq!(crate::metadata::xmp_comment(&path), "C2");
     }
 
+    /// #819: a read-only `.frename` keeps its lines too, on every system now.
+    #[test]
+    fn a_read_only_tag_file_does_not_bring_the_old_comment_back() {
+        let (path, folder) = clip_listed_with("locked-line", "C1");
+        let tag_file = folder.join(".frename");
+        let mut permissions = std::fs::metadata(&tag_file).expect("meta").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&tag_file, permissions.clone()).expect("lock");
+
+        save_comment_and_in_point(&path, "C2", None);
+
+        let lines = crate::FolderTagStore::read_file_cache(&folder);
+        assert_eq!(lines[0].comment, "C1", "the file is not replaced");
+        assert_read_from_the_video(&path);
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&tag_file, permissions).expect("unlock");
+    }
+
     /// #820: a typo in a hand edit hides the old line until it is corrected (as a program that
     /// holds the file does until it lets go).
     #[test]

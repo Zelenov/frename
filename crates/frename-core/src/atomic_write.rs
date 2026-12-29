@@ -10,10 +10,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Write `contents` to `path`, replacing what is there in one step. A read-only file is refused,
-/// as an in-place write refuses it: a rename would replace it on macOS and Linux and drop the lock.
+/// Write `contents` to `path`, replacing what is there in one step. Links and read-only files:
+/// see [`replace_through`].
 pub(crate) fn write_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    refuse_read_only(path)?;
     replace_through(path, &scratch_path(path), contents.as_ref())
 }
 
@@ -32,8 +31,11 @@ pub(crate) fn refuse_read_only(path: &Path) -> std::io::Result<()> {
 /// Write `contents` to `scratch`, then rename it over `path`. A failed rename removes the scratch
 /// file, so nothing is left next to the user's footage. When `path` is a link, the file it leads
 /// to is replaced, through a scratch file next to that one: a rename over the link would leave a
-/// copy in its place (#815). A link that leads nowhere (a drive that is away) is an error.
+/// copy in its place (#815). A link that leads nowhere (a drive that is away) is an error. A
+/// read-only file is refused, as an in-place write refuses it: a rename would replace it on macOS
+/// and Linux and drop the lock.
 pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result<()> {
+    refuse_read_only(path)?;
     if path.is_symlink() {
         let file = std::fs::canonicalize(path)?;
         return replace_file(&file, &scratch_path(&file), contents);

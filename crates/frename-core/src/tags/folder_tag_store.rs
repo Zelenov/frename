@@ -805,6 +805,27 @@ mod tests {
         assert!(day_1.tag_file().contains("wide"), "{}", day_1.tag_file());
     }
 
+    /// #819: a tag file the editor made read-only is not replaced, on every system.
+    #[test]
+    fn a_read_only_tag_file_is_refused_and_kept() {
+        let folder = TempFolder::new("read-only");
+        folder.store().get_stored_tags().expect("the built-in tags");
+        let before = folder.tag_file();
+        let path = folder.0.join(TAG_FILE_NAME);
+        let mut permissions = std::fs::metadata(&path).expect("meta").permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).expect("lock");
+
+        let tag = StoredTag::with_all(Uuid::from_u128(2), "wide", ORDER_GAP, false);
+        let saved = folder.store().save_tag(tag, 1);
+
+        assert!(saved.is_err());
+        assert_eq!(folder.tag_file(), before);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).expect("unlock");
+    }
+
     /// A unique scratch folder; each test gets its own so they can run in parallel.
     struct TempFolder(PathBuf);
 
