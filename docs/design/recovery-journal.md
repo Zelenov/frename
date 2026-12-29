@@ -83,6 +83,9 @@ thread, a flush can take tens of milliseconds on Windows, and a power cut is wha
 On Windows a rename is tried again for 0.17 s when another program (an antivirus, the search
 indexer, a sync client) has one of the files open (#793): `crate::rename`.
 
+A file that is a symbolic link stays one: the scratch file is written next to the file it leads to
+and renamed over that one (#815).
+
 A scratch file a crash leaves behind is written over by the next save of the same file. On
 Windows it is visible in Explorer (a leading dot hides it only on macOS and Linux; the hidden
 attribute would pass to the file through the rename), and after the clip is renamed nothing

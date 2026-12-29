@@ -783,7 +783,7 @@ mod tests {
     #[test]
     fn a_linked_tag_file_stays_shared() {
         let (day_1, day_2) = (TempFolder::new("linked-1"), TempFolder::new("linked-2"));
-        day_1.write_tag_file(r#"tags = [{ name = "pick" }]"#);
+        day_1.store().get_stored_tags().expect("the built-in tags");
         let link = day_2.0.join(TAG_FILE_NAME);
         std::os::unix::fs::symlink(day_1.0.join(TAG_FILE_NAME), &link).expect("link");
 
