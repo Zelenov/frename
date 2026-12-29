@@ -1,3 +1,7 @@
+# 0.361
+## Fixed
+- When tags or "Notes for the AI" are not saved because the folder's `.frename` file has a typing mistake, the note now says so. It also names the file when only the `.frename` file, not the folder, is read-only. The same goes for an undo step on the tags.
+
 # 0.360
 ## Fixed
 - On macOS and Linux, a `.frename` or `.comment.txt` file that you protect with `chmod u-w` is no longer replaced when its group may still write it. A note says that the change is not saved.

@@ -349,6 +349,16 @@ impl FolderTagStore {
         read_file(folder).is_none() && (path.exists() || path.is_symlink())
     }
 
+    /// Whether the folder's tag file can be opened, but a hand edit left a mistake in it, so nothing
+    /// is read from it and nothing is written to it.
+    pub fn has_a_mistake(folder: &Path) -> bool {
+        match std::fs::read_to_string(folder.join(TAG_FILE_NAME)) {
+            Ok(contents) => parse(&contents).is_err(),
+            // Not UTF-8: a text editor saved it in another encoding.
+            Err(e) => e.kind() == io::ErrorKind::InvalidData,
+        }
+    }
+
     /// Change the folder's file list: drop the lines named in `remove`, then replace or add the
     /// lines in `upsert` by name, keeping the tags. A folder without a tag file gets one with
     /// the built-in tags. A failure is logged and gives `false`: the lines are as they were.
@@ -992,6 +1002,24 @@ tags = [{ id = "00000000-0000-0000-0000-0000000000ff", name = "guangzhou" }]
             .count();
         assert_eq!(tag_lines, DEFAULT_TAGS.len());
         assert!(contents.starts_with("version = 3\n"));
+    }
+
+    /// Only a file that opens and does not parse has a mistake: one that is missing or cannot be
+    /// opened (here a folder is in its place) has none.
+    #[test]
+    fn a_mistake_in_the_tag_file_is_told_from_a_good_or_missing_one() {
+        let folder = TempFolder::new("mistake");
+        assert!(!FolderTagStore::has_a_mistake(&folder.0), "no file yet");
+        let _ = folder.store().get_stored_tags().expect("built-in tags");
+        assert!(!FolderTagStore::has_a_mistake(&folder.0), "a good file");
+        folder.write_tag_file("tags = [ not toml");
+        assert!(FolderTagStore::has_a_mistake(&folder.0));
+        let tag_file = folder.0.join(TAG_FILE_NAME);
+        std::fs::write(&tag_file, b"\xff\xfet\0").expect("UTF-16");
+        assert!(FolderTagStore::has_a_mistake(&folder.0), "not UTF-8");
+        std::fs::remove_file(&tag_file).expect("remove");
+        std::fs::create_dir(&tag_file).expect("a folder in the way");
+        assert!(!FolderTagStore::has_a_mistake(&folder.0), "not opened");
     }
 
     #[test]
