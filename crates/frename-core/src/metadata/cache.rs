@@ -51,14 +51,17 @@ fn kept_line(path: &Path, old_name: &str) -> Option<CachedFile> {
 }
 
 /// Drop the line of the online-only file at `path`, whose XMP is about to change. The write keeps
-/// the file's time, and often its size, so the old line would still match it.
-pub(super) fn forget_online_only(path: &Path) {
+/// the file's time, and often its size, so the old line would still match it. `false` when the
+/// tag file cannot be written and may keep the line: the write must move the time then (#820).
+pub(super) fn forget_online_only(path: &Path) -> bool {
     if !xmp::is_cloud_placeholder(path) {
-        return;
+        return true;
     }
-    if let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) {
-        FolderTagStore::update_file_cache(folder, &[name.to_string()], Vec::new());
-    }
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str()))
+    else {
+        return true;
+    };
+    FolderTagStore::update_file_cache(folder, &[name.to_string()], Vec::new())
 }
 
 /// What the file list knows about the file at `path`, when it is online-only and its line still
@@ -113,14 +116,14 @@ pub(crate) fn reload_line(path: &Path) -> bool {
 /// Drop the lines named in `remove` and store `line` for the file at `path`. When the tag file
 /// cannot be written, an old line that still matches the file would give the next scan the old
 /// comment, and a save would write that into the video (#820): a save keeps the file's size and
-/// time. So the file gets another time then, and the next scan reads the file itself.
+/// time. So the file's time moves then, and the next scan reads the file itself.
 fn replace_line(path: &Path, remove: &[String], line: Option<CachedFile>) {
     let Some(folder) = path.parent() else { return };
     if FolderTagStore::update_file_cache(folder, remove, line.iter().cloned().collect()) {
         return;
     }
     let Some(line) = line else { return };
-    let stale = FolderTagStore::read_file_cache(folder).iter().any(|old| {
+    let stale = FolderTagStore::may_list(folder, |old| {
         old.name == line.name
             && (old.size, old.modified_ms) == (line.size, line.modified_ms)
             && *old != line
@@ -292,5 +295,24 @@ mod tests {
         assert_eq!(std::fs::metadata(&clip).expect("metadata").len(), size);
         refresh_after_save(&clip, &clip);
         assert!(FolderTagStore::read_file_cache(folder).is_empty());
+    }
+
+    /// #820: when `.frename` cannot be written, that line stays, so it must not match the clip.
+    #[test]
+    fn a_line_an_online_only_clip_cannot_lose_does_not_match_it() {
+        let (clip, line) = listed_clip("cache-online-only-refused");
+        let folder = clip.parent().expect("dir");
+        xmp::write(&clip, Some("old"), None).expect("first write");
+        let size = std::fs::metadata(&clip).expect("metadata").len();
+        FolderTagStore::update_file_cache(folder, &[], vec![CachedFile { size, ..line }]);
+        xmp::make_online_only_on_this_thread(&clip);
+        assert!(line_of_online_only(&clip).is_some());
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("in the way");
+
+        xmp::write(&clip, Some("new"), None).expect("second write");
+        refresh_after_save(&clip, &clip);
+
+        assert_eq!(FolderTagStore::read_file_cache(folder).len(), 1);
+        assert!(line_of_online_only(&clip).is_none());
     }
 }

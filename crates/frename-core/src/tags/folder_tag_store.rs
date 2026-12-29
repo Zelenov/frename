@@ -341,6 +341,16 @@ impl FolderTagStore {
         read_file(folder).map(|f| f.files).unwrap_or_default()
     }
 
+    /// Whether the folder's file list may hold a line that `matches`. It may when the tag file
+    /// cannot be read or parsed: another program holds it, or a hand edit has a typo, and its
+    /// lines count again once that is over.
+    pub(crate) fn may_list(folder: &Path, matches: impl Fn(&CachedFile) -> bool) -> bool {
+        match read_file(folder) {
+            Some(file) => file.files.iter().any(matches),
+            None => folder.join(TAG_FILE_NAME).exists(),
+        }
+    }
+
     /// Change the folder's file list: drop the lines named in `remove`, then replace or add the
     /// lines in `upsert` by name, keeping the tags. A folder without a tag file gets one with
     /// the built-in tags. A failure is logged and gives `false`: the lines are as they were.

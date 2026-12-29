@@ -246,7 +246,7 @@ impl Update {
             return Err(XmpWriteError::Unsupported);
         }
         let times = FileTimes::read(path)?;
-        super::cache::forget_online_only(path);
+        let line_dropped = super::cache::forget_online_only(path);
         if self.own_box {
             self.file.close();
             // The box has its own padding; 0 would mean the toolkit's default.
@@ -260,6 +260,9 @@ impl Update {
             self.file.try_close()?;
         }
         times.restore(path)?;
+        if !line_dropped {
+            move_time(path)?;
+        }
         Ok(())
     }
 }
@@ -504,12 +507,22 @@ pub(super) struct FileTimes {
     created: Option<SystemTime>,
 }
 
-/// Move the modified time of the file at `path` on by the least that every file system keeps
-/// (two seconds on a FAT card), so that it does not match what was noted about it before.
+/// Move the modified time of the file at `path` on a little, so that it does not match what was
+/// noted about it before. By as little as the file system keeps (a FAT card keeps two seconds):
+/// the clip stays in its place in date-sorted lists.
 pub(super) fn move_time(path: &Path) -> std::io::Result<()> {
-    let mut times = FileTimes::read(path)?;
-    times.modified += std::time::Duration::from_secs(2);
-    times.restore(path)
+    let before = FileTimes::read(path)?;
+    for step in [10, 2_000] {
+        let moved = FileTimes {
+            modified: before.modified + std::time::Duration::from_millis(step),
+            ..before
+        };
+        moved.restore(path)?;
+        if FileTimes::read(path)?.modified > before.modified {
+            break;
+        }
+    }
+    Ok(())
 }
 
 impl FileTimes {

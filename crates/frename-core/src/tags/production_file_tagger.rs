@@ -1757,33 +1757,77 @@ mod tests {
     }
 
     /// #820: a `.frename` that cannot be written keeps its old line for the clip, and the save
-    /// keeps the clip's size and time. The next scan must not take the old comment from the line.
+    /// keeps the clip's size and time. The next scan must not take the old values from the line.
     #[test]
     fn a_tag_file_that_cannot_be_written_does_not_bring_the_old_comment_back() {
-        let tagger = ProductionFileTagger;
-        let path = clip_named("stale-line", "clip.mov");
-        let folder = path.parent().expect("folder").to_path_buf();
-        let save = |comment: &str| {
-            let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
-            snapshot.set_comment(comment.to_string());
-            assert_eq!(tagger.save_with(&snapshot, &path, ADOBE), path);
-        };
-        // Saved twice: the second save finds an XMP packet and keeps the file's size.
-        save("first");
-        save("C1");
+        let (path, folder) = clip_listed_with("stale-line", "C1");
         // A folder where the scratch file goes refuses every write of `.frename`.
         std::fs::create_dir(folder.join(".frename.tmp")).expect("in the way");
-        save("C2");
-        assert_eq!(
-            crate::FolderTagStore::read_file_cache(&folder)[0].comment,
-            "C1"
-        );
+        let modified = || {
+            std::fs::metadata(&path)
+                .expect("clip")
+                .modified()
+                .expect("time")
+        };
+        let listed = modified();
 
-        let scanned = tagger.parse_with(&path, &scan_info(&folder), ADOBE);
+        save_comment_and_in_point(&path, "C1", Some(0.05));
+        let moved = modified();
+        assert_read_from_the_video(&path);
+        assert!(moved > listed);
+        assert!(moved < listed + std::time::Duration::from_secs(3));
 
-        assert_ne!(scanned.comment(), "C1");
-        assert!(scanned.comment_loading(), "it is read from the video");
+        save_comment_and_in_point(&path, "C2", Some(0.05));
+        assert_read_from_the_video(&path);
+        assert_eq!(modified(), moved, "moved once: the line no longer matches");
         assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
+    /// #820: a typo in a hand edit hides the old line until it is corrected (as a program that
+    /// holds the file does until it lets go).
+    #[test]
+    fn a_tag_file_that_cannot_be_read_does_not_bring_the_old_comment_back() {
+        let (path, folder) = clip_listed_with("hidden-line", "C1");
+        let tag_file = folder.join(".frename");
+        let contents = std::fs::read(&tag_file).expect("tag file");
+        std::fs::write(&tag_file, "tags = [ oops").expect("typo");
+
+        save_comment_and_in_point(&path, "C2", None);
+
+        std::fs::write(&tag_file, contents).expect("corrected");
+        assert_read_from_the_video(&path);
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
+    /// A clip with `comment` in the video and in its file list line. Saved twice: the second save
+    /// finds an XMP packet, so it and the later ones keep the file's size.
+    fn clip_listed_with(dir: &str, comment: &str) -> (PathBuf, PathBuf) {
+        let path = clip_named(dir, "clip.mov");
+        save_comment_and_in_point(&path, "first", None);
+        save_comment_and_in_point(&path, comment, None);
+        let folder = path.parent().expect("folder").to_path_buf();
+        let lines = crate::FolderTagStore::read_file_cache(&folder);
+        assert_eq!(lines[0].comment, comment);
+        (path, folder)
+    }
+
+    fn save_comment_and_in_point(path: &Path, comment: &str, start: Option<f32>) {
+        let tagger = ProductionFileTagger;
+        let mut snapshot = tagger.parse_with(path, &FolderInfo::default(), ADOBE);
+        snapshot.set_comment(comment.to_string());
+        snapshot.set_segment_start(start);
+        assert_eq!(tagger.save_with(&snapshot, path, ADOBE), path);
+    }
+
+    /// The next scan takes nothing from the clip's file list line.
+    fn assert_read_from_the_video(path: &Path) {
+        let folder = path.parent().expect("folder");
+        let scanned = ProductionFileTagger.parse_with(path, &scan_info(folder), ADOBE);
+        assert!(
+            scanned.comment_loading(),
+            "from the line: {:?}",
+            scanned.comment()
+        );
     }
 
     #[test]
