@@ -97,13 +97,14 @@ pub fn view<'a>(
     markers: MarkersView<'a>,
 ) -> Element<'a, Message> {
     let Some(video) = state.current_video() else {
-        return if state.is_loading() {
+        let base = if state.is_loading() {
             placeholder::loading(state.loading_name(), state.loading_ticks())
         } else if state.load_failed() {
             placeholder::cannot_play(None)
         } else {
             placeholder::blank()
         };
+        return placeholder::with_notice(base, state.notice());
     };
     let player = VideoPlayer::new(video)
         .width(Length::Fill)

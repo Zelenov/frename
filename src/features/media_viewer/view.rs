@@ -1,7 +1,6 @@
 //! View for the media_viewer feature: video, or a placeholder for anything else.
 
-use iced::widget::stack;
-use iced::{Element, Length};
+use iced::Element;
 
 use super::placeholder;
 use super::state::ActiveMedia;
@@ -26,26 +25,12 @@ pub fn view<'a>(
             markers,
         )
         .map(Message::Video),
-        // The video component (the only place a note is normally drawn) is not on screen here,
-        // but a save can be refused right as the video unloads for the next file or a batch job
-        // (issue #84) — its note must still reach the editor, not vanish behind the placeholder.
-        ActiveMedia::Unsupported => with_notice(
-            state,
+        // The video component is not on screen here, but a save can be refused right as the video
+        // unloads for the next file or a batch job (#84).
+        ActiveMedia::Unsupported => placeholder::with_notice(
             placeholder::cannot_play(Some(fl!("media-viewer-no-picture"))),
+            state.notice(),
         ),
-        ActiveMedia::None => with_notice(state, placeholder::blank()),
+        ActiveMedia::None => placeholder::with_notice(placeholder::blank(), state.notice()),
     }
-}
-
-fn with_notice<'a>(
-    state: &'a MediaViewerState,
-    base: Element<'a, Message>,
-) -> Element<'a, Message> {
-    let Some(notice) = state.notice() else {
-        return base;
-    };
-    stack![base, placeholder::floating_notice(notice, None)]
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
 }

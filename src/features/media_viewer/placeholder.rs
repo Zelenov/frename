@@ -2,7 +2,7 @@
 //! clips), loading, and a clip that cannot be played. Loading and the failure say what is going
 //! on in words.
 
-use iced::widget::{column, container, mouse_area};
+use iced::widget::{column, container, mouse_area, stack};
 use iced::{Alignment, Element, Length};
 
 use crate::ui::empty;
@@ -48,6 +48,21 @@ pub fn cannot_play<'a, M: 'a>(reason: Option<String>) -> Element<'a, M> {
         reason,
         None,
     ))
+}
+
+/// A placeholder with the note, if any, over it: there is no controls bar to hold the note, and a
+/// save that was refused must be told whatever the pane shows (#84, #827).
+pub fn with_notice<'a, M: Clone + 'a>(
+    base: Element<'a, M>,
+    notice: Option<&'a str>,
+) -> Element<'a, M> {
+    let Some(notice) = notice else {
+        return base;
+    };
+    stack![base, floating_notice(notice, None)]
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .into()
 }
 
 fn panel<'a, M: 'a>(content: Element<'a, M>) -> Element<'a, M> {
