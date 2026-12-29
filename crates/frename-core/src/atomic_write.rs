@@ -30,8 +30,18 @@ pub(crate) fn refuse_read_only(path: &Path) -> std::io::Result<()> {
 }
 
 /// Write `contents` to `scratch`, then rename it over `path`. A failed rename removes the scratch
-/// file, so nothing is left next to the user's footage.
+/// file, so nothing is left next to the user's footage. When `path` is a link, the file it leads
+/// to is replaced, through a scratch file next to that one: a rename over the link would leave a
+/// copy in its place (#815). A link that leads nowhere (a drive that is away) is an error.
 pub(crate) fn replace_through(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result<()> {
+    if path.is_symlink() {
+        let file = std::fs::canonicalize(path)?;
+        return replace_file(&file, &scratch_path(&file), contents);
+    }
+    replace_file(path, scratch, contents)
+}
+
+fn replace_file(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Err(e) = write_scratch(path, scratch, contents) {
         let _ = std::fs::remove_file(scratch);
         return Err(e);
@@ -348,6 +358,46 @@ mod tests {
         write_atomically(&file, "new").expect("write");
 
         assert_ne!(std::fs::metadata(&file).expect("meta").ino(), before);
+    }
+
+    /// A link to a file kept elsewhere stays a link, and the file it leads to gets the text, as
+    /// an in-place write does (#815).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_stays_and_the_file_it_leads_to_is_replaced() {
+        use std::os::unix::fs::symlink;
+        let dir = crate::test_support::fresh_dir("atomic-write-link");
+        let (shared, footage) = (dir.join("shared"), dir.join("footage"));
+        std::fs::create_dir(&shared).expect("shared");
+        std::fs::create_dir(&footage).expect("footage");
+        let real = shared.join("comment.txt");
+        std::fs::write(&real, "old").expect("old");
+        // One relative link, and one that leads to it.
+        let near = footage.join("near.txt");
+        symlink("../shared/comment.txt", &near).expect("link");
+        let file = footage.join("clip.mp4.comment.txt");
+        symlink(&near, &file).expect("link to a link");
+
+        write_atomically(&file, "new").expect("write");
+
+        assert!(file.is_symlink() && near.is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).expect("read"), "new");
+        assert_eq!(std::fs::read_dir(&shared).expect("list").count(), 1);
+        assert_eq!(std::fs::read_dir(&footage).expect("list").count(), 2);
+    }
+
+    /// A link to a file that is away for now is kept, so it works again once the file is back.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_that_leads_nowhere_is_refused_and_kept() {
+        let dir = crate::test_support::fresh_dir("atomic-write-dead-link");
+        let file = dir.join("clip.mp4.comment.txt");
+        std::os::unix::fs::symlink(dir.join("away/comment.txt"), &file).expect("link");
+
+        assert!(write_atomically(&file, "new").is_err());
+
+        assert!(file.is_symlink());
+        assert_eq!(std::fs::read_dir(&dir).expect("list").count(), 1);
     }
 
     /// A rename no wait can help is tried once.

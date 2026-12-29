@@ -1,3 +1,7 @@
+# 0.356
+## Fixed
+- A `.frename` or `.comment.txt` file that is a symbolic link stays one when you save, so folders that share one tag list this way keep sharing it. Before, the first save replaced the link with a copy.
+
 # 0.355
 ## Fixed
 - On Windows, a comment you type on an online-only clip no longer replaces the one in the video when it begins with that whole comment, for example "Take 12 is better" over "Take 1".
