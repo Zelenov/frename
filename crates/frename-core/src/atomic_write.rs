@@ -19,13 +19,26 @@ pub(crate) fn write_atomically(path: &Path, contents: impl AsRef<[u8]>) -> std::
 /// An error when `path` is a read-only file: the editor protected it, so it is neither replaced
 /// nor removed, though macOS and Linux would let the folder's owner do either (#601).
 pub(crate) fn refuse_read_only(path: &Path) -> std::io::Result<()> {
-    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+    if std::fs::metadata(path).is_ok_and(|m| is_read_only(&m.permissions())) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!("{} is read-only", path.display()),
         ));
     }
     Ok(())
+}
+
+/// Whether the owner of the file may not write it, as after `chmod u-w`. `readonly()` asks for more
+/// here: that its group and everyone else may not either.
+#[cfg(unix)]
+fn is_read_only(permissions: &std::fs::Permissions) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    permissions.mode() & 0o200 == 0
+}
+
+#[cfg(not(unix))]
+fn is_read_only(permissions: &std::fs::Permissions) -> bool {
+    permissions.readonly()
 }
 
 /// Write `contents` to `scratch`, then rename it over `path`. A failed rename removes the scratch
@@ -280,6 +293,26 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         std::fs::set_permissions(&file, permissions).expect("unlock");
+    }
+
+    /// `chmod u-w` protects a file also when its group may still write it.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_its_owner_may_not_write_is_refused_and_kept() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::test_support::fresh_dir("atomic-write-owner-read-only");
+        let file = dir.join("clip.mp4.comment.txt");
+        std::fs::write(&file, "locked").expect("old");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o464)).expect("lock");
+
+        let result = write_atomically(&file, "new");
+
+        assert_eq!(
+            result.expect_err("refused").kind(),
+            std::io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "locked");
+        assert!(!scratch_path(&file).exists());
     }
 
     /// The new file keeps who may read and write the old one: a comment a team shares stays
