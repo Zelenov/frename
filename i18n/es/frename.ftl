@@ -850,7 +850,7 @@ tags-not-saved = Tags no guardados: { $why }. Este cambio no se conserva.
 ai-notes-not-saved = Notas para la IA no guardadas: { $why }. Este cambio no se conserva.
 # The $why of tags-not-saved, ai-notes-not-saved and undo-tags-not-saved.
 tag-file-not-writable = la carpeta o su archivo .frename es de solo lectura o está en uso
-tag-file-has-a-mistake = el archivo .frename de la carpeta tiene un error de escritura y no se puede leer
+tag-file-has-a-mistake = el archivo .frename de la carpeta tiene una errata y no se puede leer
 tag-grid-no-file = Abrir un clip para ponerle tags
 tag-grid-no-tags = Aún no hay tags
 tag-grid-no-tags-hint = Escribir un nombre y pulsar Intro para crear el primero.

@@ -1940,6 +1940,7 @@ impl FolderWorkspace {
     fn flush_ai_notes(&mut self) -> Task<Message> {
         match self.pending_ai_notes.take() {
             Some((folder, notes)) if !FolderTagStore::set_ai_notes(&folder, &notes) => {
+                // The folder of the notes: another one may be open by now.
                 let why = tag_file_refused_because(Some(&folder));
                 Self::long_notice(fl!("ai-notes-not-saved", why = why))
             }
@@ -3389,7 +3390,8 @@ impl FolderWorkspace {
     }
 
     /// A change to the folder's tag list that its tag file did not take (a write-protected card,
-    /// a read-only share): it lasts only until the folder is opened again, so say so (#633).
+    /// a read-only share, a mistake in the file): it lasts only until the folder is opened again,
+    /// so say so (#633).
     fn tags_not_saved(&self) -> Task<Message> {
         Self::long_notice(fl!("tags-not-saved", why = self.why_tags_not_saved()))
     }

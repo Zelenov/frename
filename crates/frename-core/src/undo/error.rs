@@ -7,8 +7,8 @@ use crate::{RotationError, TagId};
 pub enum UndoError {
     FileNotFound(PathBuf),
     TagNotFound(TagId),
-    /// The folder's tag file could not be written (read-only, or held by another program), so a
-    /// step on the tag list did not happen.
+    /// The folder's tag file could not be written (read-only, held by another program, or with a
+    /// mistake from a hand edit), so a step on the tag list did not happen.
     TagsNotSaved(String),
     Io(std::io::Error),
     /// A rename step would put a file on a name another file (or its comment, subtitle or
