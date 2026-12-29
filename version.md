@@ -1,3 +1,7 @@
+# 0.360
+## Fixed
+- On macOS and Linux, a `.frename` or `.comment.txt` file that you protect with `chmod u-w` is no longer replaced when its group may still write it. A note says that the change is not saved.
+
 # 0.359
 ## Fixed
 - On macOS and Linux, frename no longer changes a folder's `.frename` file that you made read-only. A note says that the tags are not saved, as on Windows.
