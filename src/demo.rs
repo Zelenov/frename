@@ -270,6 +270,17 @@ fn steps(scenario: &DemoScenario, batch: bool, ai: bool) -> Vec<folder_workspace
             iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(c)),
         ));
     }
+    for c in scenario
+        .type_in_ai_notes
+        .iter()
+        .flat_map(|text| text.chars())
+    {
+        steps.push(folder_workspace::Message::Batch(batch::Message::Action(
+            batch::ActionMessage::DescribeAi(batch::describe_ai::Message::NotesAction(
+                iced::widget::text_editor::Action::Edit(iced::widget::text_editor::Edit::Insert(c)),
+            )),
+        )));
+    }
     if scenario.next_file {
         steps.push(folder_workspace::Message::Folder(folder::Message::NextFile));
     }

@@ -871,9 +871,10 @@ impl FolderWorkspace {
             Message::SaveAiNotes(edit) => {
                 // A later edit has its own wait; this one is out of date.
                 if edit == self.ai_notes_edits {
-                    self.flush_ai_notes();
+                    self.flush_ai_notes()
+                } else {
+                    Task::none()
                 }
-                Task::none()
             }
             Message::CommentAction(action) => {
                 // Anything done in the box (a click, typing) means it has the keys.
@@ -1357,7 +1358,7 @@ impl FolderWorkspace {
             directory.set_marked_only(previous.marked_only());
         }
         // Notes typed in the folder being left are written before the next one is shown.
-        self.flush_ai_notes();
+        let notes_not_saved = self.flush_ai_notes();
         let same_folder = self
             .directory
             .as_ref()
@@ -1405,12 +1406,13 @@ impl FolderWorkspace {
                 Task::done(Message::FileOpened(file)),
                 Task::done(Message::ScrollFolderListToSelected),
                 load_comments_task,
+                notes_not_saved,
             ])
         } else {
             self.file_workspace.set_file(None);
             self.pending_file_updates.clear();
             self.navigation_targets.clear();
-            load_comments_task
+            Task::batch([load_comments_task, notes_not_saved])
         }
     }
 
@@ -1933,10 +1935,14 @@ impl FolderWorkspace {
         )
     }
 
-    /// Write the notes typed and not yet written, now.
-    fn flush_ai_notes(&mut self) {
-        if let Some((folder, notes)) = self.pending_ai_notes.take() {
-            FolderTagStore::set_ai_notes(&folder, &notes);
+    /// Write the notes typed and not yet written, now. When the folder's tag file does not take
+    /// them they last only until another folder is opened, so say so (#817).
+    fn flush_ai_notes(&mut self) -> Task<Message> {
+        match self.pending_ai_notes.take() {
+            Some((folder, notes)) if !FolderTagStore::set_ai_notes(&folder, &notes) => {
+                Self::long_notice(fl!("ai-notes-not-saved"))
+            }
+            _ => Task::none(),
         }
     }
 
@@ -2508,7 +2514,7 @@ impl FolderWorkspace {
         // Not while a job runs: Run clicked meanwhile puts the close off until it ends (#764).
         if self.closing && !self.batch.is_running() {
             self.pending_scan = None;
-            self.flush_ai_notes();
+            let _ = self.flush_ai_notes(); // No note: the window is going away.
             self.queue_late_edits();
             return self.apply_pending_file_updates();
         }
@@ -4423,7 +4429,7 @@ impl FolderWorkspace {
         // save (from a file switch that hasn't unloaded yet) must not reopen the video once
         // `on_media_unloaded` runs — the window is closing.
         self.closing = true;
-        self.flush_ai_notes();
+        let _ = self.flush_ai_notes(); // No note: the window is going away.
         self.pending_file_updates
             .extend(self.file_workspace.get_snapshot());
         if self.media_viewer.needs_unload_before_rename() {
@@ -11609,7 +11615,10 @@ mod tests {
         use crate::features::batch::describe_ai::Message as AiMessage;
         use iced::widget::text_editor::{Action, Edit};
         let test_dir = TestDirectory::new(1);
-        FolderTagStore::set_ai_notes(test_dir.path(), "The man is Eugene.");
+        assert!(FolderTagStore::set_ai_notes(
+            test_dir.path(),
+            "The man is Eugene."
+        ));
         let mut workspace = test_workspace();
         let _ = workspace.update(Message::FolderLoaded {
             directory: test_dir.directory(),
@@ -11670,6 +11679,42 @@ mod tests {
             "Mark the moon.\nabcThe man is Eugene.",
             "written when the folder was left"
         );
+    }
+
+    /// #817: notes for the AI that the folder's tag file does not take are told, both when typing
+    /// pauses and when the folder is left before that.
+    #[test]
+    fn notes_for_the_ai_that_are_not_saved_say_so() {
+        use crate::features::batch::describe_ai::Message as AiMessage;
+        use iced::widget::text_editor::{Action, Edit};
+        let units = |block: bool| {
+            let test_dir = TestDirectory::new(1);
+            let mut workspace = test_workspace();
+            let load = |dir: &TestDirectory| Message::FolderLoaded {
+                directory: dir.directory(),
+                target_file: Some(dir.target_file()),
+            };
+            let _ = workspace.update(load(&test_dir));
+            flush_file_opened(&mut workspace);
+            if block {
+                let tag_file = test_dir.path().join(".frename");
+                let _ = std::fs::remove_file(&tag_file);
+                std::fs::create_dir(&tag_file).expect("a folder in the way");
+            }
+            let type_a_letter = || {
+                Message::Batch(batch::Message::Action(batch::ActionMessage::DescribeAi(
+                    AiMessage::NotesAction(Action::Edit(Edit::Insert('g'))),
+                )))
+            };
+            let _ = workspace.update(type_a_letter());
+            let paused = workspace.update(Message::SaveAiNotes(1)).units();
+            let _ = workspace.update(type_a_letter());
+            let other = TestDirectory::new(1);
+            let left = workspace.update(load(&other)).units();
+            (paused, left)
+        };
+        let (paused, left) = units(false);
+        assert_eq!(units(true), (paused + 1, left + 1));
     }
 
     #[test]

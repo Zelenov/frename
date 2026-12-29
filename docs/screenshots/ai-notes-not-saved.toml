@@ -1,0 +1,13 @@
+# #817: on a write-protected card the folder's tag file cannot keep the notes for the AI: a note
+# says so (`--batch --ai`).
+source = "../../tests/folder"
+open = "skip.handheld.MVI_0402.mov"
+seek = 2.0
+window = [1440, 720]
+panels = [480, 360]
+type_in_ai_notes = "The man is Eugene."
+tag_file_blocked = true
+
+[[files]]
+from = "file_example_MOV_480_700kB.mov"
+name = "skip.handheld.MVI_0402.mov"
