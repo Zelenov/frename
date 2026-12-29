@@ -1,3 +1,7 @@
+# 0.363
+## Fixed
+- `Ctrl+Shift+V` (go to the copied timecode) no longer says that the time is not in the clip while the clip is still loading or cannot be played.
+
 # 0.362
 ## Fixed
 - Notes such as "Not saved" and "Tags not saved" are now also shown on a clip that cannot be played, and while a clip is loading. Before, you did not see them there.

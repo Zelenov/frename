@@ -974,6 +974,8 @@ impl VideoPlayerState {
                 self.continued = None;
                 self.seek_to(Duration::from_millis(ms), true)
             }
+            // Still loading, or it cannot be played: no video to go to a time in (#828).
+            Message::TimecodePasted(_) if self.current_video.is_none() => Task::none(),
             Message::TimecodePasted(text) => {
                 let text = text.unwrap_or_default();
                 match self.parse_timecode(&text) {
@@ -2114,6 +2116,14 @@ mod tests {
             .count();
         assert_eq!(indicators, 2 * 23);
         assert_eq!(super::unreadable_shown("  12:34x  "), "12:34x");
+    }
+
+    /// #828: without a video there is no clip the pasted text could be a time in.
+    #[test]
+    fn a_timecode_pasted_without_a_video_says_nothing() {
+        let mut player = VideoPlayerState::default();
+        let _ = player.update(Message::TimecodePasted(Some("00:00:05".to_string())));
+        assert_eq!(player.notice(), None);
     }
 
     /// #416: the note that a comment was not saved shows over the next clip; that clip saying
