@@ -504,6 +504,14 @@ pub(super) struct FileTimes {
     created: Option<SystemTime>,
 }
 
+/// Move the modified time of the file at `path` on by the least that every file system keeps
+/// (two seconds on a FAT card), so that it does not match what was noted about it before.
+pub(super) fn move_time(path: &Path) -> std::io::Result<()> {
+    let mut times = FileTimes::read(path)?;
+    times.modified += std::time::Duration::from_secs(2);
+    times.restore(path)
+}
+
 impl FileTimes {
     pub(super) fn read(path: &Path) -> std::io::Result<Self> {
         Self::from_metadata(std::fs::metadata(path)?)

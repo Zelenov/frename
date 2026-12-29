@@ -1756,6 +1756,36 @@ mod tests {
         assert_eq!(crate::metadata::xmp_comment(&path), "C2");
     }
 
+    /// #820: a `.frename` that cannot be written keeps its old line for the clip, and the save
+    /// keeps the clip's size and time. The next scan must not take the old comment from the line.
+    #[test]
+    fn a_tag_file_that_cannot_be_written_does_not_bring_the_old_comment_back() {
+        let tagger = ProductionFileTagger;
+        let path = clip_named("stale-line", "clip.mov");
+        let folder = path.parent().expect("folder").to_path_buf();
+        let save = |comment: &str| {
+            let mut snapshot = tagger.parse_with(&path, &FolderInfo::default(), ADOBE);
+            snapshot.set_comment(comment.to_string());
+            assert_eq!(tagger.save_with(&snapshot, &path, ADOBE), path);
+        };
+        // Saved twice: the second save finds an XMP packet and keeps the file's size.
+        save("first");
+        save("C1");
+        // A folder where the scratch file goes refuses every write of `.frename`.
+        std::fs::create_dir(folder.join(".frename.tmp")).expect("in the way");
+        save("C2");
+        assert_eq!(
+            crate::FolderTagStore::read_file_cache(&folder)[0].comment,
+            "C1"
+        );
+
+        let scanned = tagger.parse_with(&path, &scan_info(&folder), ADOBE);
+
+        assert_ne!(scanned.comment(), "C1");
+        assert!(scanned.comment_loading(), "it is read from the video");
+        assert_eq!(crate::metadata::xmp_comment(&path), "C2");
+    }
+
     #[test]
     fn a_failed_rename_does_not_let_an_old_text_file_win_over_the_new_comment() {
         let tagger = ProductionFileTagger;

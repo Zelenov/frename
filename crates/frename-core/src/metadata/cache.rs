@@ -86,11 +86,10 @@ pub(crate) fn refresh_after_save(old: &Path, new: &Path) {
         reload_line(new);
         return;
     }
-    let Some(folder) = new.parent() else { return };
     let old_name = old.file_name().and_then(|n| n.to_str());
     let line = new_line(new, old_name.unwrap_or_default());
     let remove: Vec<String> = old_name.map(str::to_string).into_iter().collect();
-    FolderTagStore::update_file_cache(folder, &remove, line.into_iter().collect());
+    replace_line(new, &remove, line);
 }
 
 /// Drop the file list's line for the file at `path` and read one from the file again. Returns
@@ -107,8 +106,33 @@ pub(crate) fn reload_line(path: &Path) -> bool {
     if old == new {
         return false;
     }
-    FolderTagStore::update_file_cache(folder, &[name.to_string()], new.into_iter().collect());
+    replace_line(path, &[name.to_string()], new);
     true
+}
+
+/// Drop the lines named in `remove` and store `line` for the file at `path`. When the tag file
+/// cannot be written, an old line that still matches the file would give the next scan the old
+/// comment, and a save would write that into the video (#820): a save keeps the file's size and
+/// time. So the file gets another time then, and the next scan reads the file itself.
+fn replace_line(path: &Path, remove: &[String], line: Option<CachedFile>) {
+    let Some(folder) = path.parent() else { return };
+    if FolderTagStore::update_file_cache(folder, remove, line.iter().cloned().collect()) {
+        return;
+    }
+    let Some(line) = line else { return };
+    let stale = FolderTagStore::read_file_cache(folder).iter().any(|old| {
+        old.name == line.name
+            && (old.size, old.modified_ms) == (line.size, line.modified_ms)
+            && *old != line
+    });
+    if stale {
+        if let Err(e) = xmp::move_time(path) {
+            log::error!(
+                "{}: its old file list line still matches: {e}",
+                path.display()
+            );
+        }
+    }
 }
 
 /// Read the XMP a folder scan deferred for each `(path, snapshot)`, once per file, and record
