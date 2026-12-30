@@ -1,3 +1,7 @@
+# 0.367
+## Fixed
+- On Windows, after a crash in the middle of a rename, the comment, subtitles and saved frames again follow the clip at the next start when another program has frename's note of the rename open for a moment. Before, they could stay under the old name for good.
+
 # 0.366
 ## Fixed
 - On Windows, after a crash frename no longer says at a later start that your work was not applied when it was. This happened when an antivirus or a sync program had the recovery file open for a moment.
