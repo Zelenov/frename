@@ -184,8 +184,9 @@ pub fn line_width(line: &str, advance: impl Fn(char) -> f32) -> f32 {
 
 /// How wide one grapheme cluster draws, each character `advance(c)` wide: the sum of its
 /// characters, except an emoji made of several that starts with an emoji (a family joined with
-/// U+200D, a skin tone) or holds U+FE0F or a keycap mark (❤️, 1️⃣), which draws as one emoji, as
-/// wide as [`EMOJI_PROBE`] measures (#579). Everything else keeps the sum, which errs wide:
+/// U+200D, a skin tone), is a text-style emoji with a skin tone (✌🏽), or holds U+FE0F or a keycap
+/// mark (❤️, 1️⃣), which draws as one emoji, as wide as [`EMOJI_PROBE`] measures (#579).
+/// Everything else keeps the sum, which errs wide:
 /// - a flag, also with a mark after it: Segoe UI Emoji on Windows draws its two letters side by
 ///   side (on Linux and macOS a flag draws as one emoji, a little narrower);
 /// - a skin tone after a letter, which draws as the letter and a swatch.
@@ -195,10 +196,11 @@ pub fn line_width(line: &str, advance: impl Fn(char) -> f32) -> f32 {
 pub fn cluster_width(cluster: &str, advance: impl Fn(char) -> f32) -> f32 {
     let mut chars = cluster.chars();
     let first = chars.next();
-    let several = chars.next().is_some();
-    let one_emoji = several
+    let second = chars.next();
+    let one_emoji = second.is_some()
         && !cluster.chars().any(is_regional_indicator)
         && (first.is_some_and(is_colour_emoji)
+            || (first.is_some_and(takes_skin_tone) && second.is_some_and(is_skin_tone))
             || cluster
                 .chars()
                 .any(|c| matches!(c, '\u{FE0F}' | '\u{20E3}')));
@@ -207,6 +209,17 @@ pub fn cluster_width(cluster: &str, advance: impl Fn(char) -> f32) -> f32 {
     } else {
         cluster.chars().map(advance).sum()
     }
+}
+
+/// An emoji drawn as text unless something follows it, and which a skin tone colours (☝, ✌, ✍, ⛹).
+fn takes_skin_tone(c: char) -> bool {
+    use unicode_properties::{EmojiStatus, UnicodeEmoji};
+    c.emoji_status() == EmojiStatus::EmojiModifierBase
+}
+
+/// One of the five skin tones (U+1F3FB–U+1F3FF).
+fn is_skin_tone(c: char) -> bool {
+    ('\u{1F3FB}'..='\u{1F3FF}').contains(&c)
 }
 
 /// One of the 26 letters a flag is written with (U+1F1E6–U+1F1FF).
@@ -895,6 +908,12 @@ mod tests {
             "❤\u{FE0F}",
             "1\u{FE0F}\u{20E3}",
             "👩\u{200D}💻",
+            // An emoji drawn as text on its own, with a skin tone, as phones write it.
+            "✌🏽",
+            "☝🏽",
+            "✍🏽",
+            "⛹🏽",
+            "⛹🏽\u{200D}♀",
         ] {
             assert_eq!(mono_width(joined), one, "{joined:?}");
             let body = text_width("🎉", TEXT_BODY);
