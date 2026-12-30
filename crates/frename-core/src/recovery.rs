@@ -870,7 +870,8 @@ fn remove_intent(file: Option<&Path>) {
 /// new name, is the video that was renamed, and the old name is gone, the sidecars still under
 /// the old name are moved after it (never over a file). An intent whose rename never happened
 /// (the old name is still there) or whose new name now holds another file is forgotten; one
-/// whose folder cannot be reached (a drive not mounted yet) is kept for a later start.
+/// whose folder cannot be reached (a drive not mounted yet), or that cannot be opened, is kept for
+/// a later start.
 /// Returns the renames it finished.
 fn finish_renames_in(journal: &Path) -> Vec<RenameIntent> {
     let dir = renames_dir(journal);
@@ -886,9 +887,16 @@ fn finish_renames_in(journal: &Path) -> Vec<RenameIntent> {
             let _ = std::fs::remove_file(&file);
             continue;
         }
-        let intent = std::fs::read(&file)
+        let bytes = match crate::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // Held or refused, not damaged: the next start tries it again.
+                log::warn!("recovery: could not read the rename intent {file:?}: {e}");
+                continue;
+            }
+        };
+        let intent = serde_json::from_slice::<RenameIntent>(&bytes)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<RenameIntent>(&bytes).ok())
             .filter(|intent| intent.version == VERSION);
         let Some(intent) = intent else {
             log::warn!("recovery: an unreadable rename intent {file:?} is dropped");
@@ -1654,6 +1662,43 @@ mod tests {
         assert_eq!(renamed.len(), 1, "the journal follows the renamed video");
         assert!(intent.exists(), "kept for the next start");
         assert!(dir.join("clip.srt").exists());
+    }
+
+    /// #837: an intent that cannot be read for a moment is a good one, and its rename is finished.
+    #[cfg(windows)]
+    #[test]
+    fn an_intent_that_cannot_be_read_for_a_moment_is_still_finished() {
+        let dir = temp_dir("intent-held");
+        let from = clip(&dir);
+        let to = dir.join("pick.clip.mp4");
+        let journal = dir.join("recovery");
+        std::fs::write(dir.join("clip.srt"), "1").expect("srt");
+        let intent = write_intent(&journal, &from, &to, false).expect("intent");
+        std::fs::rename(&from, &to).expect("the video moved before a crash");
+        let other_program = crate::test_support::hold_for_a_moment(&intent, false);
+
+        let renamed = finish_renames_in(&journal);
+
+        other_program.join().expect("other program");
+        assert_eq!(renamed.len(), 1);
+        assert!(dir.join("pick.clip.srt").exists());
+    }
+
+    /// #837: an intent that cannot be opened at all may be a good one: it stays for the next start.
+    /// A damaged one is dropped.
+    #[test]
+    fn an_intent_that_cannot_be_opened_stays_for_the_next_start() {
+        let journal = temp_dir("intent-not-opened");
+        let intents = renames_dir(&journal);
+        let (held, damaged) = (intents.join("held.json"), intents.join("damaged.json"));
+        // A folder cannot be read as a file on any system.
+        std::fs::create_dir_all(&held).expect("a folder");
+        std::fs::write(&damaged, "{").expect("damaged");
+
+        assert!(finish_renames_in(&journal).is_empty());
+
+        assert!(held.exists());
+        assert!(!damaged.exists());
     }
 
     /// #622: when the video cannot go back either, the files that followed stay with it under the
