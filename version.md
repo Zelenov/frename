@@ -1,3 +1,7 @@
+# 0.364
+## Fixed
+- Export markers to text: "Run again" after a cancelled run no longer writes over the text of another clip with the same name (`A001.mov` and `A001.mp4`). The first clip keeps the text, and the other one is listed as not done, with the reason.
+
 # 0.363
 ## Fixed
 - `Ctrl+Shift+V` (go to the copied timecode) no longer says that the time is not in the clip while the clip is still loading or cannot be played.

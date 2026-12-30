@@ -270,6 +270,9 @@ pub struct BatchState {
     /// Run was pressed while the open clip's marker requests still hold it: the job starts once
     /// they let go (the workspace knows), unless it is cancelled first.
     waiting_for_markers: bool,
+    /// The finished job Retry was pressed for, until the next job starts (see
+    /// [`Operation::retrying`]). Given up as a run waiting for the markers is.
+    retried: Option<Operation>,
     /// A run of one clip has borrowed the selection (`borrow_for_one`): the action reads what it
     /// needs for that clip as if its panel were shown.
     borrowed: bool,
@@ -284,6 +287,7 @@ impl Default for BatchState {
             checked: HashSet::new(),
             job: None,
             waiting_for_markers: false,
+            retried: None,
             borrowed: false,
         }
     }
@@ -298,6 +302,9 @@ impl BatchState {
         // option change and Run itself: leaving batch mode, Cancel, another action, other files.
         if !matches!(message, Message::Action(_) | Message::Run) {
             self.waiting_for_markers = false;
+            if !matches!(message, Message::WaitForMarkers) {
+                self.retried = None;
+            }
         }
         let background = matches!(&message, Message::Action(m) if m.applies_while_running());
         // Showing or hiding the panel is the editor's own business: the job goes on behind it
@@ -432,6 +439,10 @@ impl BatchState {
             !files.is_empty() && !self.is_running() && !self.actions.is_reading_files()
         }) else {
             return false;
+        };
+        let operation = match self.retried.take() {
+            Some(job) => operation.retrying(job),
+            None => operation,
         };
         let statuses = files.iter().map(|id| (*id, ItemStatus::Pending)).collect();
         self.job = Some(Job {
@@ -604,6 +615,7 @@ impl BatchState {
             return false;
         };
         self.action = job.operation.action();
+        self.retried = Some(job.operation);
         self.checked = files.into_iter().collect();
         true
     }
@@ -667,6 +679,12 @@ impl BatchState {
         }
         let options = self.actions.describe_ai_mut();
         (options.missing_probes(checked), options.request_key_state())
+    }
+
+    /// The marker requests let go of the clip: the job that waited for them starts now. A wait
+    /// that is given up ends by [`Message::StopWaiting`].
+    pub fn markers_let_go(&mut self) {
+        self.waiting_for_markers = false;
     }
 
     /// Whether Run waits for the open clip's marker requests to let go of it.

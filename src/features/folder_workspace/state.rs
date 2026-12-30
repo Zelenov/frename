@@ -8821,6 +8821,71 @@ mod tests {
         assert!(!workspace.markers().any_describing());
     }
 
+    /// #831: of two clips of one name the first keeps `A001.markers.txt` (#495), also when the job
+    /// was cancelled before the second and Retry runs the rest, at once or after waiting for the
+    /// open clip's marker requests.
+    #[test]
+    fn retry_does_not_write_over_the_markers_text_of_the_cancelled_run() {
+        use crate::features::batch::ItemProgress;
+        use crate::features::markers::Message as M;
+        for waits in [false, true] {
+            let dir = frename_core::test_support::fresh_dir("export-markers-retry");
+            let clips = [("A001.mov", "Original"), ("A001.mp4", "Proxy")].map(|(file, name)| {
+                let path = dir.join(file);
+                let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("crates/frename-core/tests/fixtures/tiny.mov");
+                std::fs::copy(fixture, &path).expect("copy fixture");
+                let mut marker = frename_core::Marker::new(1_000);
+                marker.name = name.to_string();
+                frename_core::FileTagger::save_markers(&path, &[marker], &Default::default())
+                    .expect("markers");
+                path
+            });
+            let test_dir = TestDirectory::new(3);
+            let mut workspace = marker_workspace(&test_dir, 3);
+            send_marker(&mut workspace, M::Add, 1_000);
+            let guid = only_guid(&workspace);
+            let ids: Vec<FileId> = workspace
+                .directory()
+                .expect("dir")
+                .files_in_order()
+                .map(|f| f.id())
+                .collect();
+            for message in [
+                batch::Message::SetActive(true),
+                batch::Message::SelectAction(batch::Action::ExportMarkers),
+                batch::Message::CheckAll(ids.clone()),
+            ] {
+                let _ = workspace.update(Message::Batch(message));
+            }
+            // The folder's own files are empty: the operation is run on the two clips by hand.
+            assert!(workspace.batch.start(ids));
+            let (id, operation, cancel) = workspace.batch.begin_next().expect("first");
+            let first = operation.run(&clips[0], &cancel, &ItemProgress::default());
+            assert_eq!(first.status, ItemStatus::Done);
+            workspace.batch.finish(id, &first);
+            workspace.batch.update(batch::Message::Cancel);
+            assert!(workspace.batch.begin_next().is_none());
+
+            let late = waits.then(|| {
+                send_marker(&mut workspace, M::Describe(guid.clone()), 0);
+                described(&workspace, &guid, "Lion", "A lion.")
+            });
+            let _ = workspace.update(Message::Batch(batch::Message::Retry));
+            assert_eq!(workspace.batch.is_waiting_for_markers(), waits);
+            if let Some(late) = late {
+                let _ = workspace.update(late);
+            }
+            assert!(workspace.is_batch_running(), "the job took its next file");
+            let (_, operation, cancel) = workspace.batch.begin_next().expect("the last");
+            let second = operation.run(&clips[1], &cancel, &ItemProgress::default());
+            assert_eq!(second.status, ItemStatus::Skipped, "waits: {waits}");
+            let text = std::fs::read_to_string(dir.join("A001.markers.txt")).expect("text");
+            assert!(text.contains("Original"), "waits: {waits}: {text}");
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// Review round 2: a run that waited for marker requests and was then given up on (batch
     /// mode left, Cancel, other files) does not start when the requests are back.
     #[test]

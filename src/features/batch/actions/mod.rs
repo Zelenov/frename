@@ -278,6 +278,15 @@ impl Operation {
         }
     }
 
+    /// This operation as Retry starts it after `job`: Export markers does not write over a text
+    /// that job wrote, for another clip of the same name. The others start afresh.
+    pub fn retrying(self, job: Self) -> Self {
+        match (self, job) {
+            (Self::ExportMarkers(_), Self::ExportMarkers(run)) => Self::ExportMarkers(run.retry()),
+            (operation, _) => operation,
+        }
+    }
+
     /// A clip the job has not reached was renamed while the job runs: what the action keeps by
     /// the clip's path follows it.
     pub fn path_changed(&self, old: &Path, new: &Path) {

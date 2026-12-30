@@ -2,7 +2,7 @@
 //! one line per marker in time order, in the line form "Markers ⇄ comment" reads back. A file
 //! with no markers gets no file. No options; running it again replaces the earlier text.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -28,12 +28,12 @@ pub fn view<'a, M: 'a>() -> Element<'a, M> {
     )
 }
 
-/// One run of the action: the text files it has written or tried to write. Two videos of one name
-/// (`A001.mov` and `A001.mp4`) have one `A001.markers.txt`; the first keeps it, and the second
-/// is skipped with the reason instead of replacing it (#495).
+/// One run of the action: the text files it has tried to write, and whether it did. Two videos of
+/// one name (`A001.mov` and `A001.mp4`) have one `A001.markers.txt`; the first keeps it, and the
+/// second is skipped with the reason instead of replacing it (#495).
 /// Operations compare equal only when they are the same run.
 #[derive(Debug, Clone, Default)]
-pub struct Run(Arc<Mutex<HashSet<String>>>);
+pub struct Run(Arc<Mutex<HashMap<String, bool>>>);
 
 impl PartialEq for Run {
     fn eq(&self, other: &Self) -> bool {
@@ -42,6 +42,18 @@ impl PartialEq for Run {
 }
 
 impl Eq for Run {}
+
+impl Run {
+    /// The run Retry starts after this one: the texts it wrote stay taken (#831), and one it
+    /// could not write is free again.
+    pub fn retry(&self) -> Self {
+        let tried = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let written = tried.iter().filter(|(_, written)| **written);
+        Self(Arc::new(Mutex::new(
+            written.map(|(key, _)| (key.clone(), true)).collect(),
+        )))
+    }
+}
 
 /// Write the markers of the file at `path`. A file with none is skipped, and so is one whose text
 /// another clip of the same name wrote in this run (with the reason). One that cannot hold
@@ -60,24 +72,25 @@ pub fn run(job: &Run, path: &Path) -> ItemResult {
     // Case-insensitive, as Generate subtitles decides: clip.MP4 and clip.mov both write
     // clip.markers.txt on Windows.
     let key = target.to_string_lossy().to_lowercase();
-    let mut written = job.0.lock().unwrap_or_else(|e| e.into_inner());
-    if written.contains(&key) {
+    let mut tried = job.0.lock().unwrap_or_else(|e| e.into_inner());
+    if tried.contains_key(&key) {
         log::warn!("{LOG_LABEL}: {path:?} not written: another clip of the run wrote {target:?}");
         let file = target
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         // Skipped, as Generate subtitles leaves out a clip whose subtitle name another has: a
-        // failed row would offer Retry, whose new run would write over the first clip's text.
+        // failed row would offer Retry, which leaves it out again.
         return ItemResult {
             reason: Some(fl!("batch-export-markers-shared-name-reason", file = file)),
             ..ItemResult::new(ItemStatus::Skipped, None)
         };
     }
-    // Taken before the write: when it fails, Retry runs only this clip again, and a later clip
-    // of the same name must not have taken the file meanwhile.
-    written.insert(key);
-    match write_markers_text(&target, &markers) {
+    let written = write_markers_text(&target, &markers);
+    // Taken also when the write failed: Retry runs only this clip again, and a later clip of the
+    // same name must not have taken the file meanwhile.
+    tried.insert(key, written.is_ok());
+    match written {
         Ok(()) => ItemResult::new(ItemStatus::Done, None),
         Err(error) => {
             log::warn!("{LOG_LABEL}: {target:?} not written: {error}");
@@ -162,7 +175,7 @@ mod tests {
     }
 
     /// #495: of two clips of one name in a run, the first keeps `A001.markers.txt` and the
-    /// second is skipped with the reason (not failed: Retry would write over it), instead of
+    /// second is skipped with the reason (not failed: Retry would not write it either), instead of
     /// replacing it while both say Done. Names that differ only in capitals clash too, as on
     /// Windows.
     #[test]
@@ -193,6 +206,20 @@ mod tests {
         // A new run writes it again: running again replaces the text, as before.
         assert_eq!(run(&Run::default(), &mp4).status, ItemStatus::Done);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A text that could not be written is not taken for Retry, whatever the clip is called then.
+    #[test]
+    fn retry_tries_a_text_that_was_not_written_again() {
+        let file = clip("export-markers-retried", &[marker(1_000, "One")]);
+        let text = file.with_file_name("clip.markers.txt");
+        std::fs::create_dir(&text).expect("a folder in the way");
+        let job = Run::default();
+        assert_eq!(run(&job, &file).status, ItemStatus::Failed);
+        std::fs::remove_dir(&text).expect("remove");
+        assert_eq!(run(&job.retry(), &file).status, ItemStatus::Done);
+        assert!(text.is_file());
+        let _ = std::fs::remove_dir_all(file.parent().expect("folder"));
     }
 
     #[test]
