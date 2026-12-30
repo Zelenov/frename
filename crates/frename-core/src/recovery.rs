@@ -424,7 +424,8 @@ pub enum Restored {
         why: KeptWhy,
         summary: Summary,
     },
-    /// A file in the journal could not be read; it is set aside at `kept`.
+    /// A file in the journal could not be read. A damaged one is set aside at `kept`; one that
+    /// could not be opened stays where it is for the next start.
     Ignored { kept: PathBuf },
 }
 
@@ -456,9 +457,17 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
     files.sort();
     let mut reports = Vec::new();
     for file in files {
-        let entry = std::fs::read(&file)
+        let bytes = match crate::read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                // Held or refused, not damaged: it stays, and the next start tries it again.
+                log::warn!("recovery: could not read {file:?}: {e}");
+                reports.push(Restored::Ignored { kept: file });
+                continue;
+            }
+        };
+        let entry = serde_json::from_slice::<Entry>(&bytes)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<Entry>(&bytes).ok())
             .filter(|entry| entry.version == VERSION);
         let Some(mut entry) = entry else {
             reports.push(Restored::Ignored {
@@ -503,7 +512,10 @@ fn restore_one(dir: &Path, file: &Path, entry: &Entry) -> Restored {
     }
     match apply(entry) {
         Some(path) => {
-            let _ = std::fs::remove_file(file);
+            // One that stays would be told as not applied at the next start: the clip has changed.
+            if let Err(e) = crate::remove_file(file) {
+                log::warn!("recovery: could not remove the applied {file:?}: {e}");
+            }
             Restored::Applied {
                 path,
                 summary: entry.summary(),
@@ -722,7 +734,7 @@ fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
         }
         target = kept_dir.join(format!("{stem}-{n}.json"));
     }
-    match std::fs::rename(file, &target) {
+    match crate::rename(file, &target) {
         Ok(()) => {
             if let Some(entry) = entry {
                 let _ = std::fs::write(target.with_extension("txt"), entry.readable());
@@ -1000,6 +1012,91 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    /// #833: an applied entry another program looks into is still removed. One that stayed would
+    /// be told again at the next start.
+    #[cfg(windows)]
+    #[test]
+    fn an_applied_entry_held_for_a_moment_is_still_removed() {
+        let dir = temp_dir("held-applied");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&path)).expect("write");
+        let other_program =
+            crate::test_support::hold_for_a_moment(&entry_file(&journal, &path), true);
+
+        let restored = restore_all_in(&journal);
+
+        other_program.join().expect("other program");
+        assert!(
+            matches!(restored.as_slice(), [Restored::Applied { .. }]),
+            "{restored:?}"
+        );
+        assert!(restore_all_in(&journal).is_empty(), "told again");
+    }
+
+    /// #833: an entry that cannot be applied is still set aside, with its readable copy.
+    #[cfg(windows)]
+    #[test]
+    fn a_kept_entry_held_for_a_moment_is_still_set_aside() {
+        let dir = temp_dir("held-kept");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&path)).expect("write");
+        std::fs::write(&path, b"another video").expect("change");
+        let other_program =
+            crate::test_support::hold_for_a_moment(&entry_file(&journal, &path), true);
+
+        let restored = restore_all_in(&journal);
+
+        other_program.join().expect("other program");
+        let [Restored::Kept { kept, .. }] = restored.as_slice() else {
+            panic!("{restored:?}");
+        };
+        assert!(kept.starts_with(journal.join("kept")), "{kept:?}");
+        assert!(kept.with_extension("txt").is_file());
+        assert!(restore_all_in(&journal).is_empty(), "told again");
+    }
+
+    /// #833: an entry that cannot be read for a moment is a good one, and is applied.
+    #[cfg(windows)]
+    #[test]
+    fn an_entry_that_cannot_be_read_for_a_moment_is_still_applied() {
+        let dir = temp_dir("held-unreadable");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&path)).expect("write");
+        let other_program =
+            crate::test_support::hold_for_a_moment(&entry_file(&journal, &path), false);
+
+        let restored = restore_all_in(&journal);
+
+        other_program.join().expect("other program");
+        assert!(
+            matches!(restored.as_slice(), [Restored::Applied { .. }]),
+            "{restored:?}"
+        );
+    }
+
+    /// An entry that cannot be opened at all may be a good one: it is told, and stays for the
+    /// next start.
+    #[test]
+    fn an_entry_that_cannot_be_opened_stays_for_the_next_start() {
+        let journal = temp_dir("not-opened");
+        let entry = journal.join("clip.json");
+        // A folder cannot be read as a file on any system.
+        std::fs::create_dir(&entry).expect("a folder");
+
+        let restored = restore_all_in(&journal);
+
+        assert_eq!(
+            restored,
+            [Restored::Ignored {
+                kept: entry.clone()
+            }]
+        );
+        assert!(entry.exists());
     }
 
     #[test]

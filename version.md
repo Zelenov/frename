@@ -1,3 +1,8 @@
+# 0.366
+## Fixed
+- On Windows, after a crash frename no longer says at a later start that your work was not applied when it was. This happened when an antivirus or a sync program had the recovery file open for a moment.
+- On Windows, when unsaved work cannot be applied after a crash, a recovery file that another program has open for a moment is now also kept with its readable copy, and the message does not come back at the next start.
+
 # 0.365
 ## Fixed
 - A clip name with an emoji such as ✌🏽 or ☝🏽 is no longer cut with "…" at about half of its room in the file list.

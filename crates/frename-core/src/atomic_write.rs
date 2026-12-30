@@ -66,7 +66,8 @@ fn replace_file(path: &Path, scratch: &Path, contents: &[u8]) -> std::io::Result
     })
 }
 
-/// The pauses between the tries of [`rename`] and [`remove_file`]: 0.17 s in all, short enough for the interface thread.
+/// The pauses between the tries of [`rename`], [`remove_file`] and [`read`]: 0.17 s in all, short
+/// enough for the interface thread.
 const PAUSES: [Duration; 3] = [
     Duration::from_millis(20),
     Duration::from_millis(50),
@@ -94,11 +95,17 @@ fn remove_file_waiting(path: &Path, wait: impl FnMut(Duration)) -> std::io::Resu
     try_waiting(|| std::fs::remove_file(path), wait)
 }
 
+/// `std::fs::read` that waits a moment for a file another program has open without letting others
+/// read it, as [`rename`] does (#833).
+pub(crate) fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    try_waiting(|| std::fs::read(path), std::thread::sleep)
+}
+
 /// Run `step`, and again after each of [`PAUSES`] while another program may hold its file.
-fn try_waiting(
-    step: impl Fn() -> std::io::Result<()>,
+fn try_waiting<T>(
+    step: impl Fn() -> std::io::Result<T>,
     mut wait: impl FnMut(Duration),
-) -> std::io::Result<()> {
+) -> std::io::Result<T> {
     for pause in PAUSES {
         match step() {
             Err(e) if may_be_held(&e) => wait(pause),
