@@ -25,6 +25,28 @@ pub fn fresh_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// Hold the file at `path` as an antivirus or a sync client may, and let it go a moment later:
+/// others may not move or delete it meanwhile, and may read it only when `readable`. Shorter than
+/// the 0.17 s the app waits for such a file.
+#[cfg(windows)]
+pub fn hold_for_a_moment(path: &std::path::Path, readable: bool) -> std::thread::JoinHandle<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ_AND_WRITE: u32 = 3;
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(if readable {
+            FILE_SHARE_READ_AND_WRITE
+        } else {
+            0
+        })
+        .open(path)
+        .expect("hold");
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(held);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
