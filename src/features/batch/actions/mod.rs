@@ -278,12 +278,11 @@ impl Operation {
         }
     }
 
-    /// This operation as Retry starts it after `job`: Export markers goes on with that run, so a
-    /// text file it wrote is not written over by another clip of the same name. The others start
-    /// afresh.
+    /// This operation as Retry starts it after `job`: Export markers does not write over a text
+    /// that job wrote, for another clip of the same name. The others start afresh.
     pub fn retrying(self, job: Self) -> Self {
         match (self, job) {
-            (Self::ExportMarkers(_), Self::ExportMarkers(run)) => Self::ExportMarkers(run),
+            (Self::ExportMarkers(_), Self::ExportMarkers(run)) => Self::ExportMarkers(run.retry()),
             (operation, _) => operation,
         }
     }

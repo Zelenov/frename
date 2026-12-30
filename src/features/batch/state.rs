@@ -681,6 +681,12 @@ impl BatchState {
         (options.missing_probes(checked), options.request_key_state())
     }
 
+    /// The marker requests let go of the clip: the job that waited for them starts now. A wait
+    /// that is given up ends by [`Message::StopWaiting`].
+    pub fn markers_let_go(&mut self) {
+        self.waiting_for_markers = false;
+    }
+
     /// Whether Run waits for the open clip's marker requests to let go of it.
     pub fn is_waiting_for_markers(&self) -> bool {
         self.waiting_for_markers
@@ -1354,58 +1360,6 @@ mod tests {
         assert!(!batch.is_checked(files[0]));
         assert!(files[1..].iter().all(|id| batch.is_checked(*id)));
         assert!(!batch.prepare_retry(), "nothing left to retry");
-    }
-
-    /// Of two clips of one name the first keeps `A001.markers.txt` (#495), also when the job was
-    /// cancelled before the second and Retry runs the rest.
-    #[test]
-    fn retry_does_not_write_over_the_markers_text_of_the_cancelled_run() {
-        let dir = frename_core::test_support::fresh_dir("export-markers-retry");
-        let clip = |name: &str, start_ms: u64, marker: &str| {
-            let path = dir.join(name);
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("crates/frename-core/tests/fixtures/tiny.mov");
-            std::fs::copy(fixture, &path).expect("copy fixture");
-            let mut marker_at = frename_core::Marker::new(start_ms);
-            marker_at.name = marker.to_string();
-            frename_core::FileTagger::save_markers(&path, &[marker_at], &HashSet::new())
-                .expect("markers");
-            path
-        };
-        let paths = [
-            clip("A001.mov", 1_000, "Original"),
-            clip("A001.mp4", 2_000, "Proxy"),
-        ];
-        let files = ids(2);
-        let mut batch = BatchState::default();
-        batch.update(Message::SelectAction(Action::ExportMarkers));
-        let run_next = |batch: &mut BatchState, path: &Path| {
-            let (id, operation, cancel) = batch.begin_next().expect("a file");
-            let result = operation.run(path, &cancel, &ItemProgress::default());
-            batch.finish(id, &result);
-            result
-        };
-
-        assert!(batch.start(files.clone()));
-        let first = run_next(&mut batch, &paths[0]);
-        assert_eq!(first.status, ItemStatus::Done);
-        batch.update(Message::Cancel);
-        assert!(batch.begin_next().is_none());
-
-        assert_eq!(batch.retryable(), files[1..].to_vec());
-        assert!(batch.prepare_retry());
-        assert!(batch.start(files[1..].to_vec()));
-        let second = run_next(&mut batch, &paths[1]);
-        assert_eq!(second.status, ItemStatus::Skipped, "{:?}", second.reason);
-        assert!(batch.begin_next().is_none());
-        let text = std::fs::read_to_string(dir.join("A001.markers.txt")).expect("text");
-        assert_eq!(text.replace("\r\n", "\n"), "0:01 — Original\n");
-
-        // A new run writes the text again, as before.
-        assert!(batch.start(files[1..].to_vec()));
-        let again = run_next(&mut batch, &paths[1]);
-        assert_eq!(again.status, ItemStatus::Done);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

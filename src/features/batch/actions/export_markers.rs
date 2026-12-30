@@ -3,7 +3,7 @@
 //! with no markers gets no file. No options; running it again replaces the earlier text.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use frename_core::{markers_text_path, write_markers_text, FileTagger};
@@ -28,13 +28,12 @@ pub fn view<'a, M: 'a>() -> Element<'a, M> {
     )
 }
 
-/// One run of the action: the text files it has written or tried to write, each with its video.
-/// Two videos of one name (`A001.mov` and `A001.mp4`) have one `A001.markers.txt`; the first keeps
-/// it, and the second is skipped with the reason instead of replacing it (#495). Retry goes on
-/// with the run it retries, so that the first keeps it there too.
+/// One run of the action: the text files it has tried to write, and whether it did. Two videos of
+/// one name (`A001.mov` and `A001.mp4`) have one `A001.markers.txt`; the first keeps it, and the
+/// second is skipped with the reason instead of replacing it (#495).
 /// Operations compare equal only when they are the same run.
 #[derive(Debug, Clone, Default)]
-pub struct Run(Arc<Mutex<HashMap<String, PathBuf>>>);
+pub struct Run(Arc<Mutex<HashMap<String, bool>>>);
 
 impl PartialEq for Run {
     fn eq(&self, other: &Self) -> bool {
@@ -43,6 +42,18 @@ impl PartialEq for Run {
 }
 
 impl Eq for Run {}
+
+impl Run {
+    /// The run Retry starts after this one: the texts it wrote stay taken (#831), and one it
+    /// could not write is free again.
+    pub fn retry(&self) -> Self {
+        let tried = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let written = tried.iter().filter(|(_, written)| **written);
+        Self(Arc::new(Mutex::new(
+            written.map(|(key, _)| (key.clone(), true)).collect(),
+        )))
+    }
+}
 
 /// Write the markers of the file at `path`. A file with none is skipped, and so is one whose text
 /// another clip of the same name wrote in this run (with the reason). One that cannot hold
@@ -61,10 +72,8 @@ pub fn run(job: &Run, path: &Path) -> ItemResult {
     // Case-insensitive, as Generate subtitles decides: clip.MP4 and clip.mov both write
     // clip.markers.txt on Windows.
     let key = target.to_string_lossy().to_lowercase();
-    let mut written = job.0.lock().unwrap_or_else(|e| e.into_inner());
-    // A clip whose own write failed is tried again by Retry.
-    let first = written.entry(key).or_insert_with(|| path.to_path_buf());
-    if first.as_path() != path {
+    let mut tried = job.0.lock().unwrap_or_else(|e| e.into_inner());
+    if tried.contains_key(&key) {
         log::warn!("{LOG_LABEL}: {path:?} not written: another clip of the run wrote {target:?}");
         let file = target
             .file_name()
@@ -77,7 +86,11 @@ pub fn run(job: &Run, path: &Path) -> ItemResult {
             ..ItemResult::new(ItemStatus::Skipped, None)
         };
     }
-    match write_markers_text(&target, &markers) {
+    let written = write_markers_text(&target, &markers);
+    // Taken also when the write failed: Retry runs only this clip again, and a later clip of the
+    // same name must not have taken the file meanwhile.
+    tried.insert(key, written.is_ok());
+    match written {
         Ok(()) => ItemResult::new(ItemStatus::Done, None),
         Err(error) => {
             log::warn!("{LOG_LABEL}: {target:?} not written: {error}");
@@ -195,16 +208,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Retry runs a clip whose text could not be written again in the same run.
+    /// A text that could not be written is not taken for Retry, whatever the clip is called then.
     #[test]
-    fn a_clip_whose_text_was_not_written_is_tried_again_in_the_same_run() {
+    fn retry_tries_a_text_that_was_not_written_again() {
         let file = clip("export-markers-retried", &[marker(1_000, "One")]);
         let text = file.with_file_name("clip.markers.txt");
         std::fs::create_dir(&text).expect("a folder in the way");
         let job = Run::default();
         assert_eq!(run(&job, &file).status, ItemStatus::Failed);
         std::fs::remove_dir(&text).expect("remove");
-        assert_eq!(run(&job, &file).status, ItemStatus::Done);
+        assert_eq!(run(&job.retry(), &file).status, ItemStatus::Done);
         assert!(text.is_file());
         let _ = std::fs::remove_dir_all(file.parent().expect("folder"));
     }

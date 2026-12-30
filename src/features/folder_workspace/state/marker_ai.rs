@@ -251,7 +251,7 @@ impl FolderWorkspace {
             return Task::none();
         }
         // Leaving batch mode ends the wait, so the job is still wanted.
-        self.batch.update(batch::Message::StopWaiting);
+        self.batch.markers_let_go();
         self.start_batch()
     }
 

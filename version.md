@@ -1,6 +1,6 @@
 # 0.364
 ## Fixed
-- Export markers to text: "Run again" after a cancelled run no longer writes over the text of another clip with the same name (`A001.mov` and `A001.mp4`). The first clip keeps the text, as within one run.
+- Export markers to text: "Run again" after a cancelled run no longer writes over the text of another clip with the same name (`A001.mov` and `A001.mp4`). The first clip keeps the text, and the other one is listed as not done, with the reason.
 
 # 0.363
 ## Fixed
