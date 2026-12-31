@@ -1,3 +1,7 @@
+# 0.369
+## Fixed
+- Writing a comment no longer adds the tag "Commented" a second time when the clip already has it in other capitals, for example `commented.A001.mp4`. Clearing the comment then removes it.
+
 # 0.368
 ## Fixed
 - A tag the AI suggests is no longer offered when the clip already has it in other capitals, for example `night` on `Night.A001.mp4`. Before, `F6` added it a second time. It is also no longer listed under Ideas when the folder has it.
