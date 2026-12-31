@@ -1,3 +1,7 @@
+# 0.370
+## Fixed
+- Markers ⇄ comment now also adds and removes the tag "Commented" on clips whose only other text is an AI description. Before, such a clip got no tag with its first marker line, and kept the tag after the last one was gone.
+
 # 0.369
 ## Fixed
 - Writing a comment no longer adds the tag "Commented" a second time when the clip already has it in other capitals, for example `commented.A001.mp4`. Clearing the comment then removes it.
