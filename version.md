@@ -1,3 +1,8 @@
+# 0.371
+## Fixed
+- A tag the AI suggests is offered again as soon as you take it off the clip, also when the clip had it in other capitals than the folder. Before, it came back only when the clip was opened again.
+- When a folder has a tag in two spellings, for example `Night` and `night`, and the AI suggests both, only one is offered, and `Shift+F6` adds only one.
+
 # 0.370
 ## Fixed
 - Markers ⇄ comment now also adds and removes the tag "Commented" on clips whose only other text is an AI description. Before, such a clip got no tag with its first marker line, and kept the tag after the last one was gone.

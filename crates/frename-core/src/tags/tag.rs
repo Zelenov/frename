@@ -26,7 +26,7 @@ impl TagId {
 /// `str::to_lowercase`, the fold the tag filter's `match_rank` uses, so a name equal to a tag
 /// apart from capitals is never offered for creation (#494). A whole-string fold, not one letter
 /// at a time: a Greek capital sigma at the end of a word becomes `ς` ("ΔΡΟΜΟΣ" is "δρομος").
-pub(crate) fn same_tag_name(a: &str, b: &str) -> bool {
+pub fn same_tag_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 

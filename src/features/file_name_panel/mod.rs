@@ -13,7 +13,7 @@ pub use messages::Message;
 pub use state::FileNamePanelState;
 
 use frename_core::ai::block::SuggestedTag;
-use frename_core::{Segment, StoredTagStore, TagList};
+use frename_core::{Segment, StoredTagStore, TagId, TagList};
 
 use crate::ui::tokens::{CHIP_DRAG_LIFT, CHIP_DROP_ESTIMATE_WIDTH, CHIP_HEIGHT, SPACE_XS};
 
@@ -60,23 +60,36 @@ where
 /// The folder's tags the open clip's AI description suggests that the clip does not have yet,
 /// most likely first: once added (or added by hand, or in the clip's name in other capitals), a
 /// tag is no longer offered, and a tag the folder no longer has, or one a file name cannot hold,
-/// is not offered at all.
+/// is not offered at all. One suggested in two spellings is offered once.
 pub fn pending_tag_suggestions<S>(tag_list: &TagList<S>) -> Vec<SuggestedTag>
 where
     S: StoredTagStore + Clone,
 {
-    frename_core::ai::block::suggested_tags(tag_list.comment())
-        .into_iter()
-        .filter(|suggested| {
-            !tag_list.has_checked_tag_with_name(&suggested.name)
-                && tag_list
-                    .tag_id_by_name(&suggested.name)
-                    .and_then(|id| tag_list.get_tag(id))
-                    .is_some_and(|tag| {
-                        tag.is_stored() && frename_core::is_allowed_tag_name(tag.tag())
-                    })
-        })
-        .collect()
+    let mut pending: Vec<SuggestedTag> = Vec::new();
+    for suggested in frename_core::ai::block::suggested_tags(tag_list.comment()) {
+        let offered = pending
+            .iter()
+            .any(|other| frename_core::same_tag_name(&other.name, &suggested.name));
+        if !offered && suggested_tag_to_add(tag_list, &suggested.name).is_some() {
+            pending.push(suggested);
+        }
+    }
+    pending
+}
+
+/// The folder's tag that adding the suggested `name` puts on the open clip; `None` when the clip
+/// has it already in any capitals, the folder does not have it, or a file name cannot hold it.
+pub fn suggested_tag_to_add<S>(tag_list: &TagList<S>, name: &str) -> Option<TagId>
+where
+    S: StoredTagStore + Clone,
+{
+    if tag_list.has_checked_tag_with_name(name) {
+        return None;
+    }
+    tag_list
+        .saved_tag_named(name)
+        .filter(|tag| frename_core::is_allowed_tag_name(tag.tag()))
+        .map(|tag| tag.id())
 }
 
 /// The tags the open clip's AI description noticed that the folder does not have, leaving out
