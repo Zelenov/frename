@@ -397,17 +397,31 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     /// Check or uncheck the tag named `name` (case-insensitive), as a click in the tag panel
     /// would. Checking a name the list does not have yet adds it as a new, checked, saved tag
     /// with the lowest priority: last in the tag panel and last among the file name's tags.
+    /// The clip has the tag also when its name holds it in other capitals than the folder does.
     /// `false` when that new tag could not be saved to the folder's tag file (#633).
     pub fn set_checked_by_name(&mut self, name: &str, checked: bool) -> bool {
-        let existing = self.tag_named(name).map(|t| (t.id(), t.is_checked()));
-        match existing {
-            Some((id, is_checked)) if is_checked != checked => {
+        if !checked {
+            let on_the_clip: Vec<TagId> = self
+                .tags_by_id
+                .values()
+                .filter(|t| t.is_checked() && super::same_tag_name(t.tag(), name))
+                .map(Tag::id)
+                .collect();
+            for id in on_the_clip {
                 self.toggle_by_id(id);
             }
-            Some(_) => {}
+            return true;
+        }
+        if self.has_checked_tag_with_name(name) {
+            return true;
+        }
+        match self.tag_id_by_name(name) {
+            Some(id) => {
+                self.toggle_by_id(id);
+            }
             // Saved right away, like a tag created in the search bar: an unsaved tag is listed
             // first, and this one belongs last.
-            None if checked => {
+            None => {
                 let Some(id) = self.insert_new_tag(name, Position::Last) else {
                     return true;
                 };
@@ -422,7 +436,6 @@ impl<S: StoredTagStore + Clone> TagList<S> {
                 self.rebuild_filtered_display_tag_ids();
                 return saved;
             }
-            None => {}
         }
         true
     }
@@ -1603,6 +1616,19 @@ mod tests {
         );
         list.set_checked_by_name("Noted", true);
         assert_eq!(list.file_snapshot().tags(), ["Noted"]);
+    }
+
+    /// #841: the folder's tag is "Commented" and the clip is named with "commented": it is
+    /// tagged already, so checking adds no second one, and unchecking takes its own off.
+    #[test]
+    fn a_tag_the_clip_has_in_other_capitals_is_checked_once_and_unchecked() {
+        let store =
+            FakeAppStorage::new().add_stored_tag(StoredTag::new(Uuid::new_v4(), "Commented"), 0);
+        let mut list = TagList::new(store, FileSnapshot::parse("commented.clip.mp4"));
+        assert!(list.set_checked_by_name("Commented", true));
+        assert_eq!(list.file_snapshot().tags(), ["commented"]);
+        assert!(list.set_checked_by_name("Commented", false));
+        assert!(list.file_snapshot().tags().is_empty());
     }
 
     #[test]
