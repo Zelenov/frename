@@ -675,7 +675,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
 
     /// Whether the clip has a tag named `name`, capitals ignored: a clip named with "Night" has it
     /// also when the folder's tag is "night", which is then not checked.
-    pub fn has_checked_tag_named(&self, name: &str) -> bool {
+    pub fn has_checked_tag_with_name(&self, name: &str) -> bool {
         self.tags_by_id
             .values()
             .any(|t| t.is_checked() && super::same_tag_name(t.tag(), name))
@@ -683,7 +683,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
 
     /// Whether the folder has a tag named `name`, capitals ignored, also when the clip's own name
     /// holds it in another spelling.
-    pub fn has_saved_tag_named(&self, name: &str) -> bool {
+    pub fn has_saved_tag_with_name(&self, name: &str) -> bool {
         self.tags_by_id
             .values()
             .any(|t| t.is_stored() && super::same_tag_name(t.tag(), name))
@@ -1421,8 +1421,8 @@ mod tests {
             ("zork", true, false),
             ("night", false, false),
         ] {
-            assert_eq!(list.has_checked_tag_named(name), on_the_clip, "{name}");
-            assert_eq!(list.has_saved_tag_named(name), in_the_folder, "{name}");
+            assert_eq!(list.has_checked_tag_with_name(name), on_the_clip, "{name}");
+            assert_eq!(list.has_saved_tag_with_name(name), in_the_folder, "{name}");
         }
     }
 

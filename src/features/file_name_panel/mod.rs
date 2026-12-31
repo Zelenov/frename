@@ -68,7 +68,7 @@ where
     frename_core::ai::block::suggested_tags(tag_list.comment())
         .into_iter()
         .filter(|suggested| {
-            !tag_list.has_checked_tag_named(&suggested.name)
+            !tag_list.has_checked_tag_with_name(&suggested.name)
                 && tag_list
                     .tag_id_by_name(&suggested.name)
                     .and_then(|id| tag_list.get_tag(id))
@@ -87,7 +87,7 @@ where
 {
     frename_core::ai::block::tag_ideas(tag_list.comment())
         .into_iter()
-        .filter(|idea| !tag_list.has_saved_tag_named(idea))
+        .filter(|idea| !tag_list.has_saved_tag_with_name(idea))
         .collect()
 }
 

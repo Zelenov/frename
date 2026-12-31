@@ -1127,7 +1127,9 @@ impl FolderWorkspace {
             .filter_map(|name| tag_list.tag_id_by_name(name))
         {
             let addable = tag_list.get_tag(id).is_some_and(|tag| {
-                tag.is_stored() && !tag.is_checked() && frename_core::is_allowed_tag_name(tag.tag())
+                tag.is_stored()
+                    && !tag_list.has_checked_tag_with_name(tag.tag())
+                    && frename_core::is_allowed_tag_name(tag.tag())
             });
             if addable && !ids.contains(&id) {
                 ids.push(id);
@@ -5380,12 +5382,17 @@ mod tests {
         let list = workspace.file_workspace().tag_list();
         assert!(panel::pending_tag_suggestions(list).is_empty());
         assert_eq!(panel::tag_ideas(list), ["kayak race"]);
-        let _ = workspace.update(Message::FileNamePanel(P::AddFirstSuggestedTag));
-        assert_eq!(
-            workspace.file_workspace().tag_list().file_snapshot().tags(),
-            ["Night"],
-            "F6 adds no second one"
-        );
+        for add in [
+            P::AddFirstSuggestedTag,
+            P::AddSuggestedTag("night".to_string()),
+        ] {
+            let _ = workspace.update(Message::FileNamePanel(add));
+            assert_eq!(
+                workspace.file_workspace().tag_list().file_snapshot().tags(),
+                ["Night"],
+                "no second one is added"
+            );
+        }
     }
 
     #[test]
