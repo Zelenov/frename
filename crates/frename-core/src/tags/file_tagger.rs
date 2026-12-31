@@ -209,6 +209,15 @@ impl FileTagger {
         else {
             return;
         };
+        // A clip that is tagged already keeps its tag where it is, spelled as it is (#841).
+        if commented
+            && snapshot
+                .tags()
+                .iter()
+                .any(|t| super::same_tag_name(t, &tag))
+        {
+            return;
+        }
         let mut tags: Vec<String> = snapshot
             .tags()
             .iter()
@@ -812,6 +821,13 @@ mod tests {
     /// the first marker line tags the clip, and the last one that goes untags it.
     #[test]
     fn marker_lines_next_to_an_ai_block_tag_and_untag_the_clip() {
+        let _storage = crate::use_storage_on_this_thread(
+            crate::MetadataStorage {
+                comment: crate::CommentStorage::InVideo,
+                in_out: crate::InOutStorage::InVideo,
+            },
+            crate::MarkerStorage::InVideo,
+        );
         let dir = crate::test_support::fresh_dir("markers-ai-tag");
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
         let clip = |name: &str, comment: &str| {
@@ -827,6 +843,14 @@ mod tests {
         assert_eq!(
             FileTagger::markers_to_comment(&path),
             Ok(MoveOutcome::Moved(dir.join("Commented.clip.mov")))
+        );
+
+        let path = clip("commented.Food.take.mov", "AI: A walk.");
+        FileTagger::save_markers(&path, &[Marker::new(50)], &HashSet::new()).expect("saved");
+        assert_eq!(
+            FileTagger::markers_to_comment(&path),
+            Ok(MoveOutcome::Moved(path)),
+            "tagged already: the name stays"
         );
 
         let path = clip("Commented.shot.mov", "0:00.050 — Start\n\nAI: A walk.");

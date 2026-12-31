@@ -1,6 +1,6 @@
 # 0.370
 ## Fixed
-- Markers ⇄ comment now adds and removes the tag "Commented" also on clips that have an AI description. Before, such a clip did not get the tag with its first marker line and kept it after the last one.
+- Markers ⇄ comment now also adds and removes the tag "Commented" on clips whose only other text is an AI description. Before, such a clip got no tag with its first marker line, and kept the tag after the last one was gone.
 
 # 0.369
 ## Fixed
