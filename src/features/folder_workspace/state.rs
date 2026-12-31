@@ -1127,7 +1127,9 @@ impl FolderWorkspace {
             .filter_map(|name| tag_list.tag_id_by_name(name))
         {
             let addable = tag_list.get_tag(id).is_some_and(|tag| {
-                tag.is_stored() && !tag.is_checked() && frename_core::is_allowed_tag_name(tag.tag())
+                tag.is_stored()
+                    && !tag_list.has_checked_tag_with_name(tag.tag())
+                    && frename_core::is_allowed_tag_name(tag.tag())
             });
             if addable && !ids.contains(&id) {
                 ids.push(id);
@@ -5354,6 +5356,43 @@ mod tests {
             !checked(&workspace, "night"),
             "batch mode does not edit the open file"
         );
+    }
+
+    /// #839: a clip named with "Night" while the folder's tag is "night" has that tag: the AI's
+    /// suggestion of it is not offered, and a tag the folder has is no idea, whatever the capitals.
+    #[test]
+    fn an_ai_tag_the_clip_has_in_other_capitals_is_not_offered() {
+        use crate::features::file_name_panel::{self as panel, Message as P};
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let list = workspace.file_workspace.tag_list_mut();
+        list.set_checked_by_name("night", true);
+        list.set_checked_by_name("night", false);
+        let mut snapshot = frename_core::FileSnapshot::parse("Night.clip.mp4");
+        snapshot.set_comment(
+            "AI: A walk.\nSuggested tags: night (90%)\nTag ideas: Night · kayak race".to_string(),
+        );
+        list.reinitialize_from_snapshot(snapshot);
+
+        let list = workspace.file_workspace().tag_list();
+        assert!(panel::pending_tag_suggestions(list).is_empty());
+        assert_eq!(panel::tag_ideas(list), ["kayak race"]);
+        for add in [
+            P::AddFirstSuggestedTag,
+            P::AddSuggestedTag("night".to_string()),
+        ] {
+            let _ = workspace.update(Message::FileNamePanel(add));
+            assert_eq!(
+                workspace.file_workspace().tag_list().file_snapshot().tags(),
+                ["Night"],
+                "no second one is added"
+            );
+        }
     }
 
     #[test]

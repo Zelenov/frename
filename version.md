@@ -1,3 +1,7 @@
+# 0.368
+## Fixed
+- A tag the AI suggests is no longer offered when the clip already has it in other capitals, for example `night` on `Night.A001.mp4`. Before, `F6` added it a second time. It is also no longer listed under Ideas when the folder has it.
+
 # 0.367
 ## Fixed
 - On Windows, after a crash in the middle of a rename, the comment, subtitles and saved frames again follow the clip at the next start when another program has frename's note of the rename open for a moment. Before, they could stay under the old name for good.
