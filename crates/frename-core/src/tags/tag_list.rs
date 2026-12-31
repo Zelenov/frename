@@ -697,9 +697,7 @@ impl<S: StoredTagStore + Clone> TagList<S> {
     /// Whether the folder has a tag named `name`, capitals ignored, also when the clip's own name
     /// holds it in another spelling.
     pub fn has_saved_tag_with_name(&self, name: &str) -> bool {
-        self.tags_by_id
-            .values()
-            .any(|t| t.is_stored() && super::same_tag_name(t.tag(), name))
+        self.saved_tag_named(name).is_some()
     }
 
     /// Create a new unsaved tag with the given name, insert it at the front of both display and
@@ -1136,6 +1134,20 @@ impl<S: StoredTagStore + Clone> TagList<S> {
             })
     }
 
+    /// The folder's own (saved) tag named `name`, chosen as [`Self::tag_id_by_name`] chooses, also
+    /// when the clip's name holds it in another spelling as an unsaved tag.
+    pub fn saved_tag_named(&self, name: &str) -> Option<&Tag> {
+        let saved = || {
+            self.display_tag_ids
+                .iter()
+                .filter_map(|(id, _, _)| self.tags_by_id.get(id))
+                .filter(|t| t.is_stored())
+        };
+        saved()
+            .find(|t| t.tag() == name)
+            .or_else(|| saved().find(|t| super::same_tag_name(t.tag(), name)))
+    }
+
     /// Cached result of whether the checked-tag order matches in both collections.
     /// Updated automatically on every mutation; use this in the view instead of recomputing.
     /// All tag names in raw display order (no section sorting, no filter). Test/diagnostic use.
@@ -1436,6 +1448,25 @@ mod tests {
         ] {
             assert_eq!(list.has_checked_tag_with_name(name), on_the_clip, "{name}");
             assert_eq!(list.has_saved_tag_with_name(name), in_the_folder, "{name}");
+        }
+    }
+
+    /// #845: the folder's own tag is found also while the clip's name holds it in other capitals,
+    /// and of two saved ones the one spelled as the name.
+    #[test]
+    fn a_saved_tag_is_found_past_the_clips_own_spelling() {
+        let store = FakeAppStorage::new()
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "лес", 1, false), 0)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "wide", 2, false), 1)
+            .add_stored_tag(StoredTag::with_all(Uuid::new_v4(), "Wide", 3, false), 2);
+        let list = TagList::new(store, FileSnapshot::parse("Лес.Zork.clip.mp4"));
+        for (name, found) in [
+            ("Лес", Some("лес")),
+            ("Wide", Some("Wide")),
+            ("WIDE", Some("wide")),
+            ("Zork", None),
+        ] {
+            assert_eq!(list.saved_tag_named(name).map(Tag::tag), found, "{name}");
         }
     }
 

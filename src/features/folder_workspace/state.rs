@@ -1121,20 +1121,10 @@ impl FolderWorkspace {
         }
         self.end_comment_session();
         let tag_list = self.file_workspace.tag_list();
-        let mut ids: Vec<frename_core::TagId> = Vec::new();
-        for id in names
+        let ids: Vec<frename_core::TagId> = names
             .iter()
-            .filter_map(|name| tag_list.tag_id_by_name(name))
-        {
-            let addable = tag_list.get_tag(id).is_some_and(|tag| {
-                tag.is_stored()
-                    && !tag_list.has_checked_tag_with_name(tag.tag())
-                    && frename_core::is_allowed_tag_name(tag.tag())
-            });
-            if addable && !ids.contains(&id) {
-                ids.push(id);
-            }
-        }
+            .filter_map(|name| file_name_panel::suggested_tag_to_add(tag_list, name))
+            .collect();
         for id in &ids {
             self.file_workspace.toggle_tag_by_id(*id);
         }
@@ -5393,6 +5383,76 @@ mod tests {
                 "no second one is added"
             );
         }
+    }
+
+    /// #845: a suggestion is about the folder's tag. The editor takes the clip's own "Night" off,
+    /// so the clip has the tag no more, and the folder's "night" is offered at once.
+    #[test]
+    fn an_ai_tag_taken_off_in_other_capitals_is_offered_again() {
+        use crate::features::file_name_panel::{self as panel, Message as P};
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let list = workspace.file_workspace.tag_list_mut();
+        list.set_checked_by_name("night", true);
+        list.set_checked_by_name("night", false);
+        let mut snapshot = frename_core::FileSnapshot::parse("Night.clip.mp4");
+        snapshot.set_comment("AI: A walk.\nSuggested tags: Night (90%)".to_string());
+        list.reinitialize_from_snapshot(snapshot);
+        let own = list.tag_id_by_name("Night").expect("the clip's own tag");
+
+        let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(own)));
+        let list = workspace.file_workspace().tag_list();
+        assert!(list.file_snapshot().tags().is_empty(), "taken off");
+        assert_eq!(panel::pending_tag_suggestions(list).len(), 1);
+
+        let _ = workspace.update(Message::FileNamePanel(P::AddFirstSuggestedTag));
+        assert_eq!(
+            workspace.file_workspace().tag_list().file_snapshot().tags(),
+            ["night"],
+            "the folder's own spelling is added"
+        );
+    }
+
+    /// #845: a folder can hold "Night" and "night" (made before #494). When the AI suggests both,
+    /// one is offered, the more likely, and adding all adds one.
+    #[test]
+    fn an_ai_tag_suggested_in_two_spellings_is_offered_and_added_once() {
+        use crate::features::file_name_panel::{self as panel, Message as P};
+        let test_dir = TestDirectory::new(1);
+        std::fs::write(
+            test_dir.path().join(".frename"),
+            "version = 3\n\ntags = [\n  \
+             { id = \"00000000-0000-0000-0000-0000000000a1\", name = \"night\", color = 1 },\n  \
+             { id = \"00000000-0000-0000-0000-0000000000a2\", name = \"Night\", color = 2 },\n  \
+             { id = \"00000000-0000-0000-0000-0000000000a3\", name = \"beach\", color = 3 },\n]\n",
+        )
+        .unwrap();
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        workspace.file_workspace.tag_list_mut().set_comment(
+            "AI: A walk.\nSuggested tags: Night (90%) · night (80%) · beach (50%)".to_string(),
+        );
+
+        let offered: Vec<_> = panel::pending_tag_suggestions(workspace.file_workspace().tag_list())
+            .into_iter()
+            .map(|tag| tag.name)
+            .collect();
+        assert_eq!(offered, ["Night", "beach"]);
+
+        let _ = workspace.update(Message::FileNamePanel(P::AddAllSuggestedTags));
+        let snapshot = workspace.file_workspace().tag_list().file_snapshot();
+        let mut tags = snapshot.tags().to_vec();
+        tags.sort();
+        assert_eq!(tags, ["Night", "beach"]);
     }
 
     #[test]
