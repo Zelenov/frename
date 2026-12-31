@@ -5356,6 +5356,38 @@ mod tests {
         );
     }
 
+    /// #839: a clip named with "Night" while the folder's tag is "night" has that tag: the AI's
+    /// suggestion of it is not offered, and a tag the folder has is no idea, whatever the capitals.
+    #[test]
+    fn an_ai_tag_the_clip_has_in_other_capitals_is_not_offered() {
+        use crate::features::file_name_panel::{self as panel, Message as P};
+        let test_dir = TestDirectory::new(1);
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let list = workspace.file_workspace.tag_list_mut();
+        list.set_checked_by_name("night", true);
+        list.set_checked_by_name("night", false);
+        let mut snapshot = frename_core::FileSnapshot::parse("Night.clip.mp4");
+        snapshot.set_comment(
+            "AI: A walk.\nSuggested tags: night (90%)\nTag ideas: Night · kayak race".to_string(),
+        );
+        list.reinitialize_from_snapshot(snapshot);
+
+        let list = workspace.file_workspace().tag_list();
+        assert!(panel::pending_tag_suggestions(list).is_empty());
+        assert_eq!(panel::tag_ideas(list), ["kayak race"]);
+        let _ = workspace.update(Message::FileNamePanel(P::AddFirstSuggestedTag));
+        assert_eq!(
+            workspace.file_workspace().tag_list().file_snapshot().tags(),
+            ["Night"],
+            "F6 adds no second one"
+        );
+    }
+
     #[test]
     fn the_ai_suggested_in_out_is_applied_as_one_undo_step() {
         let test_dir = TestDirectory::new(1);
