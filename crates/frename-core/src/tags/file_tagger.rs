@@ -161,7 +161,7 @@ impl FileTagger {
             // Only AI segments became markers: the comment keeps its block as it is.
             return Ok((MoveOutcome::Moved(path.to_path_buf()), merged_away));
         }
-        let was_commented = !snapshot.comment().trim().is_empty();
+        let was_commented = crate::ai::has_editor_comment(snapshot.comment());
         snapshot.set_comment(result.comment);
         Self::follow_commented_tag(&mut snapshot, was_commented);
         Ok((Self::saved_outcome(&snapshot, path), merged_away))
@@ -193,16 +193,17 @@ impl FileTagger {
             };
             return Ok((outcome, merged_away));
         }
-        let was_commented = !snapshot.comment().trim().is_empty();
+        let was_commented = crate::ai::has_editor_comment(snapshot.comment());
         snapshot.set_comment(comment);
         Self::follow_commented_tag(&mut snapshot, was_commented);
         Ok((Self::saved_outcome(&snapshot, path), merged_away))
     }
 
-    /// The commented tag follows a comment that appeared or went, as it does when the comment
-    /// is typed (see [`crate::active_commented_tag`]).
+    /// The commented tag follows a comment of the editor's that appeared or went, as it does when
+    /// the comment is typed: an AI description alone is none (see
+    /// [`crate::active_commented_tag`]).
     fn follow_commented_tag(snapshot: &mut FileSnapshot, was_commented: bool) {
-        let commented = !snapshot.comment().trim().is_empty();
+        let commented = crate::ai::has_editor_comment(snapshot.comment());
         let Some(tag) =
             crate::metadata::active_commented_tag().filter(|_| commented != was_commented)
         else {
@@ -804,6 +805,35 @@ mod tests {
         FileTagger::comment_to_markers(&path).expect("moved");
         assert_eq!(FileTagger::load_markers(&path).expect("markers").len(), 1);
         assert_eq!(comment(&path), "Intro\n9:00 — too late");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #843: on a clip with an AI description, only the editor's own text counts as a comment:
+    /// the first marker line tags the clip, and the last one that goes untags it.
+    #[test]
+    fn marker_lines_next_to_an_ai_block_tag_and_untag_the_clip() {
+        let dir = crate::test_support::fresh_dir("markers-ai-tag");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny.mov");
+        let clip = |name: &str, comment: &str| {
+            let file = dir.join(name);
+            std::fs::copy(&fixture, &file).expect("copy fixture");
+            let mut snapshot = FileSnapshot::parse(name);
+            snapshot.set_comment(comment.into());
+            FileTagger::save(&snapshot, &file)
+        };
+
+        let path = clip("clip.mov", "AI: A walk.");
+        FileTagger::save_markers(&path, &[Marker::new(50)], &HashSet::new()).expect("saved");
+        assert_eq!(
+            FileTagger::markers_to_comment(&path),
+            Ok(MoveOutcome::Moved(dir.join("Commented.clip.mov")))
+        );
+
+        let path = clip("Commented.shot.mov", "0:00.050 — Start\n\nAI: A walk.");
+        assert_eq!(
+            FileTagger::comment_to_markers(&path),
+            Ok(MoveOutcome::Moved(dir.join("shot.mov")))
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
