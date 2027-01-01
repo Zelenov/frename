@@ -39,7 +39,9 @@ that gap. Written by the agent; nothing here waited for an answer.
 - **An entry another program holds** at the start, so that it cannot be opened or moved, stays for
   the next one, and the message says so. When the same clip is edited or saved before that, the
   entry is moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be
-  moved, the clip's new edits are not journaled; each tick tries again.
+  moved, the clip's new edits are not journaled; each tick tries again. A save that cannot move it
+  puts an empty `.outdated` file beside it, and the next start sets the entry aside instead of
+  applying it over the newer save (#849).
 
 ## Decisions made without the owner
 

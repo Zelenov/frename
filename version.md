@@ -1,3 +1,7 @@
+# 0.373
+## Fixed
+- After a crash, older unsaved work is no longer put over a comment you saved later. This could happen when another program held the recovery file open the whole time. The older work is now moved to `recovery/kept`, and a message says so.
+
 # 0.372
 ## Fixed
 - After a crash, unsaved work in a recovery file that another program held open is no longer lost when you edit or save the same clip again. It is moved to `recovery/kept`, with a readable copy.

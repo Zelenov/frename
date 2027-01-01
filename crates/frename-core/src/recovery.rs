@@ -345,8 +345,16 @@ fn set_left_aside(dir: &Path, file: &Path) -> std::io::Result<()> {
             "the entry an earlier run left cannot be set aside",
         ));
     }
+    let _ = std::fs::remove_file(outdated_mark(file));
     left.swap_remove(index);
     Ok(())
+}
+
+/// The mark beside the entry at `file` that its clip was saved after it: the next start sets the
+/// entry aside. The clip itself may not show it, as a comment in its text file changes neither the
+/// size nor the time of the video (#849).
+fn outdated_mark(file: &Path) -> PathBuf {
+    file.with_extension("outdated")
 }
 
 /// The entry `bytes` hold; `None` when they are damaged or of another version.
@@ -397,6 +405,9 @@ fn remove_in(dir: &Path, clip: &Path) {
     let file = entry_file(dir, clip);
     if let Err(e) = set_left_aside(dir, &file) {
         log::warn!("recovery: {file:?} of an earlier run stays: {e}");
+        if let Err(e) = std::fs::write(outdated_mark(&file), b"") {
+            log::warn!("recovery: {file:?} could not be marked as outdated: {e}");
+        }
         return;
     }
     if let Err(e) = crate::remove_file(&file) {
@@ -492,6 +503,14 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
     {
         let _ = std::fs::remove_file(temporary);
     }
+    // A mark whose entry is gone would speak for a later entry of the clip.
+    for mark in all
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "outdated"))
+        .filter(|p| !all.contains(&p.with_extension("json")))
+    {
+        let _ = std::fs::remove_file(mark);
+    }
     let mut files: Vec<PathBuf> = all
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
@@ -515,6 +534,21 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
             });
             continue;
         };
+        // The clip was saved after this entry was made, while another program held the entry.
+        let mark = outdated_mark(&file);
+        if mark.exists() {
+            let kept = set_aside(dir, &file, Some(&entry));
+            if kept != file {
+                let _ = std::fs::remove_file(&mark);
+            }
+            reports.push(Restored::Kept {
+                clip: entry.path.clone(),
+                kept,
+                why: KeptWhy::ClipChanged,
+                summary: entry.summary(),
+            });
+            continue;
+        }
         // The entry was made on the old name. Its own size and time stay: when the save that
         // renamed the clip had written newer edits into it, the clip changed since the entry
         // and the entry is kept aside, as after a crash without a rename. So is an entry that
@@ -1269,6 +1303,76 @@ mod tests {
         std::fs::remove_file(journal.join("kept")).expect("unblock");
         write_in(&journal, &newer).expect("write");
         assert!(kept_text(&journal).contains("A note"));
+    }
+
+    /// #849: a save while the entry of an earlier run cannot be moved. The video shows no change
+    /// (the comment is in its text file), but the next start must not apply the older work.
+    #[test]
+    fn an_entry_older_than_a_save_is_not_applied_at_the_next_start() {
+        let dir = temp_dir("left-outdated");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+        let file = entry_file(&journal, &path);
+        // A file where the folder should be: nothing can be moved there.
+        std::fs::write(journal.join("kept"), b"").expect("block");
+        remove_in(&journal, &path);
+
+        // Still blocked at the next start: told, and not applied at the one after it either.
+        for _ in 0..2 {
+            match restore_all_in(&journal).as_slice() {
+                [Restored::Kept { kept, why, .. }] => {
+                    assert_eq!((kept, *why), (&file, KeptWhy::ClipChanged));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        std::fs::remove_file(journal.join("kept")).expect("unblock");
+        assert!(matches!(
+            restore_all_in(&journal).as_slice(),
+            [Restored::Kept {
+                why: KeptWhy::ClipChanged,
+                ..
+            }]
+        ));
+
+        assert!(path.exists(), "the older tags are not applied");
+        assert!(kept_text(&journal).contains("A note"));
+        assert!(!outdated_mark(&file).exists());
+        assert!(restore_all_in(&journal).is_empty(), "told again");
+    }
+
+    /// #849: a mark whose entry is gone does not speak for a later entry of the clip.
+    #[test]
+    fn an_outdated_mark_without_its_entry_is_removed() {
+        let dir = temp_dir("left-mark-alone");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        std::fs::create_dir_all(&journal).expect("journal");
+        let mark = outdated_mark(&entry_file(&journal, &path));
+        std::fs::write(&mark, b"").expect("mark");
+
+        assert!(restore_all_in(&journal).is_empty());
+
+        assert!(!mark.exists());
+    }
+
+    /// #849: the mark goes with the entry, so later work on the clip is applied as ever.
+    #[test]
+    fn the_outdated_mark_goes_when_the_entry_is_set_aside() {
+        let dir = temp_dir("left-mark-goes");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+        std::fs::write(journal.join("kept"), b"").expect("block");
+        remove_in(&journal, &path);
+        std::fs::remove_file(journal.join("kept")).expect("unblock");
+
+        write_in(&journal, &newer_entry(&path)).expect("write");
+
+        assert!(kept_text(&journal).contains("A note"));
+        assert!(matches!(
+            restore_all_in(&journal).as_slice(),
+            [Restored::Applied { .. }]
+        ));
     }
 
     /// #847: an unread entry that is gone by now does not stop the journal of the clip.
