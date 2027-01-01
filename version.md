@@ -1,6 +1,6 @@
 # 0.372
 ## Fixed
-- After a crash, a recovery file that another program holds open is kept, as the message says. Before, the next edit or save of the same clip replaced or deleted it. It is now moved to `recovery/kept` first, with a readable copy of your work.
+- After a crash, unsaved work in a recovery file that another program held open is no longer lost when you edit or save the same clip again. It is moved to `recovery/kept`, with a readable copy.
 
 # 0.371
 ## Fixed

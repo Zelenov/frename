@@ -322,28 +322,30 @@ fn entry_file(dir: &Path, clip: &Path) -> PathBuf {
     dir.join(format!("{hash:016x}-{name}.json"))
 }
 
-/// The entries [`restore_all`] could not read: work of an earlier run that is told as kept, so
-/// the journal of this run never replaces or deletes them.
-static UNREAD_ENTRIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// The entries [`restore_all`] left in the journal because another program held them: work of an
+/// earlier run that the start-up message says is kept, so this run never replaces or deletes them.
+static LEFT_ENTRIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
-/// Move the entry at `file` out of the way when it is one of [`UNREAD_ENTRIES`], before this run
+/// Move the entry at `file` out of the way when it is one of [`LEFT_ENTRIES`], before this run
 /// writes or deletes the entry of the same clip. An error means that it is still held and stays.
-fn set_unread_aside(dir: &Path, file: &Path) -> std::io::Result<()> {
+fn set_left_aside(dir: &Path, file: &Path) -> std::io::Result<()> {
     // Held until the end: a journal write and a save can come here for one clip at a time.
-    let mut unread = UNREAD_ENTRIES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let Some(index) = unread.iter().position(|left| left == file) else {
+    let mut left = LEFT_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(index) = left.iter().position(|entry| entry == file) else {
         return Ok(());
     };
-    // One that may be moved but not read is kept too, only without its readable copy.
-    let entry = crate::read(file).ok().and_then(|b| parse_entry(&b));
-    if set_aside(dir, file, entry.as_ref()) == file && file.exists() {
+    let kept = set_aside(dir, file, None);
+    if kept != file {
+        // One that cannot be read even now is kept without its readable copy.
+        if let Some(entry) = crate::read(&kept).ok().and_then(|b| parse_entry(&b)) {
+            write_readable(&kept, &entry);
+        }
+    } else if file.exists() {
         return Err(std::io::Error::other(
             "the entry an earlier run left cannot be set aside",
         ));
     }
-    unread.swap_remove(index);
+    left.swap_remove(index);
     Ok(())
 }
 
@@ -361,7 +363,7 @@ pub fn write(entry: &Entry) -> std::io::Result<()> {
 
 fn write_in(dir: &Path, entry: &Entry) -> std::io::Result<()> {
     let file = entry_file(dir, &entry.path);
-    set_unread_aside(dir, &file)?;
+    set_left_aside(dir, &file)?;
     write_json(dir, &file, entry, true)
 }
 
@@ -393,7 +395,7 @@ pub fn remove(clip: &Path) {
 
 fn remove_in(dir: &Path, clip: &Path) {
     let file = entry_file(dir, clip);
-    if let Err(e) = set_unread_aside(dir, &file) {
+    if let Err(e) = set_left_aside(dir, &file) {
         log::warn!("recovery: {file:?} of an earlier run stays: {e}");
         return;
     }
@@ -464,7 +466,8 @@ pub enum Restored {
         summary: Summary,
     },
     /// A file in the journal could not be read. A damaged one is set aside at `kept`; one that
-    /// could not be opened stays where it is for the next start.
+    /// could not be opened stays where it is for the next start, or until its clip is edited or
+    /// saved, which moves it to `recovery/kept/` (#847).
     Ignored { kept: PathBuf },
 }
 
@@ -499,12 +502,9 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
         let bytes = match crate::read(&file) {
             Ok(bytes) => bytes,
             Err(e) => {
-                // Held or refused, not damaged: it stays, and the next start tries it again.
+                // Held or refused, not damaged: it stays, and the next start tries it again,
+                // unless its clip is edited or saved before (`set_left_aside`).
                 log::warn!("recovery: could not read {file:?}: {e}");
-                UNREAD_ENTRIES
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(file.clone());
                 reports.push(Restored::Ignored { kept: file });
                 continue;
             }
@@ -534,6 +534,16 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
         }
         reports.push(restore_one(dir, &file, &entry));
     }
+    let still_here = reports.iter().filter_map(|report| match report {
+        Restored::Kept { kept, .. } | Restored::Ignored { kept } => {
+            (kept.parent() == Some(dir)).then(|| kept.clone())
+        }
+        Restored::Applied { .. } => None,
+    });
+    LEFT_ENTRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(still_here);
     reports
 }
 
@@ -756,6 +766,11 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
     Some(new_path)
 }
 
+/// Write the readable copy of `entry` beside its file `kept`.
+fn write_readable(kept: &Path, entry: &Entry) {
+    let _ = std::fs::write(kept.with_extension("txt"), entry.readable());
+}
+
 /// Move a journal file out of the way into `recovery/kept/` (never deleting or overwriting
 /// another), with a readable copy beside it when it is an entry.
 fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
@@ -777,7 +792,7 @@ fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
     match crate::rename(file, &target) {
         Ok(()) => {
             if let Some(entry) = entry {
-                let _ = std::fs::write(target.with_extension("txt"), entry.readable());
+                write_readable(&target, entry);
             }
             target
         }
@@ -1163,6 +1178,13 @@ mod tests {
         journal
     }
 
+    /// Edits of this run on the same clip.
+    fn newer_entry(path: &Path) -> Entry {
+        let mut snapshot = FileSnapshot::parse("clip.mp4");
+        snapshot.set_comment("Newer".to_string());
+        Entry::new(path, &snapshot).expect("entry")
+    }
+
     /// The readable copy of the one entry in `recovery/kept`.
     fn kept_text(journal: &Path) -> String {
         let texts: Vec<PathBuf> = std::fs::read_dir(journal.join("kept"))
@@ -1180,9 +1202,7 @@ mod tests {
         let dir = temp_dir("unread-write");
         let path = clip(&dir);
         let journal = journal_with_an_unread_entry(&dir, &path);
-        let mut snapshot = FileSnapshot::parse("clip.mp4");
-        snapshot.set_comment("Newer".to_string());
-        let newer = Entry::new(&path, &snapshot).expect("entry");
+        let newer = newer_entry(&path);
 
         write_in(&journal, &newer).expect("write");
         // The second write replaces this run's own entry, as ever.
@@ -1206,6 +1226,29 @@ mod tests {
         assert!(!entry_file(&journal, &path).exists());
     }
 
+    /// #847: an entry that was read, but could not be moved to `recovery/kept` at the start, is
+    /// told as kept too.
+    #[test]
+    fn an_entry_that_could_not_be_moved_at_the_start_is_set_aside_later() {
+        let dir = temp_dir("left-unmoved");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&path)).expect("write");
+        std::fs::write(&path, b"another video").expect("change");
+        // A file where the folder should be: nothing can be moved there.
+        std::fs::write(journal.join("kept"), b"").expect("block");
+        let file = entry_file(&journal, &path);
+        match restore_all_in(&journal).as_slice() {
+            [Restored::Kept { kept, .. }] => assert_eq!(*kept, file),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_file(journal.join("kept")).expect("unblock");
+
+        write_in(&journal, &newer_entry(&path)).expect("write");
+
+        assert!(kept_text(&journal).contains("A note"));
+    }
+
     /// #847: while the entry cannot be moved, nothing takes its place.
     #[test]
     fn an_unread_entry_that_cannot_be_set_aside_is_not_replaced_or_deleted() {
@@ -1216,9 +1259,7 @@ mod tests {
         let before = std::fs::read(&file).expect("read");
         // A file where the folder should be: nothing can be moved there.
         std::fs::write(journal.join("kept"), b"").expect("block");
-        let mut snapshot = FileSnapshot::parse("clip.mp4");
-        snapshot.set_comment("Newer".to_string());
-        let newer = Entry::new(&path, &snapshot).expect("entry");
+        let newer = newer_entry(&path);
 
         assert!(write_in(&journal, &newer).is_err());
         remove_in(&journal, &path);

@@ -225,7 +225,9 @@ Your unsaved work on the open clip (tags, comment, in/out points, markers) is al
 recovery file, a second after each change. If frename or the computer stops without closing it,
 the next start applies that work, opens that clip and says so. If the clip changed meanwhile, it
 is left alone: the message names the folder (`recovery/kept`, next to the settings) with a
-readable copy of your work to retype from. Undo history is not restored.
+readable copy of your work to retype from. If another program holds the recovery file, frename says
+so and tries again at the next start; if you change that clip before then, the earlier work moves
+to `recovery/kept` too. Undo history is not restored.
 
 ## Undo
 
