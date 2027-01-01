@@ -36,6 +36,9 @@ that gap. Written by the agent; nothing here waited for an answer.
 - **Never overwrites:** if the clip is gone, was changed after the edits (by Premiere, by a
   rotation), or the save is refused, the entry is moved to `recovery/kept/` and the message says
   where it is. Nothing is applied silently.
+- **An entry that cannot be opened** at the start (another program holds it) stays for the next one,
+  and the message says so. When the same clip is edited or saved before that, the entry is moved to
+  `recovery/kept/` first, never replaced or deleted (#847).
 
 ## Decisions made without the owner
 

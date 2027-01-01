@@ -1,3 +1,7 @@
+# 0.372
+## Fixed
+- After a crash, a recovery file that another program holds open is kept, as the message says. Before, the next edit or save of the same clip replaced or deleted it. It is now moved to `recovery/kept` first, with a readable copy of your work.
+
 # 0.371
 ## Fixed
 - A tag the AI suggests is offered again as soon as you take it off the clip, also when the clip had it in other capitals than the folder. Before, it came back only when the clip was opened again.
