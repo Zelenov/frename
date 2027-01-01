@@ -2279,6 +2279,9 @@ impl FolderWorkspace {
     fn batch_item_done(&mut self, id: FileId, result: Box<ItemResult>) -> Task<Message> {
         if let Some(dir) = self.directory.as_mut() {
             if let Some((path, snapshot)) = result.update.as_ref() {
+                if let Some(file) = dir.file_by_id(id) {
+                    frename_core::recovery::clip_written(file.file_path());
+                }
                 dir.rename_file(id, path, snapshot);
             }
             // Its subtitles marker, the "with subtitles" filter and its count, after a job
@@ -2771,6 +2774,9 @@ impl FolderWorkspace {
             )
         {
             self.journal_saved(id, &path_before, &new_path, &saved_state);
+        } else {
+            // Part of it can be on disk: newer than what an earlier run left (#849).
+            frename_core::recovery::clip_written(&path_before);
         }
         // A file menu action waiting for this save runs now, on the name the file has on disk.
         let file_action = self.file_action_after_save(id, refused || report.gone);
@@ -11436,13 +11442,13 @@ mod tests {
         let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(id)));
     }
 
-    /// #849: the start could not read a clip's entry. Opening the clip and leaving it changes
-    /// nothing, so the next start still brings the work back.
-    #[test]
-    fn looking_at_a_clip_keeps_its_unread_recovery_entry() {
-        use frename_core::recovery::{restore_all, InstanceLock, Restored};
-        let test_dir = TestDirectory::new(2);
-        let mut workspace = journal_workspace(&test_dir);
+    /// A folder opened again after a crash: the recovery entry of its open clip, with the tag
+    /// "pick", could not be read at the start, and can be read by now.
+    fn workspace_with_an_unread_entry(
+        test_dir: &TestDirectory,
+        lock: &frename_core::recovery::InstanceLock,
+    ) -> FolderWorkspace {
+        let mut workspace = journal_workspace(test_dir);
         pick_tag(&mut workspace);
         tick(&mut workspace);
         drop(workspace); // the process dies before the clip is left
@@ -11456,10 +11462,12 @@ mod tests {
         let held = recovery.join("held");
         std::fs::rename(&entry, &held).expect("move");
         std::fs::create_dir(&entry).expect("a folder");
-        let lock = InstanceLock::acquire().expect("the only instance");
-        let restored = restore_all(&lock);
+        let restored = frename_core::recovery::restore_all(lock);
         assert!(
-            matches!(restored.as_slice(), [Restored::Ignored { .. }]),
+            matches!(
+                restored.as_slice(),
+                [frename_core::recovery::Restored::Ignored { .. }]
+            ),
             "{restored:?}"
         );
         std::fs::remove_dir(&entry).expect("remove");
@@ -11471,15 +11479,53 @@ mod tests {
             target_file: Some(test_dir.target_file()),
         });
         flush_file_opened(&mut workspace);
+        workspace
+    }
+
+    /// #849: opening a clip and leaving it changes nothing, so the next start still brings the
+    /// work back.
+    #[test]
+    fn looking_at_a_clip_keeps_its_unread_recovery_entry() {
+        let test_dir = TestDirectory::new(2);
+        frename_core::recovery::use_dir_on_this_thread(test_dir.file_path("recovery"));
+        let lock = frename_core::recovery::InstanceLock::acquire().expect("the only instance");
+        let mut workspace = workspace_with_an_unread_entry(&test_dir, &lock);
+
         let (id, snapshot) = workspace.file_workspace().get_snapshot().expect("open");
         let _ = workspace.update(Message::FileUpdated { id, snapshot });
         drop(workspace);
 
-        let restored = restore_all(&lock);
+        let restored = frename_core::recovery::restore_all(&lock);
         assert!(
-            matches!(restored.as_slice(), [Restored::Applied { .. }]),
+            matches!(
+                restored.as_slice(),
+                [frename_core::recovery::Restored::Applied { .. }]
+            ),
             "{restored:?}"
         );
+    }
+
+    /// #849: what a batch action wrote into a clip is newer than its unread recovery entry.
+    #[test]
+    fn a_batch_action_sets_an_unread_recovery_entry_aside() {
+        let test_dir = TestDirectory::new(2);
+        frename_core::recovery::use_dir_on_this_thread(test_dir.file_path("recovery"));
+        let lock = frename_core::recovery::InstanceLock::acquire().expect("the only instance");
+        let mut workspace = workspace_with_an_unread_entry(&test_dir, &lock);
+
+        // As an action does: it writes the clip, and hands over what the clip holds now.
+        let (id, mut snapshot) = workspace.file_workspace().get_snapshot().expect("open");
+        let path = workspace.open_clip_path().expect("open");
+        snapshot.set_comment("Described".to_string());
+        frename_core::FileTagger::save(&snapshot, &path);
+        let result = ItemResult::new(ItemStatus::Done, Some((path, snapshot)));
+        let _ = workspace.update(Message::BatchItemDone {
+            id,
+            result: Box::new(result),
+        });
+
+        assert_eq!(journal_files(&test_dir), 0);
+        assert!(test_dir.file_path("recovery/kept").is_dir());
     }
 
     #[test]

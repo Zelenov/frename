@@ -40,11 +40,14 @@ that gap. Written by the agent; nothing here waited for an answer.
   the next one, and the message says so. When the same clip is edited before that, the entry is
   moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be moved, the
   clip's new edits are not journaled; each tick tries again.
-- **Changed or only looked at:** leaving a clip saves it in both cases, and a save into the video
-  puts the file's time back, so the file does not show it. What the clip holds is read when it is
-  opened and again after its save (only for a clip with such an entry). The same: the entry stays.
-  Changed: it goes to `recovery/kept/`; while it cannot be moved, an empty `.outdated` file beside it
-  tells the next start not to apply it over the newer save (#849).
+- **Saved after the entry was made** (#849): a save into the video puts the file's time back, so the
+  file does not show it. Every save of a clip therefore tells the journal
+  (`recovery::clip_written`): leaving the clip, also when only a part of it was written, and a batch
+  action that wrote it. For a clip with an entry left from the start, what the clip holds is read when
+  it is first opened and again after the save. The same (it was only looked at): the entry stays.
+  Changed, or never opened: it goes to `recovery/kept/`.
+- **The `.outdated` mark:** an entry that cannot be moved or deleted after such a save gets an empty
+  `.outdated` file beside it, and the next start sets it aside instead of applying it.
 
 ## Decisions made without the owner
 
