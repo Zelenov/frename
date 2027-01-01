@@ -1,3 +1,7 @@
+# 0.372
+## Fixed
+- After a crash, unsaved work in a recovery file that another program held open is no longer lost when you edit or save the same clip again. It is moved to `recovery/kept`, with a readable copy.
+
 # 0.371
 ## Fixed
 - A tag the AI suggests is offered again as soon as you take it off the clip, also when the clip had it in other capitals than the folder. Before, it came back only when the clip was opened again.

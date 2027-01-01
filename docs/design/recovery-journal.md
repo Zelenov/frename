@@ -12,7 +12,7 @@ that gap. Written by the agent; nothing here waited for an answer.
   points, markers, plus the clip's path, size and modification time. Rotation is not in it: a
   turn is written into the file at once.
 - **Atomic writes:** temporary file, `sync_all`, rename over the entry. A power cut leaves the old
-  entry or the new one whole. A truncated, foreign-version or unreadable file is moved to
+  entry or the new one whole. A truncated, foreign-version or damaged file is moved to
   `recovery/kept/` at the next start (never deleted, never a crash).
 - **When it is written:** a one-second tick (`JournalTick`, a subscription that exists only
   while a clip is open) compares the open clip with its state when it was opened or last saved
@@ -36,6 +36,10 @@ that gap. Written by the agent; nothing here waited for an answer.
 - **Never overwrites:** if the clip is gone, was changed after the edits (by Premiere, by a
   rotation), or the save is refused, the entry is moved to `recovery/kept/` and the message says
   where it is. Nothing is applied silently.
+- **An entry another program holds** at the start, so that it cannot be opened or moved, stays for
+  the next one, and the message says so. When the same clip is edited or saved before that, the
+  entry is moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be
+  moved, the clip's new edits are not journaled; each tick tries again.
 
 ## Decisions made without the owner
 

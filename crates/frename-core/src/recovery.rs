@@ -18,6 +18,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -321,13 +322,49 @@ fn entry_file(dir: &Path, clip: &Path) -> PathBuf {
     dir.join(format!("{hash:016x}-{name}.json"))
 }
 
+/// The entries [`restore_all`] left in the journal because another program held them: work of an
+/// earlier run that the start-up message says is kept, so this run never replaces or deletes them.
+static LEFT_ENTRIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Move the entry at `file` out of the way when it is one of [`LEFT_ENTRIES`], before this run
+/// writes or deletes the entry of the same clip. An error means that it is still held and stays.
+fn set_left_aside(dir: &Path, file: &Path) -> std::io::Result<()> {
+    // Held until the end: a journal write and a save can come here for one clip at a time.
+    let mut left = LEFT_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(index) = left.iter().position(|entry| entry == file) else {
+        return Ok(());
+    };
+    let kept = set_aside(dir, file, None);
+    if kept != file {
+        // One that cannot be read even now is kept without its readable copy.
+        if let Some(entry) = crate::read(&kept).ok().and_then(|b| parse_entry(&b)) {
+            write_readable(&kept, &entry);
+        }
+    } else if file.exists() {
+        return Err(std::io::Error::other(
+            "the entry an earlier run left cannot be set aside",
+        ));
+    }
+    left.swap_remove(index);
+    Ok(())
+}
+
+/// The entry `bytes` hold; `None` when they are damaged or of another version.
+fn parse_entry(bytes: &[u8]) -> Option<Entry> {
+    serde_json::from_slice::<Entry>(bytes)
+        .ok()
+        .filter(|entry| entry.version == VERSION)
+}
+
 /// Write `entry` into the journal, replacing the clip's earlier one, atomically.
 pub fn write(entry: &Entry) -> std::io::Result<()> {
     write_in(&journal_dir(), entry)
 }
 
 fn write_in(dir: &Path, entry: &Entry) -> std::io::Result<()> {
-    write_json(dir, &entry_file(dir, &entry.path), entry, true)
+    let file = entry_file(dir, &entry.path);
+    set_left_aside(dir, &file)?;
+    write_json(dir, &file, entry, true)
 }
 
 /// Write `value` as JSON to `target` in `dir` through a temporary file renamed over it, so a
@@ -358,6 +395,10 @@ pub fn remove(clip: &Path) {
 
 fn remove_in(dir: &Path, clip: &Path) {
     let file = entry_file(dir, clip);
+    if let Err(e) = set_left_aside(dir, &file) {
+        log::warn!("recovery: {file:?} of an earlier run stays: {e}");
+        return;
+    }
     if let Err(e) = crate::remove_file(&file) {
         if e.kind() != std::io::ErrorKind::NotFound {
             log::warn!("recovery: could not remove {file:?}: {e}");
@@ -425,7 +466,8 @@ pub enum Restored {
         summary: Summary,
     },
     /// A file in the journal could not be read. A damaged one is set aside at `kept`; one that
-    /// could not be opened stays where it is for the next start.
+    /// could not be opened stays where it is for the next start, or until its clip is edited or
+    /// saved, which moves it to `recovery/kept/` (#847).
     Ignored { kept: PathBuf },
 }
 
@@ -460,16 +502,14 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
         let bytes = match crate::read(&file) {
             Ok(bytes) => bytes,
             Err(e) => {
-                // Held or refused, not damaged: it stays, and the next start tries it again.
+                // Held or refused, not damaged: it stays, and the next start tries it again,
+                // unless its clip is edited or saved before (`set_left_aside`).
                 log::warn!("recovery: could not read {file:?}: {e}");
                 reports.push(Restored::Ignored { kept: file });
                 continue;
             }
         };
-        let entry = serde_json::from_slice::<Entry>(&bytes)
-            .ok()
-            .filter(|entry| entry.version == VERSION);
-        let Some(mut entry) = entry else {
+        let Some(mut entry) = parse_entry(&bytes) else {
             reports.push(Restored::Ignored {
                 kept: set_aside(dir, &file, None),
             });
@@ -494,6 +534,16 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
         }
         reports.push(restore_one(dir, &file, &entry));
     }
+    let still_here = reports.iter().filter_map(|report| match report {
+        Restored::Kept { kept, .. } | Restored::Ignored { kept } => {
+            (kept.parent() == Some(dir)).then(|| kept.clone())
+        }
+        Restored::Applied { .. } => None,
+    });
+    LEFT_ENTRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extend(still_here);
     reports
 }
 
@@ -716,6 +766,11 @@ fn apply(entry: &Entry) -> Option<PathBuf> {
     Some(new_path)
 }
 
+/// Write the readable copy of `entry` beside its file `kept`.
+fn write_readable(kept: &Path, entry: &Entry) {
+    let _ = std::fs::write(kept.with_extension("txt"), entry.readable());
+}
+
 /// Move a journal file out of the way into `recovery/kept/` (never deleting or overwriting
 /// another), with a readable copy beside it when it is an entry.
 fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
@@ -737,7 +792,7 @@ fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
     match crate::rename(file, &target) {
         Ok(()) => {
             if let Some(entry) = entry {
-                let _ = std::fs::write(target.with_extension("txt"), entry.readable());
+                write_readable(&target, entry);
             }
             target
         }
@@ -1105,6 +1160,128 @@ mod tests {
             }]
         );
         assert!(entry.exists());
+    }
+
+    /// A journal whose entry for the clip could not be read at the start (a folder stands in its
+    /// place) and can be read now.
+    fn journal_with_an_unread_entry(dir: &Path, path: &Path) -> PathBuf {
+        let journal = dir.join("recovery");
+        let file = entry_file(&journal, path);
+        std::fs::create_dir_all(&file).expect("a folder");
+        assert!(matches!(
+            restore_all_in(&journal).as_slice(),
+            [Restored::Ignored { .. }]
+        ));
+        std::fs::remove_dir(&file).expect("remove");
+        let json = serde_json::to_vec(&entry_for(path)).expect("json");
+        std::fs::write(&file, json).expect("the earlier entry");
+        journal
+    }
+
+    /// Edits of this run on the same clip.
+    fn newer_entry(path: &Path) -> Entry {
+        let mut snapshot = FileSnapshot::parse("clip.mp4");
+        snapshot.set_comment("Newer".to_string());
+        Entry::new(path, &snapshot).expect("entry")
+    }
+
+    /// The readable copy of the one entry in `recovery/kept`.
+    fn kept_text(journal: &Path) -> String {
+        let texts: Vec<PathBuf> = std::fs::read_dir(journal.join("kept"))
+            .expect("kept")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "txt"))
+            .collect();
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        std::fs::read_to_string(&texts[0]).expect("text")
+    }
+
+    /// #847: the start said that this work is kept, so new edits of the clip do not replace it.
+    #[test]
+    fn an_unread_entry_is_set_aside_when_the_clip_is_edited_again() {
+        let dir = temp_dir("unread-write");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+        let newer = newer_entry(&path);
+
+        write_in(&journal, &newer).expect("write");
+        // The second write replaces this run's own entry, as ever.
+        write_in(&journal, &newer).expect("write again");
+
+        assert!(kept_text(&journal).contains("A note"));
+        let written = std::fs::read(entry_file(&journal, &path)).expect("read");
+        assert_eq!(parse_entry(&written), Some(newer));
+    }
+
+    /// #847: a save of the clip deletes its entry, but not the work of an earlier run.
+    #[test]
+    fn an_unread_entry_is_set_aside_when_the_clip_is_saved() {
+        let dir = temp_dir("unread-remove");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+
+        remove_in(&journal, &path);
+
+        assert!(kept_text(&journal).contains("A note"));
+        assert!(!entry_file(&journal, &path).exists());
+    }
+
+    /// #847: an entry that was read, but could not be moved to `recovery/kept` at the start, is
+    /// told as kept too.
+    #[test]
+    fn an_entry_that_could_not_be_moved_at_the_start_is_set_aside_later() {
+        let dir = temp_dir("left-unmoved");
+        let path = clip(&dir);
+        let journal = dir.join("recovery");
+        write_in(&journal, &entry_for(&path)).expect("write");
+        std::fs::write(&path, b"another video").expect("change");
+        // A file where the folder should be: nothing can be moved there.
+        std::fs::write(journal.join("kept"), b"").expect("block");
+        let file = entry_file(&journal, &path);
+        match restore_all_in(&journal).as_slice() {
+            [Restored::Kept { kept, .. }] => assert_eq!(*kept, file),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_file(journal.join("kept")).expect("unblock");
+
+        write_in(&journal, &newer_entry(&path)).expect("write");
+
+        assert!(kept_text(&journal).contains("A note"));
+    }
+
+    /// #847: while the entry cannot be moved, nothing takes its place.
+    #[test]
+    fn an_unread_entry_that_cannot_be_set_aside_is_not_replaced_or_deleted() {
+        let dir = temp_dir("unread-held");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+        let file = entry_file(&journal, &path);
+        let before = std::fs::read(&file).expect("read");
+        // A file where the folder should be: nothing can be moved there.
+        std::fs::write(journal.join("kept"), b"").expect("block");
+        let newer = newer_entry(&path);
+
+        assert!(write_in(&journal, &newer).is_err());
+        remove_in(&journal, &path);
+        assert_eq!(std::fs::read(&file).expect("read"), before);
+
+        // Once it can be moved, the next write goes through.
+        std::fs::remove_file(journal.join("kept")).expect("unblock");
+        write_in(&journal, &newer).expect("write");
+        assert!(kept_text(&journal).contains("A note"));
+    }
+
+    /// #847: an unread entry that is gone by now does not stop the journal of the clip.
+    #[test]
+    fn an_unread_entry_that_is_gone_is_not_waited_for() {
+        let dir = temp_dir("unread-gone");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+        std::fs::remove_file(entry_file(&journal, &path)).expect("remove");
+
+        write_in(&journal, &entry_for(&path)).expect("write");
+
+        assert!(entry_file(&journal, &path).is_file());
     }
 
     #[test]
