@@ -1,7 +1,7 @@
 # 0.373
 ## Fixed
 - After a crash, older unsaved work is no longer put over newer work you saved on the same clip. This could happen when another program held the recovery file open the whole time. The older work is kept in `recovery/kept`, and a message says so.
-- When frename could not read a recovery file after a crash, you can now open that clip and leave it unchanged, and the next start still brings the work back.
+- When frename could not read a recovery file after a crash, opening that clip and leaving it unchanged no longer stops the next start from bringing the work back.
 
 # 0.372
 ## Fixed

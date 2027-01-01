@@ -65,6 +65,7 @@ fn work_left_by_a_crash_follows_what_the_video_holds() {
     recovery::clip_opened(&clip);
     save_comment(&clip, "Newer comment");
     assert_eq!(size_and_time(&clip), before, "the file does not show it");
+    recovery::clip_written(&clip, &clip);
     recovery::remove(&clip);
     assert!(!entry.exists());
     assert!(recovery::restore_all(&lock).is_empty());
@@ -74,6 +75,7 @@ fn work_left_by_a_crash_follows_what_the_video_holds() {
     let (clip, _) = clip_with_a_left_entry("looked-at", &lock, &dir);
     recovery::clip_opened(&clip);
     save_comment(&clip, "First comment");
+    recovery::clip_written(&clip, &clip);
     recovery::remove(&clip);
     assert!(matches!(
         recovery::restore_all(&lock).as_slice(),

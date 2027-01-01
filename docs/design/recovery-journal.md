@@ -43,9 +43,9 @@ that gap. Written by the agent; nothing here waited for an answer.
 - **Saved after the entry was made** (#849): a save into the video puts the file's time back, so the
   file does not show it. Every save of a clip therefore tells the journal
   (`recovery::clip_written`): leaving the clip, also when only a part of it was written, and a batch
-  action that wrote it. For a clip with an entry left from the start, what the clip holds is read when
-  it is first opened and again after the save. The same (it was only looked at): the entry stays.
-  Changed, or never opened: it goes to `recovery/kept/`.
+  action. For a clip with an entry left from the start, what the clip holds is read when it is first
+  opened or reached by a batch action, and again after the save. The same name and content (it was
+  only looked at): the entry stays. Changed, or not readable: it goes to `recovery/kept/`.
 - **The `.outdated` mark:** an entry that cannot be moved or deleted after such a save gets an empty
   `.outdated` file beside it, and the next start sets it aside instead of applying it.
 

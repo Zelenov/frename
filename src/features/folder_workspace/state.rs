@@ -2259,6 +2259,8 @@ impl FolderWorkspace {
                 .finish(id, &ItemResult::new(ItemStatus::Failed, None));
             return Task::batch([saved, self.next_batch_item()]);
         };
+        // Compared after the action: one that changed nothing leaves the clip's recovery entry.
+        frename_core::recovery::clip_opened(&path);
         let run = Task::future(async move {
             let result =
                 tokio::task::spawn_blocking(move || operation.run(&path, &cancel, &progress))
@@ -2278,10 +2280,12 @@ impl FolderWorkspace {
     /// Take a finished file into the list (it may have been renamed), then start the next.
     fn batch_item_done(&mut self, id: FileId, result: Box<ItemResult>) -> Task<Message> {
         if let Some(dir) = self.directory.as_mut() {
+            if let Some(file) = dir.file_by_id(id) {
+                let before = file.file_path();
+                let after = result.update.as_ref().map_or(before, |(path, _)| path);
+                frename_core::recovery::clip_written(before, after);
+            }
             if let Some((path, snapshot)) = result.update.as_ref() {
-                if let Some(file) = dir.file_by_id(id) {
-                    frename_core::recovery::clip_written(file.file_path());
-                }
                 dir.rename_file(id, path, snapshot);
             }
             // Its subtitles marker, the "with subtitles" filter and its count, after a job
@@ -2761,6 +2765,8 @@ impl FolderWorkspace {
         // A drag out of the window waiting for this save learns whether it worked; markers the
         // file kept unsaved just above count as a failed save.
         self.drag_out_saved(id, &snapshot, &snapshot_after_save);
+        // Also when only a part was written: newer than what an earlier run left (#849).
+        frename_core::recovery::clip_written(&path_before, &new_path);
         // Applied and read back from the file: the journal's copy of these edits is no longer
         // needed. A refused save, markers that did not get written, or a comment or in/out
         // point that is not on disk keep it.
@@ -2774,9 +2780,6 @@ impl FolderWorkspace {
             )
         {
             self.journal_saved(id, &path_before, &new_path, &saved_state);
-        } else {
-            // Part of it can be on disk: newer than what an earlier run left (#849).
-            frename_core::recovery::clip_written(&path_before);
         }
         // A file menu action waiting for this save runs now, on the name the file has on disk.
         let file_action = self.file_action_after_save(id, refused || report.gone);
