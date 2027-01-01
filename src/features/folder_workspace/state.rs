@@ -11436,6 +11436,52 @@ mod tests {
         let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(id)));
     }
 
+    /// #849: the start could not read a clip's entry. Opening the clip and leaving it changes
+    /// nothing, so the next start still brings the work back.
+    #[test]
+    fn looking_at_a_clip_keeps_its_unread_recovery_entry() {
+        use frename_core::recovery::{restore_all, InstanceLock, Restored};
+        let test_dir = TestDirectory::new(2);
+        let mut workspace = journal_workspace(&test_dir);
+        pick_tag(&mut workspace);
+        tick(&mut workspace);
+        drop(workspace); // the process dies before the clip is left
+        let recovery = test_dir.file_path("recovery");
+        let entry = std::fs::read_dir(&recovery)
+            .expect("recovery")
+            .map(|e| e.expect("entry").path())
+            .find(|p| p.extension().is_some_and(|e| e == "json"))
+            .expect("the entry");
+        // A folder in its place cannot be read, as a file another program holds.
+        let held = recovery.join("held");
+        std::fs::rename(&entry, &held).expect("move");
+        std::fs::create_dir(&entry).expect("a folder");
+        let lock = InstanceLock::acquire().expect("the only instance");
+        let restored = restore_all(&lock);
+        assert!(
+            matches!(restored.as_slice(), [Restored::Ignored { .. }]),
+            "{restored:?}"
+        );
+        std::fs::remove_dir(&entry).expect("remove");
+        std::fs::rename(&held, &entry).expect("let go");
+
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        let (id, snapshot) = workspace.file_workspace().get_snapshot().expect("open");
+        let _ = workspace.update(Message::FileUpdated { id, snapshot });
+        drop(workspace);
+
+        let restored = restore_all(&lock);
+        assert!(
+            matches!(restored.as_slice(), [Restored::Applied { .. }]),
+            "{restored:?}"
+        );
+    }
+
     #[test]
     fn unsaved_edits_reach_the_journal_on_the_tick_and_go_when_saved() {
         let test_dir = TestDirectory::new(2);

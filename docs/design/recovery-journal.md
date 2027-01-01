@@ -30,7 +30,8 @@ that gap. Written by the agent; nothing here waited for an answer.
   for the life of the process; a second frename leaves it alone.
 - **After a crash:** at start, before any clip is open (so nothing locks the clips),
   `restore_all` applies each entry through the normal save path (markers, then name, tags,
-  comment) when the clip is still the one it was made on (same size and time). The clip is then
+  comment) when the clip is still the one it was made on (same size and time, and no other text in
+  its `.comment.txt`, #849). The clip is then
   opened first, with the message *frename closed unexpectedly. Restored your unsaved work on
   `clip.MP4` (5 tags, 3 markers, comment).* over its picture.
 - **Never overwrites:** if the clip is gone, was changed after the edits (by Premiere, by a
@@ -39,9 +40,8 @@ that gap. Written by the agent; nothing here waited for an answer.
 - **An entry another program holds** at the start, so that it cannot be opened or moved, stays for
   the next one, and the message says so. When the same clip is edited or saved before that, the
   entry is moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be
-  moved, the clip's new edits are not journaled; each tick tries again. A save that cannot move it
-  puts an empty `.outdated` file beside it, and the next start sets the entry aside instead of
-  applying it over the newer save (#849).
+  moved, the clip's new edits are not journaled; each tick tries again. A clip that was only looked
+  at is saved too when it is left; its entry then stays where it is (#849).
 
 ## Decisions made without the owner
 
