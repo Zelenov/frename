@@ -37,9 +37,17 @@ that gap. Written by the agent; nothing here waited for an answer.
   rotation), or the save is refused, the entry is moved to `recovery/kept/` and the message says
   where it is. Nothing is applied silently.
 - **An entry another program holds** at the start, so that it cannot be opened or moved, stays for
-  the next one, and the message says so. When the same clip is edited or saved before that, the
-  entry is moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be
-  moved, the clip's new edits are not journaled; each tick tries again.
+  the next one, and the message says so. When the same clip is edited before that, the entry is
+  moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be moved, the
+  clip's new edits are not journaled; each tick tries again.
+- **Saved after the entry was made** (#849): a save into the video puts the file's time back, so the
+  file does not show it. Every save of a clip therefore tells the journal
+  (`recovery::clip_written`): leaving the clip, also when only a part of it was written, and a batch
+  action. For a clip with an entry left from the start, what the clip holds is read when it is first
+  opened or reached by a batch action, and again after the save. The same name and content (it was
+  only looked at): the entry stays. Changed, or not readable: it goes to `recovery/kept/`.
+- **The `.outdated` mark:** an entry that cannot be moved or deleted after such a save gets an empty
+  `.outdated` file beside it, and the next start sets it aside instead of applying it.
 
 ## Decisions made without the owner
 

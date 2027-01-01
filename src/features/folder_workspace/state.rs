@@ -2259,6 +2259,8 @@ impl FolderWorkspace {
                 .finish(id, &ItemResult::new(ItemStatus::Failed, None));
             return Task::batch([saved, self.next_batch_item()]);
         };
+        // Compared after the action: one that changed nothing leaves the clip's recovery entry.
+        frename_core::recovery::clip_opened(&path);
         let run = Task::future(async move {
             let result =
                 tokio::task::spawn_blocking(move || operation.run(&path, &cancel, &progress))
@@ -2278,6 +2280,11 @@ impl FolderWorkspace {
     /// Take a finished file into the list (it may have been renamed), then start the next.
     fn batch_item_done(&mut self, id: FileId, result: Box<ItemResult>) -> Task<Message> {
         if let Some(dir) = self.directory.as_mut() {
+            if let Some(file) = dir.file_by_id(id) {
+                let before = file.file_path();
+                let after = result.update.as_ref().map_or(before, |(path, _)| path);
+                frename_core::recovery::clip_written(before, after);
+            }
             if let Some((path, snapshot)) = result.update.as_ref() {
                 dir.rename_file(id, path, snapshot);
             }
@@ -2758,6 +2765,8 @@ impl FolderWorkspace {
         // A drag out of the window waiting for this save learns whether it worked; markers the
         // file kept unsaved just above count as a failed save.
         self.drag_out_saved(id, &snapshot, &snapshot_after_save);
+        // Also when only a part was written: newer than what an earlier run left (#849).
+        frename_core::recovery::clip_written(&path_before, &new_path);
         // Applied and read back from the file: the journal's copy of these edits is no longer
         // needed. A refused save, markers that did not get written, or a comment or in/out
         // point that is not on disk keep it.
@@ -11434,6 +11443,92 @@ mod tests {
             .copied()
             .expect("pick is a built-in tag");
         let _ = workspace.update(Message::TagPanel(tag_panel::Message::ToggleTag(id)));
+    }
+
+    /// A folder opened again after a crash: the recovery entry of its open clip, with the tag
+    /// "pick", could not be read at the start, and can be read by now.
+    fn workspace_with_an_unread_entry(
+        test_dir: &TestDirectory,
+        lock: &frename_core::recovery::InstanceLock,
+    ) -> FolderWorkspace {
+        let mut workspace = journal_workspace(test_dir);
+        pick_tag(&mut workspace);
+        tick(&mut workspace);
+        drop(workspace); // the process dies before the clip is left
+        let recovery = test_dir.file_path("recovery");
+        let entry = std::fs::read_dir(&recovery)
+            .expect("recovery")
+            .map(|e| e.expect("entry").path())
+            .find(|p| p.extension().is_some_and(|e| e == "json"))
+            .expect("the entry");
+        // A folder in its place cannot be read, as a file another program holds.
+        let held = recovery.join("held");
+        std::fs::rename(&entry, &held).expect("move");
+        std::fs::create_dir(&entry).expect("a folder");
+        let restored = frename_core::recovery::restore_all(lock);
+        assert!(
+            matches!(
+                restored.as_slice(),
+                [frename_core::recovery::Restored::Ignored { .. }]
+            ),
+            "{restored:?}"
+        );
+        std::fs::remove_dir(&entry).expect("remove");
+        std::fs::rename(&held, &entry).expect("let go");
+
+        let mut workspace = test_workspace();
+        let _ = workspace.update(Message::FolderLoaded {
+            directory: test_dir.directory(),
+            target_file: Some(test_dir.target_file()),
+        });
+        flush_file_opened(&mut workspace);
+        workspace
+    }
+
+    /// #849: opening a clip and leaving it changes nothing, so the next start still brings the
+    /// work back.
+    #[test]
+    fn looking_at_a_clip_keeps_its_unread_recovery_entry() {
+        let test_dir = TestDirectory::new(2);
+        frename_core::recovery::use_dir_on_this_thread(test_dir.file_path("recovery"));
+        let lock = frename_core::recovery::InstanceLock::acquire().expect("the only instance");
+        let mut workspace = workspace_with_an_unread_entry(&test_dir, &lock);
+
+        let (id, snapshot) = workspace.file_workspace().get_snapshot().expect("open");
+        let _ = workspace.update(Message::FileUpdated { id, snapshot });
+        drop(workspace);
+
+        let restored = frename_core::recovery::restore_all(&lock);
+        assert!(
+            matches!(
+                restored.as_slice(),
+                [frename_core::recovery::Restored::Applied { .. }]
+            ),
+            "{restored:?}"
+        );
+    }
+
+    /// #849: what a batch action wrote into a clip is newer than its unread recovery entry.
+    #[test]
+    fn a_batch_action_sets_an_unread_recovery_entry_aside() {
+        let test_dir = TestDirectory::new(2);
+        frename_core::recovery::use_dir_on_this_thread(test_dir.file_path("recovery"));
+        let lock = frename_core::recovery::InstanceLock::acquire().expect("the only instance");
+        let mut workspace = workspace_with_an_unread_entry(&test_dir, &lock);
+
+        // As an action does: it writes the clip, and hands over what the clip holds now.
+        let (id, mut snapshot) = workspace.file_workspace().get_snapshot().expect("open");
+        let path = workspace.open_clip_path().expect("open");
+        snapshot.set_comment("Described".to_string());
+        frename_core::FileTagger::save(&snapshot, &path);
+        let result = ItemResult::new(ItemStatus::Done, Some((path, snapshot)));
+        let _ = workspace.update(Message::BatchItemDone {
+            id,
+            result: Box::new(result),
+        });
+
+        assert_eq!(journal_files(&test_dir), 0);
+        assert!(test_dir.file_path("recovery/kept").is_dir());
     }
 
     #[test]
