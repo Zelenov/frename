@@ -1,6 +1,6 @@
 # 0.373
 ## Fixed
-- After a crash, older unsaved work is no longer put over a comment you saved later in `.comment.txt`. This could happen when another program held the recovery file open the whole time. The older work is kept in `recovery/kept`, and a message says so.
+- After a crash, older unsaved work is no longer put over newer work you saved on the same clip. This could happen when another program held the recovery file open the whole time. The older work is kept in `recovery/kept`, and a message says so.
 - When a recovery file could not be read, only looking at its clip no longer stops frename from bringing the work back at the next start.
 
 # 0.372

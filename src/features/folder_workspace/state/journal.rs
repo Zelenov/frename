@@ -45,6 +45,9 @@ impl FolderWorkspace {
     /// undone move with edits its file does not have (#611, #742), has edits that are not on
     /// disk: they count as unsaved from the start.
     pub(super) fn journal_reset_baseline(&mut self) {
+        if let Some(path) = self.open_clip_path() {
+            recovery::clip_opened(&path);
+        }
         self.journal_baseline = self.journal_entry();
         self.journal_written = None;
         self.journal_force = self.journal_baseline.as_ref().is_some_and(|(id, _)| {

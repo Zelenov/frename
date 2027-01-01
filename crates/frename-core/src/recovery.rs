@@ -23,7 +23,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::{Deserialize, Serialize};
 
 use crate::markers::{Marker, MarkerColor};
-use crate::tags::{FileSnapshot, FileTagger, SaveAndReparse, Unread};
+use crate::tags::{FileSnapshot, FileTagger, FolderInfo, SaveAndReparse, Unread};
 
 /// The entry layout; a file of another version is set aside, not read.
 const VERSION: u32 = 1;
@@ -108,11 +108,6 @@ pub struct Entry {
     /// What of the clip could not be read, so applying the entry leaves it alone (#811).
     #[serde(default, skip_serializing_if = "Unread::is_nothing")]
     unread: Unread,
-    /// The text of the clip's `.comment.txt` when the entry was written (empty without one): a
-    /// comment saved there changes neither the size nor the time of the video (#849). Set by
-    /// [`write`]; absent in entries written before it existed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    comment_file: Option<String>,
 }
 
 /// The name `snapshot` spells when it is not the name of `path` on disk, else empty: what an
@@ -152,7 +147,6 @@ impl Entry {
                 .map(|markers| markers.iter().map(StoredMarker::new).collect()),
             spelling: spelling_of(path, snapshot),
             unread: snapshot.unread(),
-            comment_file: None,
         }
     }
 
@@ -220,15 +214,9 @@ impl Entry {
     }
 
     /// Whether the clip is still the one the entry was made on: same size and modification
-    /// time, and no other comment in its text file. A clip changed since (by Premiere, by a
-    /// rotation, by a later save) must not be overwritten.
+    /// time. A clip changed since (by Premiere, by a rotation) must not be overwritten.
     fn clip_unchanged(&self) -> bool {
         fingerprint(&self.path) == Some((self.size, self.modified_ms))
-            && self.comment_file.as_deref().is_none_or(|then| {
-                let now = crate::comment::load_comment(&self.path);
-                // The entry's own comment is there when a crash cut its save short.
-                now == then || now.trim() == self.comment.trim()
-            })
     }
 
     /// How much the entry holds, for the message.
@@ -334,16 +322,65 @@ fn entry_file(dir: &Path, clip: &Path) -> PathBuf {
     dir.join(format!("{hash:016x}-{name}.json"))
 }
 
-/// The entries [`restore_all`] left in the journal because another program held them: work of an
-/// earlier run that the start-up message says is kept, so this run never replaces or deletes them.
-static LEFT_ENTRIES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+/// An entry [`restore_all`] left in the journal because it could not be read or moved.
+struct LeftEntry {
+    file: PathBuf,
+    /// What its clip held on disk when it was first opened in this run. `None` until then.
+    clip_held: Option<Entry>,
+}
+
+/// The entries left: work of an earlier run that the start-up message says is kept, so this run
+/// never replaces or deletes them.
+static LEFT_ENTRIES: Mutex<Vec<LeftEntry>> = Mutex::new(Vec::new());
+
+/// What the clip at `path` holds on disk now, in the form of an entry.
+fn clip_holds(path: &Path) -> Option<Entry> {
+    fingerprint(path)?;
+    let mut snapshot = FileTagger::parse(path, &FolderInfo::default());
+    snapshot.set_markers(FileTagger::load_markers(path));
+    Some(Entry::from_parts(path, &snapshot, 0, 0))
+}
+
+/// The clip at `clip` was opened. When an entry of an earlier run was left for it, what the clip
+/// holds is noted, so that [`remove`] can tell a save that changed it from one that did not: the
+/// size and the time of a video do not show it (#849).
+pub fn clip_opened(clip: &Path) {
+    clip_opened_in(&journal_dir(), clip);
+}
+
+fn clip_opened_in(dir: &Path, clip: &Path) {
+    let file = entry_file(dir, clip);
+    let mut left = LEFT_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(entry) = left.iter_mut().find(|entry| entry.file == file) {
+        if entry.clip_held.is_none() {
+            entry.clip_held = clip_holds(clip);
+        }
+    }
+}
+
+/// Whether the entry at `file` was left and `clip` still holds what it did when it was opened.
+fn left_and_clip_unchanged(file: &Path, clip: &Path) -> bool {
+    LEFT_ENTRIES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .find(|entry| entry.file == file)
+        .and_then(|entry| entry.clip_held.as_ref())
+        .is_some_and(|held| clip_holds(clip).is_some_and(|now| now.same_state(held)))
+}
+
+/// The mark beside the entry at `file` that its clip was changed after it, when the entry could
+/// not be moved then: the next start sets it aside instead of applying it (#849).
+fn outdated_mark(file: &Path) -> PathBuf {
+    file.with_extension("outdated")
+}
 
 /// Move the entry at `file` out of the way when it is one of [`LEFT_ENTRIES`], before this run
 /// writes or deletes the entry of the same clip. An error means that it is still held and stays.
 fn set_left_aside(dir: &Path, file: &Path) -> std::io::Result<()> {
     // Held until the end: a journal write and a save can come here for one clip at a time.
     let mut left = LEFT_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
-    let Some(index) = left.iter().position(|entry| entry == file) else {
+    let Some(index) = left.iter().position(|entry| entry.file == file) else {
         return Ok(());
     };
     let kept = set_aside(dir, file, None);
@@ -357,23 +394,10 @@ fn set_left_aside(dir: &Path, file: &Path) -> std::io::Result<()> {
             "the entry an earlier run left cannot be set aside",
         ));
     }
+    // Also when the entry was gone: the mark would speak for the next one.
+    let _ = std::fs::remove_file(outdated_mark(file));
     left.swap_remove(index);
     Ok(())
-}
-
-/// Whether `file` is one of [`LEFT_ENTRIES`] and its clip did not change: a clip that was only
-/// looked at is saved too when it is left, and the next start can still apply the entry (#849).
-fn left_entry_still_applies(file: &Path) -> bool {
-    LEFT_ENTRIES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .any(|left| left == file)
-        && crate::read(file)
-            .ok()
-            .and_then(|bytes| parse_entry(&bytes))
-            // One of an older version cannot tell whether the comment was saved since.
-            .is_some_and(|entry| entry.comment_file.is_some() && entry.clip_unchanged())
 }
 
 /// The entry `bytes` hold; `None` when they are damaged or of another version.
@@ -391,11 +415,7 @@ pub fn write(entry: &Entry) -> std::io::Result<()> {
 fn write_in(dir: &Path, entry: &Entry) -> std::io::Result<()> {
     let file = entry_file(dir, &entry.path);
     set_left_aside(dir, &file)?;
-    let entry = Entry {
-        comment_file: Some(crate::comment::load_comment(&entry.path)),
-        ..entry.clone()
-    };
-    write_json(dir, &file, &entry, true)
+    write_json(dir, &file, entry, true)
 }
 
 /// Write `value` as JSON to `target` in `dir` through a temporary file renamed over it, so a
@@ -419,18 +439,23 @@ fn write_json(
     crate::rename(&temporary, target)
 }
 
-/// Delete the clip's entry: its edits are applied or undone.
+/// Delete the clip's entry: its edits are applied or undone. One that an earlier run left goes
+/// aside when the clip has changed, and stays when it has not: a clip that was only looked at is
+/// saved too.
 pub fn remove(clip: &Path) {
     remove_in(&journal_dir(), clip);
 }
 
 fn remove_in(dir: &Path, clip: &Path) {
     let file = entry_file(dir, clip);
-    if left_entry_still_applies(&file) {
+    if left_and_clip_unchanged(&file, clip) {
         return;
     }
     if let Err(e) = set_left_aside(dir, &file) {
         log::warn!("recovery: {file:?} of an earlier run stays: {e}");
+        if let Err(e) = std::fs::write(outdated_mark(&file), b"") {
+            log::warn!("recovery: {file:?} could not be marked as outdated: {e}");
+        }
         return;
     }
     if let Err(e) = crate::remove_file(&file) {
@@ -501,8 +526,8 @@ pub enum Restored {
         summary: Summary,
     },
     /// A file in the journal could not be read. A damaged one is set aside at `kept`; one that
-    /// could not be opened stays where it is for the next start, or until its clip is edited or
-    /// saved, which moves it to `recovery/kept/` (#847).
+    /// could not be opened stays where it is for the next start, or until its clip is edited,
+    /// which moves it to `recovery/kept/` (#847).
     Ignored { kept: PathBuf },
 }
 
@@ -527,6 +552,14 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
     {
         let _ = std::fs::remove_file(temporary);
     }
+    // A mark whose entry is gone would speak for a later entry of the clip.
+    for mark in all
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "outdated"))
+        .filter(|p| !all.contains(&p.with_extension("json")))
+    {
+        let _ = std::fs::remove_file(mark);
+    }
     let mut files: Vec<PathBuf> = all
         .into_iter()
         .filter(|p| p.extension().is_some_and(|e| e == "json"))
@@ -538,7 +571,7 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
             Ok(bytes) => bytes,
             Err(e) => {
                 // Held or refused, not damaged: it stays, and the next start tries it again,
-                // unless its clip is edited or saved before (`set_left_aside`).
+                // unless its clip is edited before (`set_left_aside`).
                 log::warn!("recovery: could not read {file:?}: {e}");
                 reports.push(Restored::Ignored { kept: file });
                 continue;
@@ -550,6 +583,15 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
             });
             continue;
         };
+        if outdated_mark(&file).exists() {
+            reports.push(Restored::Kept {
+                clip: entry.path.clone(),
+                kept: set_aside(dir, &file, Some(&entry)),
+                why: KeptWhy::ClipChanged,
+                summary: entry.summary(),
+            });
+            continue;
+        }
         // The entry was made on the old name. Its own size and time stay: when the save that
         // renamed the clip had written newer edits into it, the clip changed since the entry
         // and the entry is kept aside, as after a crash without a rename. So is an entry that
@@ -570,9 +612,11 @@ fn restore_all_in(dir: &Path) -> Vec<Restored> {
         reports.push(restore_one(dir, &file, &entry));
     }
     let still_here = reports.iter().filter_map(|report| match report {
-        Restored::Kept { kept, .. } | Restored::Ignored { kept } => {
-            (kept.parent() == Some(dir)).then(|| kept.clone())
-        }
+        Restored::Kept { kept, .. } | Restored::Ignored { kept } => (kept.parent() == Some(dir))
+            .then(|| LeftEntry {
+                file: kept.clone(),
+                clip_held: None,
+            }),
         Restored::Applied { .. } => None,
     });
     LEFT_ENTRIES
@@ -826,6 +870,7 @@ fn set_aside(dir: &Path, file: &Path, entry: Option<&Entry>) -> PathBuf {
     }
     match crate::rename(file, &target) {
         Ok(()) => {
+            let _ = std::fs::remove_file(outdated_mark(file));
             if let Some(entry) = entry {
                 write_readable(&target, entry);
             }
@@ -1245,8 +1290,7 @@ mod tests {
 
         assert!(kept_text(&journal).contains("A note"));
         let written = std::fs::read(entry_file(&journal, &path)).expect("read");
-        let written = parse_entry(&written).expect("an entry");
-        assert!(written.same_state(&newer));
+        assert_eq!(parse_entry(&written), Some(newer));
     }
 
     /// #847: a save of the clip deletes its entry, but not the work of an earlier run.
@@ -1307,75 +1351,104 @@ mod tests {
         assert!(kept_text(&journal).contains("A note"));
     }
 
-    /// #849: a comment saved later in the text file changes nothing in the video, but the older
-    /// work is not put over it.
-    #[test]
-    fn an_entry_older_than_a_saved_comment_is_not_applied() {
-        let dir = temp_dir("older-than-comment");
-        let path = clip(&dir);
-        let journal = dir.join("recovery");
-        write_in(&journal, &entry_for(&path)).expect("write");
-        crate::comment::try_save_comment(&path, "Newer saved").expect("save");
-
-        match restore_all_in(&journal).as_slice() {
-            [Restored::Kept { why, .. }] => assert_eq!(*why, KeptWhy::ClipChanged),
-            other => panic!("{other:?}"),
-        }
-
-        assert_eq!(crate::comment::load_comment(&path), "Newer saved");
-        assert!(kept_text(&journal).contains("A note"));
-    }
-
-    /// #849: the same text written again, or the entry's own (a save the crash cut short), is no
-    /// newer work. Nor is an entry of an older version, which knows no text, held back.
-    #[test]
-    fn an_entry_is_applied_when_the_comment_file_holds_nothing_newer() {
-        for (name, before, after, known) in [
-            ("same", "Old", "Old", true),
-            ("own", "Old", "A note", true),
-            ("unknown", "Old", "Another", false),
-        ] {
-            let dir = temp_dir(&format!("comment-{name}"));
-            let path = clip(&dir);
-            let journal = dir.join("recovery");
-            crate::comment::try_save_comment(&path, before).expect("before");
-            write_in(&journal, &entry_for(&path)).expect("write");
-            if !known {
-                let json = serde_json::to_vec(&entry_for(&path)).expect("json");
-                std::fs::write(entry_file(&journal, &path), json).expect("older version");
-            }
-            crate::comment::try_save_comment(&path, after).expect("after");
-
-            let restored = restore_all_in(&journal);
-            assert!(
-                matches!(restored.as_slice(), [Restored::Applied { .. }]),
-                "{name}: {restored:?}"
-            );
-        }
+    /// Save `comment` on the clip, as the app does when the clip is left.
+    fn save_comment(path: &Path, comment: &str) {
+        let mut snapshot = FileTagger::parse(path, &FolderInfo::default());
+        snapshot.set_comment(comment.to_string());
+        assert_eq!(snapshot.save_and_reparse(path).0.path, path);
     }
 
     /// #849: leaving a clip saves it also when it was only looked at. The entry stays then, and
-    /// goes aside once the clip has changed.
+    /// the next start applies it.
     #[test]
-    fn a_left_entry_stays_while_its_clip_is_unchanged() {
+    fn a_left_entry_stays_when_its_clip_was_only_looked_at() {
         let dir = temp_dir("left-looked-at");
         let path = clip(&dir);
         let journal = journal_with_an_unread_entry(&dir, &path);
-        let file = entry_file(&journal, &path);
-        let entry = Entry {
-            comment_file: Some(String::new()),
-            ..entry_for(&path)
-        };
-        let json = serde_json::to_vec(&entry).expect("json");
-        std::fs::write(&file, json).expect("entry");
 
+        clip_opened_in(&journal, &path);
+        save_comment(&path, "");
         remove_in(&journal, &path);
-        assert!(file.exists() && !journal.join("kept").exists());
 
-        crate::comment::try_save_comment(&path, "Newer saved").expect("save");
+        assert!(matches!(
+            restore_all_in(&journal).as_slice(),
+            [Restored::Applied { .. }]
+        ));
+    }
+
+    /// #849: a changed clip takes the entry out of the way.
+    #[test]
+    fn a_left_entry_is_set_aside_when_its_clip_was_changed() {
+        let dir = temp_dir("left-changed");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+
+        clip_opened_in(&journal, &path);
+        save_comment(&path, "Newer saved");
+        // Opened again: what counts is what the clip held at first.
+        clip_opened_in(&journal, &path);
         remove_in(&journal, &path);
-        assert!(!file.exists());
+
         assert!(kept_text(&journal).contains("A note"));
+        assert!(restore_all_in(&journal).is_empty());
+    }
+
+    /// #849: when the entry of a changed clip cannot be moved, no later start applies it.
+    #[test]
+    fn an_entry_older_than_a_save_is_not_applied_at_a_later_start() {
+        let dir = temp_dir("left-outdated");
+        let path = clip(&dir);
+        let journal = journal_with_an_unread_entry(&dir, &path);
+        let file = entry_file(&journal, &path);
+        // A file where the folder should be: nothing can be moved there.
+        std::fs::write(journal.join("kept"), b"").expect("block");
+        clip_opened_in(&journal, &path);
+        save_comment(&path, "Newer saved");
+        remove_in(&journal, &path);
+
+        // Still blocked at the next start, free at the one after it.
+        for blocked in [true, false] {
+            if !blocked {
+                std::fs::remove_file(journal.join("kept")).expect("unblock");
+            }
+            match restore_all_in(&journal).as_slice() {
+                [Restored::Kept { kept, why, .. }] => {
+                    assert_eq!((*kept == file, *why), (blocked, KeptWhy::ClipChanged));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+
+        let held = clip_holds(&path).expect("the clip");
+        assert_eq!(held.comment, "Newer saved");
+        assert!(kept_text(&journal).contains("A note"));
+        assert!(!outdated_mark(&file).exists());
+    }
+
+    /// #849: a mark goes with its entry, also a damaged one, and one without an entry is removed:
+    /// it must not speak for later work on the clip.
+    #[test]
+    fn an_outdated_mark_does_not_outlive_its_entry() {
+        for damaged in [None, Some(&b"{"[..])] {
+            let dir = temp_dir(&format!("mark-{}", damaged.is_some()));
+            let path = clip(&dir);
+            let journal = dir.join("recovery");
+            std::fs::create_dir_all(&journal).expect("journal");
+            let file = entry_file(&journal, &path);
+            if let Some(bytes) = damaged {
+                std::fs::write(&file, bytes).expect("entry");
+            }
+            std::fs::write(outdated_mark(&file), b"").expect("mark");
+
+            restore_all_in(&journal);
+
+            assert!(!outdated_mark(&file).exists());
+            write_in(&journal, &entry_for(&path)).expect("write");
+            assert!(matches!(
+                restore_all_in(&journal).as_slice(),
+                [Restored::Applied { .. }]
+            ));
+        }
     }
 
     /// #847: an unread entry that is gone by now does not stop the journal of the clip.
@@ -1428,11 +1501,7 @@ mod tests {
         let file = entry_file(&dir.join("recovery"), &path);
         let back: Entry =
             serde_json::from_slice(&std::fs::read(file).expect("read")).expect("json");
-        let written = Entry {
-            comment_file: Some(String::new()),
-            ..entry.clone()
-        };
-        assert_eq!(back, written);
+        assert_eq!(back, entry);
         assert_eq!(
             entry.summary(),
             Summary {

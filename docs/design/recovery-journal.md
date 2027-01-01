@@ -30,18 +30,21 @@ that gap. Written by the agent; nothing here waited for an answer.
   for the life of the process; a second frename leaves it alone.
 - **After a crash:** at start, before any clip is open (so nothing locks the clips),
   `restore_all` applies each entry through the normal save path (markers, then name, tags,
-  comment) when the clip is still the one it was made on (same size and time, and no other text in
-  its `.comment.txt`, #849). The clip is then
+  comment) when the clip is still the one it was made on (same size and time). The clip is then
   opened first, with the message *frename closed unexpectedly. Restored your unsaved work on
   `clip.MP4` (5 tags, 3 markers, comment).* over its picture.
 - **Never overwrites:** if the clip is gone, was changed after the edits (by Premiere, by a
   rotation), or the save is refused, the entry is moved to `recovery/kept/` and the message says
   where it is. Nothing is applied silently.
 - **An entry another program holds** at the start, so that it cannot be opened or moved, stays for
-  the next one, and the message says so. When the same clip is edited or saved before that, the
-  entry is moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be
-  moved, the clip's new edits are not journaled; each tick tries again. A clip that was only looked
-  at is saved too when it is left; its entry then stays where it is (#849).
+  the next one, and the message says so. When the same clip is edited before that, the entry is
+  moved to `recovery/kept/` first, never replaced or deleted (#847). While it cannot be moved, the
+  clip's new edits are not journaled; each tick tries again.
+- **Changed or only looked at:** leaving a clip saves it in both cases, and a save into the video
+  puts the file's time back, so the file does not show it. What the clip holds is read when it is
+  opened and again after its save (only for a clip with such an entry). The same: the entry stays.
+  Changed: it goes to `recovery/kept/`; while it cannot be moved, an empty `.outdated` file beside it
+  tells the next start not to apply it over the newer save (#849).
 
 ## Decisions made without the owner
 
